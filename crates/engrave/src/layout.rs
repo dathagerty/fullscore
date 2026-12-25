@@ -1,0 +1,515 @@
+//! Flows measures into systems and pages, and answers questions about places.
+
+use crate::font::{Face, text_width};
+use crate::measure::{Chord, MeasureEng, engrave, engrave_rests};
+use crate::scene::{Elem, Pt, Rect, pt};
+use crate::smufl::HEAD;
+use score::*;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+pub const NAME_SIZE: f32 = 2.2;
+pub const TITLE_HEIGHT: f32 = 11.0;
+const PAGE_GAP: f32 = 6.0;
+
+/// What to show: the whole score, or the parts of one or more players.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct View {
+    /// Part indices, in display order.
+    pub parts: Vec<usize>,
+    /// Show every instrument at sounding pitch instead of as the player reads it.
+    pub concert: bool,
+}
+
+impl View {
+    pub fn full(score: &Score, concert: bool) -> Self {
+        View { parts: (0..score.parts.len()).collect(), concert }
+    }
+    pub fn staves(&self, score: &Score) -> Vec<StaffId> {
+        let staves = |part: usize| (0..score.parts[part].staves.len()).map(move |staff| StaffId { part, staff });
+        self.parts.iter().copied().filter(|p| *p < score.parts.len()).flat_map(staves).collect()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Flow {
+    /// One endless system, for editing a full score.
+    Continuous,
+    /// Systems broken to a width and stacked without end, for one part on a small screen.
+    Wrapped { width: f32 },
+    /// Pages, for print. Silent stretches of a single part become multi-measure rests.
+    Pages { width: f32, height: f32, margin: f32 },
+}
+
+pub struct Unit {
+    pub measure: usize,
+    pub eng: Rc<MeasureEng>,
+}
+
+pub struct System {
+    pub units: Vec<Unit>,
+    /// Barline places: one per unit and one at the end. Absolute.
+    pub x: Vec<f32>,
+    pub stretch: f32,
+    /// Left end of the staff lines.
+    pub left: f32,
+    /// Top line of each staff. Absolute.
+    pub staff_y: Vec<f32>,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+impl System {
+    pub fn measures(&self) -> Range<usize> {
+        let first = self.units.first().map_or(0, |u| u.measure);
+        first..self.units.last().map_or(0, |u| u.measure + u.eng.span)
+    }
+    /// The unit holding an absolute `x`, clamped to the ends.
+    pub fn unit_at(&self, x: f32) -> usize {
+        self.x.partition_point(|b| *b <= x).saturating_sub(1).min(self.units.len() - 1)
+    }
+}
+
+pub struct Layout {
+    pub(crate) staves: Vec<StaffId>,
+    pub(crate) view: View,
+    pub(crate) flow: Flow,
+    pub(crate) systems: Vec<System>,
+    pages: usize,
+    size: Pt,
+}
+
+type Key = (u64, u64, u64, bool);
+
+/// Lays out documents, remembering engraved measures between calls.
+#[derive(Default)]
+pub struct Engraver {
+    view: Option<View>,
+    cache: HashMap<Key, Rc<MeasureEng>>,
+    engraved: usize,
+}
+
+struct Pass<'a> {
+    score: &'a Score,
+    revs: &'a [u64],
+    staves: &'a [StaffId],
+    concert: bool,
+    old: HashMap<Key, Rc<MeasureEng>>,
+    new: HashMap<Key, Rc<MeasureEng>>,
+    engraved: usize,
+}
+
+impl Pass<'_> {
+    fn measure(&mut self, m: usize, header: bool) -> Rc<MeasureEng> {
+        // Ties, key changes and clef changes reach one measure either way.
+        let rev = |i: Option<usize>| i.and_then(|i| self.revs.get(i)).copied().unwrap_or(0);
+        let key = (rev(m.checked_sub(1)), rev(Some(m)), rev(Some(m + 1)), header);
+        if let Some(e) = self.new.get(&key) {
+            return e.clone();
+        }
+        let e = self.old.remove(&key).unwrap_or_else(|| {
+            self.engraved += 1;
+            Rc::new(engrave(self.score, self.staves, self.concert, m, header))
+        });
+        self.new.insert(key, e.clone());
+        e
+    }
+    fn unit(&mut self, ms: &Range<usize>, header: bool) -> Unit {
+        let eng = if ms.len() > 1 {
+            Rc::new(engrave_rests(self.score, self.staves, self.concert, ms.clone(), header))
+        } else {
+            self.measure(ms.start, header)
+        };
+        Unit { measure: ms.start, eng }
+    }
+}
+
+/// Runs of measures to show as one: singles, or silent stretches when condensing.
+fn condense(score: &Score, staves: &[StaffId], condense: bool) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    let silent = |m: usize| staves.iter().all(|s| score.staff_measure(*s, m).is_silent());
+    for m in 0..score.measures.len() {
+        let joins = condense && m > 0 && silent(m) && silent(m - 1) && {
+            let (a, b) = (&score.measures[m - 1], &score.measures[m]);
+            a.time == b.time
+                && a.key == b.key
+                && a.len() == b.len()
+                && b.tempo.is_none()
+                && b.rehearsal.is_none()
+                && a.barline == Barline::Single
+                && staves.iter().all(|s| score.staff_measure(*s, m).clef.is_none())
+        };
+        match out.last_mut() {
+            Some(r) if joins => r.end = m + 1,
+            _ => out.push(m..m + 1),
+        }
+    }
+    out
+}
+
+impl Engraver {
+    /// Measures engraved since creation, for observing how incremental layout is.
+    pub fn engraved(&self) -> usize {
+        self.engraved
+    }
+
+    pub fn layout(&mut self, doc: &Document, view: &View, flow: Flow) -> Layout {
+        let score = doc.score();
+        let staves = view.staves(score);
+        if self.view.as_ref() != Some(view) {
+            self.cache.clear();
+            self.view = Some(view.clone());
+        }
+        let mut pass = Pass {
+            score,
+            revs: doc.revs(),
+            staves: &staves,
+            concert: view.concert,
+            old: std::mem::take(&mut self.cache),
+            new: HashMap::new(),
+            engraved: 0,
+        };
+
+        let mut layout = Layout {
+            staves: staves.clone(),
+            view: view.clone(),
+            flow,
+            systems: vec![],
+            pages: 1,
+            size: pt(0.0, 0.0),
+        };
+        if !staves.is_empty() {
+            match flow {
+                Flow::Continuous => layout.continuous(&mut pass),
+                Flow::Wrapped { width } => layout.wrapped(&mut pass, width, f32::INFINITY, 2.0),
+                Flow::Pages { width, height, margin } => layout.wrapped(&mut pass, width, height, margin),
+            }
+        }
+        self.engraved += pass.engraved;
+        self.cache = pass.new;
+        layout
+    }
+}
+
+impl Layout {
+    pub fn size(&self) -> Pt {
+        self.size
+    }
+    pub fn staves(&self) -> &[StaffId] {
+        &self.staves
+    }
+    pub fn systems(&self) -> usize {
+        self.systems.len()
+    }
+    /// The paper, when laid out in pages.
+    pub fn pages(&self) -> Vec<Rect> {
+        let Flow::Pages { width, height, .. } = self.flow else { return vec![] };
+        (0..self.pages)
+            .map(|p| {
+                let y = p as f32 * (height + PAGE_GAP);
+                Rect::new(0.0, y, width, y + height)
+            })
+            .collect()
+    }
+
+    /// Width taken by instrument names, brackets included.
+    fn names_width(&self, score: &Score, full: bool) -> f32 {
+        if self.view.parts.len() < 2 {
+            return 0.0;
+        }
+        let width = |p: &usize| {
+            let i = &score.parts[*p].instrument;
+            text_width(Face::Roman, if full { &i.name } else { &i.short }, NAME_SIZE)
+        };
+        self.view.parts.iter().map(width).fold(0.0, f32::max) + 3.5
+    }
+
+    /// Heights of the staves from the first one's top line, wide enough apart for their music.
+    fn stack(&self, score: &Score, engs: &[Unit], extra: f32) -> (f32, Vec<f32>, f32) {
+        let n = self.staves.len();
+        let mut top = vec![0.0f32; n];
+        let mut bottom = vec![4.0f32; n];
+        for u in engs {
+            for (i, s) in u.eng.staves.iter().enumerate() {
+                top[i] = top[i].min(s.top);
+                bottom[i] = bottom[i].max(s.bottom);
+            }
+        }
+        let mut y = 0.0;
+        let mut out = vec![0.0];
+        for i in 1..n {
+            let (a, b) = (self.staves[i - 1], self.staves[i]);
+            let base: f32 = if a.part == b.part {
+                6.0
+            } else if score.parts[a.part].instrument.family == score.parts[b.part].instrument.family {
+                5.0
+            } else {
+                7.5
+            };
+            y += (4.0 + base).max(bottom[i - 1] - top[i] + 1.0) + extra;
+            out.push(y);
+        }
+        // Room above for measure numbers, tempo and rehearsal marks.
+        (top[0].min(-1.0) - 4.0, out, y + bottom[n - 1])
+    }
+
+    fn continuous(&mut self, pass: &mut Pass) {
+        let left = self.names_width(pass.score, true) + 1.0;
+        let units: Vec<Unit> = (0..pass.score.measures.len())
+            .map(|m| Unit { measure: m, eng: pass.measure(m, m == 0) })
+            .collect();
+        let (above, ys, below) = self.stack(pass.score, &units, 0.0);
+        let mut x = vec![left];
+        units.iter().for_each(|u| x.push(x[x.len() - 1] + u.eng.width(1.0)));
+        let top = 2.0;
+        let y0 = top - above;
+        self.size = pt(x[x.len() - 1] + 4.0, y0 + below + 3.0);
+        self.systems.push(System {
+            units,
+            x,
+            stretch: 1.0,
+            left,
+            staff_y: ys.iter().map(|y| y + y0).collect(),
+            top,
+            bottom: y0 + below,
+        });
+    }
+
+    fn wrapped(&mut self, pass: &mut Pass, width: f32, height: f32, margin: f32) {
+        let paged = height.is_finite();
+        let runs = condense(pass.score, &self.staves, paged && self.view.parts.len() == 1);
+        let mut i = 0;
+        let mut y = margin + TITLE_HEIGHT;
+        let mut page = 0;
+        let page_top = |p: usize| if paged { p as f32 * (height + PAGE_GAP) } else { 0.0 };
+        while i < runs.len() {
+            let left = margin + self.names_width(pass.score, i == 0);
+            let room = (width - margin - left).max(10.0);
+            // Take measures while they fit at their natural width; always at least one.
+            let mut units = vec![pass.unit(&runs[i], true)];
+            let mut used = units[0].eng.width(1.0);
+            i += 1;
+            while i < runs.len() {
+                let next = pass.unit(&runs[i], false);
+                let w = next.eng.width(1.0);
+                if used + w > room {
+                    break;
+                }
+                used += w;
+                units.push(next);
+                i += 1;
+            }
+            let last = i == runs.len();
+            let stretch = justify(&units, room, if last { 1.3 } else { f32::MAX });
+
+            let (above, mut ys, mut below) = self.stack(pass.score, &units, 0.0);
+            let bottom_edge = page_top(page) + height - margin;
+            let on_fresh_page = y == page_top(page) + margin || (page == 0 && self.systems.is_empty());
+            if paged && y - above + below > bottom_edge && !on_fresh_page {
+                page += 1;
+                y = page_top(page) + margin;
+            }
+            // A page holding a single orchestral system spreads it out to fill the paper.
+            let bottom_edge = page_top(page) + height - margin;
+            let spare = bottom_edge - (y - above + below);
+            if paged && ys.len() > 8 && spare > 0.0 && spare < below - above {
+                let extra = (spare / (ys.len() - 1) as f32).min(3.0);
+                (_, ys, below) = self.stack(pass.score, &units, extra);
+            }
+
+            let mut x = vec![left];
+            units.iter().for_each(|u| x.push(x[x.len() - 1] + u.eng.width(stretch)));
+            let y0 = y - above;
+            self.systems.push(System {
+                units,
+                x,
+                stretch,
+                left,
+                staff_y: ys.iter().map(|s| s + y0).collect(),
+                top: y,
+                bottom: y0 + below,
+            });
+            y = y0 + below + 3.0;
+        }
+        self.pages = page + 1;
+        self.size = pt(width, if paged { page_top(page) + height } else { y + margin });
+    }
+
+    /// The staff place nearest a point.
+    pub fn locate(&self, p: Pt) -> Option<Place> {
+        let distance = |s: &System| (s.top - p.y).max(p.y - s.bottom).max(0.0);
+        let si = (0..self.systems.len())
+            .min_by(|a, b| distance(&self.systems[*a]).total_cmp(&distance(&self.systems[*b])))?;
+        let sys = &self.systems[si];
+        let row = (0..sys.staff_y.len()).min_by(|a, b| {
+            let d = |i: &usize| (sys.staff_y[*i] + 2.0 - p.y).abs();
+            d(a).total_cmp(&d(b))
+        })?;
+        let u = sys.unit_at(p.x);
+        Some(Place {
+            system: si,
+            row,
+            staff: self.staves[row],
+            measure: sys.units[u].measure,
+            pos: ((p.y - sys.staff_y[row]) * 2.0).round() as i32,
+            x: p.x,
+        })
+    }
+
+    fn find(&self, measure: usize) -> Option<(&System, usize)> {
+        let si = self.systems.partition_point(|s| s.measures().end <= measure);
+        let s = self.systems.get(si)?;
+        let u = s.units.partition_point(|u| u.measure + u.eng.span <= measure);
+        (u < s.units.len()).then_some((s, u))
+    }
+
+    /// Where a note at this instant has its left edge.
+    pub fn x_of(&self, measure: usize, at: Frac) -> Option<f32> {
+        let (s, u) = self.find(measure)?;
+        let eng = &s.units[u].eng;
+        Some(s.x[u] + eng.x_at(at, &eng.xs(s.stretch)))
+    }
+
+    /// The box of one staff in one measure, from top line to bottom line.
+    pub fn measure_rect(&self, staff: StaffId, measure: usize) -> Option<Rect> {
+        let (s, u) = self.find(measure)?;
+        let y = s.staff_y[self.staves.iter().position(|x| *x == staff)?];
+        Some(Rect::new(s.x[u], y, s.x[u + 1], y + 4.0))
+    }
+
+    /// Top of the staff that shows `staff` in the system holding `measure`.
+    pub fn staff_top(&self, staff: StaffId, measure: usize) -> Option<f32> {
+        self.measure_rect(staff, measure).map(|r| r.min.y)
+    }
+
+    /// Top line of every staff in the only system of a continuous layout.
+    pub fn staff_tops(&self) -> &[f32] {
+        self.systems.first().map_or(&[], |s| &s.staff_y)
+    }
+
+    /// The note or rest nearest a point, within a radius.
+    pub fn pick(&self, p: Pt, radius: f32) -> Option<Elem> {
+        let mut best: Option<(f32, Elem)> = None;
+        let mut offer = |d: f32, e: Elem| {
+            if d <= radius && best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, e));
+            }
+        };
+        for s in self.systems.iter().filter(|s| s.top - 4.0 <= p.y && p.y <= s.bottom + 4.0) {
+            let (a, b) = (s.unit_at(p.x - radius - 2.0), s.unit_at(p.x + radius + 2.0));
+            for u in a..=b {
+                let eng = &s.units[u].eng;
+                let xs = eng.xs(s.stretch);
+                for (staff, y) in eng.staves.iter().zip(&s.staff_y) {
+                    for c in &staff.chords {
+                        let x = s.x[u] + xs[c.col];
+                        for h in &c.heads {
+                            let centre = pt(x + h.dx + HEAD / 2.0, y + h.pos as f32 / 2.0);
+                            // Vertical distance matters more: neighbours are half a space apart.
+                            let d = ((centre.x - p.x) * 0.8).hypot(centre.y - p.y);
+                            offer(d, Elem { loc: c.loc(s.units[u].measure), pitch: Some(h.pitch) });
+                        }
+                        if let Some((_, ry)) = c.rest {
+                            let d = (x + HEAD / 2.0 - p.x).hypot((y + ry - p.y).abs() * 0.7);
+                            offer(d, Elem { loc: c.loc(s.units[u].measure), pitch: None });
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// The notes and rests drawn on one staff in one measure.
+    pub(crate) fn chords(&self, row: usize, measure: usize) -> &[Chord] {
+        self.find(measure).map_or(&[], |(s, u)| &s.units[u].eng.staves[row].chords)
+    }
+
+    /// The centre of a drawn note or rest.
+    pub fn position(&self, e: Elem) -> Option<Pt> {
+        let row = self.staves.iter().position(|s| *s == e.loc.staff)?;
+        let c = self.chords(row, e.loc.measure).iter().find(|c| c.voice == e.loc.voice && c.at == e.loc.at)?;
+        let y = self.staff_top(e.loc.staff, e.loc.measure)?;
+        let x = self.x_of(e.loc.measure, e.loc.at)?;
+        let head = c.heads.iter().find(|h| Some(h.pitch) == e.pitch);
+        let (dx, dy) = head.map_or((0.0, 2.0), |h| (h.dx, h.pos as f32 / 2.0));
+        Some(pt(x + dx + HEAD / 2.0, y + dy))
+    }
+}
+
+fn justify(units: &[Unit], room: f32, max: f32) -> f32 {
+    let width = |s: f32| units.iter().map(|u| u.eng.width(s)).sum::<f32>();
+    let (mut lo, mut hi) = (1.0, 1.0);
+    while width(hi) < room && hi < 64.0 {
+        hi *= 2.0;
+    }
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if width(mid) < room { lo = mid } else { hi = mid }
+    }
+    lo.min(max)
+}
+
+/// A spot on a staff, found from a point.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Place {
+    pub system: usize,
+    /// Index into [`Layout::staves`].
+    pub row: usize,
+    pub staff: StaffId,
+    pub measure: usize,
+    /// Half spaces below the top line.
+    pub pos: i32,
+    pub x: f32,
+}
+
+impl Place {
+    /// The written staff step here, given the clef.
+    pub fn written_diatonic(&self, score: &Score) -> i32 {
+        score.clef_at(self.staff, self.measure).top_line() - self.pos
+    }
+    /// The instant nearest the point at which a note of this length could be written.
+    pub fn snap(&self, layout: &Layout, score: &Score, voice: usize, dur: Dur) -> Option<Loc> {
+        let loc = |at| Loc { staff: self.staff, measure: self.measure, voice, at };
+        slots(score, self.staff, self.measure, voice, dur)
+            .into_iter()
+            .filter_map(|at| Some((at, layout.x_of(self.measure, at)? + HEAD / 2.0)))
+            .min_by(|a, b| (a.1 - self.x).abs().total_cmp(&(b.1 - self.x).abs()))
+            .map(|(at, _)| loc(at))
+    }
+}
+
+/// The instants in a measure at which a note of this length can be written: where something
+/// starts already, and evenly through any rest.
+pub fn slots(score: &Score, staff: StaffId, measure: usize, voice: usize, dur: Dur) -> Vec<Frac> {
+    let len = score.measures[measure].len();
+    let events = score.voice(staff, measure, voice);
+    let step = dur.tuplet.map_or(Base::len(dur.base), |t| dur.base.len() * Frac::new(t.normal.into(), 1));
+    let through = |from: Frac, to: Frac, out: &mut Vec<Frac>| {
+        let mut at = from.floor_to(step);
+        while at < to {
+            if at > from {
+                out.push(at);
+            }
+            at += step;
+        }
+    };
+    let mut out = Vec::new();
+    if events.is_empty() {
+        out.push(Frac::ZERO);
+        through(Frac::ZERO, len, &mut out);
+    }
+    for (at, e) in with_onsets(events) {
+        out.push(at);
+        if e.is_rest() && e.dur.tuplet.is_none() {
+            through(at, at + e.dur.len(), &mut out);
+        }
+    }
+    // A plain value may start in a rest one step long that began earlier; tuplets may not
+    // overrun the barline.
+    out.retain(|at| {
+        dur.tuplet.is_none() || !at.is_dyadic() || *at + dur.written() * Frac::new(2, 1) <= len
+    });
+    out
+}

@@ -23,6 +23,12 @@ pub struct Column {
     pub staves: Vec<Vec<StaffMeasure>>,
 }
 
+impl Column {
+    fn changes_clef(&self) -> bool {
+        self.staves.iter().flatten().any(|m| m.clef.is_some())
+    }
+}
+
 /// A score being edited: undo history, and a revision per measure for incremental layout.
 pub struct Document {
     score: Score,
@@ -146,6 +152,7 @@ impl Tx<'_> {
             }
             Op::InsertMeasures { at, columns } => {
                 let count = columns.len();
+                let clefs = columns.iter().any(Column::changes_clef);
                 for (i, col) in columns.into_iter().enumerate() {
                     self.score.measures.insert(at + i, col.info);
                     self.revs.insert(at + i, fresh());
@@ -155,10 +162,14 @@ impl Tx<'_> {
                         }
                     }
                 }
+                // A clef change governs everything after it.
+                if clefs {
+                    self.touch(at..n + count);
+                }
                 Op::RemoveMeasures { at, count }
             }
             Op::RemoveMeasures { at, count } => {
-                let columns = (0..count)
+                let columns: Vec<Column> = (0..count)
                     .map(|_| {
                         self.revs.remove(at);
                         Column {
@@ -172,9 +183,9 @@ impl Tx<'_> {
                         }
                     })
                     .collect();
-                // A removed clef change may have governed everything after it.
-                let n = self.score.measures.len();
-                self.touch(at..n);
+                if columns.iter().any(Column::changes_clef) {
+                    self.touch(at..n);
+                }
                 Op::InsertMeasures { at, columns }
             }
             Op::InsertPart { at, part } => {

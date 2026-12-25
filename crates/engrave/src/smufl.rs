@@ -1,0 +1,119 @@
+//! Which SMuFL character stands for what, and standard engraving measurements.
+
+use score::{Articulation, Base, Clef, Dynamic};
+
+pub const STAFF_LINE: f32 = 0.13;
+pub const STEM: f32 = 0.12;
+pub const LEDGER: f32 = 0.16;
+pub const LEDGER_OVERHANG: f32 = 0.4;
+pub const BEAM: f32 = 0.5;
+pub const BEAM_STEP: f32 = 0.75;
+pub const THIN_BAR: f32 = 0.16;
+pub const THICK_BAR: f32 = 0.5;
+pub const HEAD: f32 = 1.18;
+
+pub const BRACE: char = '\u{E000}';
+pub const BRACKET_TOP: char = '\u{E003}';
+pub const BRACKET_BOTTOM: char = '\u{E004}';
+pub const DOT: char = '\u{E1E7}';
+pub const WHOLE_REST: char = '\u{E4E3}';
+
+pub fn clef(c: Clef) -> (char, f32) {
+    match c {
+        Clef::Treble => ('\u{E050}', 3.0),
+        Clef::Treble8vb => ('\u{E052}', 3.0),
+        Clef::Alto => ('\u{E05C}', 2.0),
+        Clef::Tenor => ('\u{E05C}', 1.0),
+        Clef::Bass => ('\u{E062}', 1.0),
+    }
+}
+
+pub fn accidental(alter: i8) -> char {
+    match alter {
+        ..=-2 => '\u{E264}',
+        -1 => '\u{E260}',
+        0 => '\u{E261}',
+        1 => '\u{E262}',
+        2.. => '\u{E263}',
+    }
+}
+
+/// Staff positions (half spaces below the top line) of a key signature's accidentals.
+pub fn key_positions(clef: Clef, fifths: i8) -> Vec<i32> {
+    let n = fifths.unsigned_abs() as usize;
+    let row: [i32; 7] = match (clef, fifths > 0) {
+        (Clef::Tenor, true) => [6, 2, 5, 1, 4, 0, 3],
+        (Clef::Tenor, false) => [3, 0, 4, 1, 5, 2, 6],
+        (c, sharps) => {
+            let shift = match c {
+                Clef::Bass => 2,
+                Clef::Alto => 1,
+                _ => 0,
+            };
+            let base = if sharps { [0, 3, -1, 2, 5, 1, 4] } else { [4, 1, 5, 2, 6, 3, 7] };
+            base.map(|p| p + shift)
+        }
+    };
+    row[..n].to_vec()
+}
+
+pub fn head(b: Base) -> char {
+    match b {
+        Base::Breve => '\u{E0A0}',
+        Base::Whole => '\u{E0A2}',
+        Base::Half => '\u{E0A3}',
+        _ => '\u{E0A4}',
+    }
+}
+
+pub fn rest(b: Base) -> (char, f32) {
+    match b {
+        Base::Breve => ('\u{E4E2}', 2.0),
+        Base::Whole => (WHOLE_REST, 1.0),
+        Base::Half => ('\u{E4E4}', 2.0),
+        Base::Quarter => ('\u{E4E5}', 2.0),
+        Base::Eighth => ('\u{E4E6}', 2.0),
+        Base::N16 => ('\u{E4E7}', 2.0),
+        Base::N32 => ('\u{E4E8}', 2.0),
+        Base::N64 => ('\u{E4E9}', 2.0),
+    }
+}
+
+pub fn flag(b: Base, up: bool) -> Option<char> {
+    let i = b.flags() as u32;
+    (i > 0).then(|| char::from_u32(0xE240 + (i - 1) * 2 + u32::from(!up)))?
+}
+
+/// Characters of a number in one of SMuFL's digit ranges.
+pub fn digits(n: usize, zero: u32) -> impl Iterator<Item = char> {
+    n.to_string().into_bytes().into_iter().filter_map(move |b| char::from_u32(zero + (b - b'0') as u32))
+}
+pub const TIME_ZERO: u32 = 0xE080;
+pub const TUPLET_ZERO: u32 = 0xE880;
+
+pub fn articulation(a: Articulation, above: bool) -> char {
+    let (up, down) = match a {
+        Articulation::Accent => ('\u{E4A0}', '\u{E4A1}'),
+        Articulation::Staccato => ('\u{E4A2}', '\u{E4A3}'),
+        Articulation::Tenuto => ('\u{E4A4}', '\u{E4A5}'),
+        Articulation::Marcato => ('\u{E4AC}', '\u{E4AD}'),
+        Articulation::Fermata => ('\u{E4C0}', '\u{E4C1}'),
+    };
+    if above { up } else { down }
+}
+
+pub fn dynamic(d: Dynamic) -> char {
+    match d {
+        Dynamic::Ppp => '\u{E52A}',
+        Dynamic::Pp => '\u{E52B}',
+        Dynamic::P => '\u{E520}',
+        Dynamic::Mp => '\u{E52C}',
+        Dynamic::Mf => '\u{E52D}',
+        Dynamic::F => '\u{E522}',
+        Dynamic::Ff => '\u{E52F}',
+        Dynamic::Fff => '\u{E530}',
+        Dynamic::Fp => '\u{E534}',
+        Dynamic::Sf => '\u{E536}',
+        Dynamic::Sfz => '\u{E539}',
+    }
+}

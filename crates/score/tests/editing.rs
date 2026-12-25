@@ -251,3 +251,8 @@ fn malformed_files_are_rejected_not_trusted() {
         assert!(from_json(&good.replacen(from, to, 1)).is_err(), "{to}");
     }
 }
+
+#[test]
+fn the_demo_is_well_formed() {
+    demo().check().unwrap();
+}

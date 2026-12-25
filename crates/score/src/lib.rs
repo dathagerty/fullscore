@@ -8,6 +8,7 @@
 //! All mutation goes through [`Document::edit`], which records inverse operations for undo and
 //! bumps a revision per touched measure so that layout can be incremental.
 
+mod demo;
 mod document;
 mod edit;
 mod file;
@@ -17,6 +18,7 @@ mod model;
 mod pitch;
 mod rhythm;
 
+pub use demo::demo;
 pub use document::{Document, Op, Tx};
 pub use edit::Clip;
 pub use file::{FileError, from_json, to_json};
