@@ -177,3 +177,20 @@ fn an_orchestra_fits_in_sixteen_channels() {
     let apart: std::collections::HashSet<u8> = tracks[tracks.len() - strings..].iter().map(used).collect();
     assert_eq!((strings, apart.len()), (5, 4), "only the violins share, so that plucking stays where it belongs");
 }
+
+#[test]
+fn repeats_are_written_out() {
+    let mut doc = blank(&["flute"], 3);
+    write(&mut doc, loc(0, 0), &[("C5", "1/1"), ("D5", "1/1"), ("E5", "1/1")]);
+    doc.edit(|t| {
+        t.set_ending(1..2, &[1]);
+        t.set_ending(2..3, &[2]);
+        t.set_info(1, |i| i.tempo = Some(Tempo { text: String::new(), quarters: 60.0 }));
+    });
+    let tracks = read(&to_midi(doc.score()));
+    let keys: Vec<(u32, u8)> = notes(&tracks[1]).iter().map(|n| (n.0 / 3840, n.2)).collect();
+    assert_eq!(keys, [(0, 72), (1, 74), (2, 72), (3, 76)]);
+    let tempo: Vec<u32> = metas(&tracks[0], 0x51).iter().map(|m| m.0 / 3840).collect();
+    assert_eq!(tempo, [0, 1, 2], "the usual speed comes back with the repeat");
+    assert_eq!(tracks[0].last().unwrap().0, 4 * 3840);
+}

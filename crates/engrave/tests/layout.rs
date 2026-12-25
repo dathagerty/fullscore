@@ -310,3 +310,71 @@ fn tremolo_strokes_leave_room_on_every_stem() {
         assert!(!strokes[0].intersects(&heads[0]), "{pitch} {dur}: {strokes:?} on {heads:?}");
     }
 }
+
+/// The demo with a sign of every kind, crowded together at the start.
+fn signs() -> Score {
+    let mut s = demo();
+    let m = &mut s.measures;
+    (m[0].segno, m[1].repeat_start) = (true, true);
+    (m[2].ending, m[2].repeat_end) = (vec![1], Some(2));
+    (m[3].ending, m[3].to_coda) = (vec![2], true);
+    (m[4].repeat_start, m[5].repeat_end, m[6].repeat_start, m[6].repeat_end) = (true, Some(2), true, Some(3));
+    (m[7].fine, m[8].jump) = (true, Some(Jump { to: Target::Segno, until: Until::Coda }));
+    (m[9].coda, m[10].ending, m[10].repeat_end, m[11].ending) = (true, vec![1, 2], Some(2), vec![3]);
+    s
+}
+
+#[test]
+fn nothing_above_a_system_runs_into_anything_else() {
+    let doc = Document::new(signs());
+    let views = [full(&doc), View { parts: vec![18], concert: false }, View { parts: vec![1], concert: false }];
+    for (view, flow) in views.iter().flat_map(|v| FLOWS.map(|f| (v, f))) {
+        let scene = Engraver::default().layout(&doc, view, flow).draw(doc.score(), Rect::EVERYTHING);
+        let glyphs: Vec<&Item> = scene.items.iter().filter(|i| matches!(i.shape, Shape::Glyph { .. })).collect();
+        let is = |i: &Item, signs: &[char]| matches!(i.shape, Shape::Glyph { ch, .. } if signs.contains(&ch));
+        let signs: Vec<&&Item> = glyphs.iter().filter(|i| is(i, &['\u{E047}', '\u{E048}'])).collect();
+        assert_eq!(signs.len(), 3, "a segno, a coda and a small one after To Coda");
+        for s in signs {
+            for g in glyphs.iter().filter(|g| !std::ptr::eq::<Item>(**g, *s)) {
+                assert!(!bounds(s).intersects(&bounds(g)), "{:?} on {:?} in {flow:?}", s.shape, g.shape);
+            }
+        }
+    }
+}
+
+#[test]
+fn repeat_dots_stand_clear_of_the_notes_on_every_staff() {
+    let (doc, plain) = (Document::new(signs()), Document::new(demo()));
+    let staves = full(&doc).staves(doc.score()).len();
+    for flow in FLOWS {
+        let scene = |d: &Document| Engraver::default().layout(d, &full(d), flow).draw(d.score(), Rect::EVERYTHING);
+        // Those after notes as well.
+        let dot = |i: &&Item| matches!(i.shape, Shape::Glyph { ch: '\u{E1E7}', .. });
+        let count = |s: &Scene| s.items.iter().filter(dot).count();
+        let scene_with = scene(&doc);
+        assert_eq!(count(&scene_with) - count(&scene(&plain)), 7 * 2 * staves);
+        let dots: Vec<Rect> = scene_with.items.iter().filter(dot).map(bounds).collect();
+        for n in scene_with.items.iter().filter(|i| i.elem.is_some()) {
+            assert!(!dots.iter().any(|d| d.intersects(&bounds(n))), "{:?} in {flow:?}", n.elem);
+        }
+    }
+}
+
+#[test]
+fn a_rest_of_many_measures_never_hides_a_sign() {
+    let rests = |f: fn(&mut MeasureInfo)| {
+        let mut s = Score::new("", vec![instrument("flute").unwrap()], 9, TimeSig::new(4, 4), Key::new(0));
+        f(&mut s.measures[4]);
+        let doc = Document::new(s);
+        let flow = Flow::Pages { width: 120.0, height: 380.0, margin: 12.0 };
+        let layout = Engraver::default().layout(&doc, &full(&doc), flow);
+        let place = |m: usize| layout.measure_rect(StaffId { part: 0, staff: 0 }, m).map(|r| (r.min.x, r.min.y));
+        (0..9).filter(|m| *m == 0 || place(*m) != place(m - 1)).count()
+    };
+    assert_eq!(rests(|_| {}), 1);
+    assert_eq!(rests(|m| m.repeat_start = true), 2);
+    assert_eq!(rests(|m| m.repeat_end = Some(2)), 2);
+    assert_eq!(rests(|m| m.fine = true), 2);
+    assert_eq!(rests(|m| m.coda = true), 2);
+    assert_eq!(rests(|m| m.ending = vec![1]), 3);
+}

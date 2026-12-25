@@ -1,3 +1,4 @@
+use crate::Unfolded;
 use score::*;
 
 /// How notes are produced, where that calls for a different sound.
@@ -38,12 +39,20 @@ pub struct Manners {
 }
 
 impl Manners {
-    pub fn new(score: &Score, staff: StaffId, sections: bool) -> Manners {
+    pub fn new(unfolded: &Unfolded, staff: StaffId, sections: bool) -> Manners {
+        let score = &unfolded.score;
         let family = score.parts[staff.part].instrument.family;
         let mut state = State::default();
         let mut states = vec![(Frac::ZERO, state)];
         let mut start = Frac::ZERO;
+        let mut entering: Vec<State> = Vec::with_capacity(score.measures.len());
         for (m, info) in score.measures.iter().enumerate() {
+            // Going back, players do as they did there the first time.
+            if let Some(before) = unfolded.back_to(m) {
+                state = entering[before];
+                states.push((start, state));
+            }
+            entering.push(state);
             for d in &score.staff_measure(staff, m).directions {
                 if let DirectionKind::Technique(text) = &d.kind {
                     state.hear(text);

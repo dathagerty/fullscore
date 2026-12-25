@@ -1,4 +1,4 @@
-use crate::Clock;
+use crate::{Clock, Unfolded};
 use score::*;
 
 /// Loudness before any is marked: mezzo-forte.
@@ -34,7 +34,8 @@ impl Curve {
         if t1 <= t0 { v1 } else { v0 + (v1 - v0) * ((seconds - t0) / (t1 - t0)) as f32 }
     }
 
-    pub(crate) fn new(score: &Score, staff: StaffId, clock: &Clock) -> Curve {
+    pub(crate) fn new(unfolded: &Unfolded, staff: StaffId, clock: &Clock) -> Curve {
+        let score = &unfolded.score;
         // A piano's two staves share the dynamics written between them.
         let staves = score.parts[staff.part].staves.len();
         let mut marks = Marks::read(score, staff);
@@ -43,6 +44,11 @@ impl Curve {
                 marks = Marks::read(score, StaffId { staff: other, ..staff });
             }
         }
+        let mut starts = vec![0.0];
+        for m in &score.measures {
+            starts.push(starts[starts.len() - 1] + m.len().to_f64());
+        }
+        marks.returns = (0..score.measures.len()).filter_map(|m| Some((starts[m], starts[unfolded.back_to(m)?]))).collect();
         marks.curve(clock)
     }
 }
@@ -53,6 +59,9 @@ struct Marks {
     set: Vec<(f64, Dynamic)>,
     /// Start, end, louder.
     swells: Vec<(f64, f64, bool)>,
+    /// Where a repeat or jump goes back, and the place it goes back to as first played, from
+    /// which the loudness is taken up again.
+    returns: Vec<(f64, f64)>,
 }
 
 impl Marks {
@@ -96,9 +105,17 @@ impl Marks {
         let mut points: Vec<(f64, f32)> = Vec::new();
         let mut now = USUAL;
         let (mut set, mut swells) = (self.set.iter().peekable(), self.swells.iter().peekable());
+        let mut returns = self.returns.iter().peekable();
         points.push((0.0, now));
         loop {
             let (a, b) = (set.peek().map(|s| s.0), swells.peek().map(|s| s.0));
+            if let Some(&(at, first)) = returns.next_if(|r| a.is_none_or(|a| r.0 <= a) && b.is_none_or(|b| r.0 <= b)) {
+                let t = clock.seconds(at);
+                points.push((t, now));
+                now = before(&points, clock.seconds(first));
+                points.push((t, now));
+                continue;
+            }
             // At one moment, the dynamic comes first and the hairpin starts from it.
             if a.is_some() && (b.is_none() || a <= b) {
                 let Some(&(at, d)) = set.next() else { break };
@@ -115,6 +132,7 @@ impl Marks {
                 // The dynamic it leads to may stand on the next note rather than right at its end.
                 let next = self.set.iter().find(|s| s.0 > from);
                 let to = next.map_or(to, |s| to.min(s.0));
+                let to = returns.peek().map_or(to, |r| to.min(r.0));
                 let goal = next.filter(|s| s.0 <= to + 0.25).map(|s| if s.1 == Dynamic::Fp { 96.0 } else { loudness(s.1) });
                 let goal = goal.filter(|g| if louder { *g > now } else { *g < now });
                 let goal = goal.unwrap_or(if louder { now + STEP } else { now - STEP }).clamp(12.0, 126.0);
@@ -133,6 +151,14 @@ impl Marks {
         }
         Curve(points)
     }
+}
+
+/// The value just before a moment.
+fn before(points: &[(f64, f32)], seconds: f64) -> f32 {
+    let i = points.partition_point(|p| p.0 < seconds);
+    let Some(&(t0, v0)) = i.checked_sub(1).and_then(|i| points.get(i)) else { return USUAL };
+    let Some(&(t1, v1)) = points.get(i) else { return v0 };
+    if t1 <= t0 { v1 } else { v0 + (v1 - v0) * ((seconds - t0) / (t1 - t0)) as f32 }
 }
 
 /// Whether words ask to get gradually louder or softer.

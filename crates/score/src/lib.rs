@@ -17,6 +17,7 @@ mod instrument;
 mod model;
 mod pitch;
 mod rhythm;
+mod route;
 
 pub use demo::demo;
 pub use document::{Document, Op, Tx};

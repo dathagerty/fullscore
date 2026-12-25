@@ -587,6 +587,36 @@ impl Tx<'_> {
         }
     }
 
+    /// Puts repeat signs around measures, replacing any inside, to be played twice.
+    pub fn repeat(&mut self, measures: std::ops::Range<usize>) {
+        for m in measures.clone() {
+            let (first, last) = (m == measures.start, m + 1 == measures.end);
+            self.set_info(m, |i| {
+                i.repeat_start = first;
+                i.repeat_end = if last { i.repeat_end.or(Some(2)) } else { None };
+            });
+        }
+    }
+
+    /// Puts measures under an ending bracket for these times through, or none. All but the last
+    /// ending of a repeat go back, so one with a number after it, or `1`, gets a repeat sign.
+    pub fn set_ending(&mut self, measures: std::ops::Range<usize>, times: &[u8]) {
+        for m in measures.clone() {
+            self.set_info(m, |i| i.ending = times.to_vec());
+        }
+        if times.contains(&1) {
+            self.set_info(measures.end - 1, |i| i.repeat_end = i.repeat_end.or(Some(2)));
+        }
+        // An ending that now has another after it must go back too.
+        let before = measures.start.checked_sub(1).filter(|b| {
+            let e = &self.score.measures[*b].ending;
+            !e.is_empty() && times.first().is_some_and(|t| e.last() < Some(t))
+        });
+        if let Some(b) = before {
+            self.set_info(b, |i| i.repeat_end = i.repeat_end.or(Some(2)));
+        }
+    }
+
     fn silent_column(&self, info: MeasureInfo) -> Column {
         Column {
             info,
@@ -614,7 +644,12 @@ impl Tx<'_> {
     /// Inserts empty measures before `at`, in the time and key found there.
     pub fn insert_measures(&mut self, at: usize, count: usize) {
         let here = &self.score.measures[at];
-        let col = self.silent_column(MeasureInfo::new(here.time, here.key));
+        let mut info = MeasureInfo::new(here.time, here.key);
+        // In the middle of an ending, there is more of it.
+        if at > 0 && self.score.measures[at - 1].ending == here.ending {
+            info.ending = here.ending.clone();
+        }
+        let col = self.silent_column(info);
         let more = col.info.len() * Frac::new(count as i64, 1);
         self.resize_hairpins_across(at, |_| more);
         self.apply(Op::InsertMeasures { at, columns: vec![col; count] });
@@ -692,20 +727,36 @@ impl Tx<'_> {
         let bars = total / time.len();
         let count = ((bars.num() + bars.den() - 1) / bars.den()).max(1) as usize;
 
-        let mut columns: Vec<Column> = (0..count)
-            .map(|i| {
-                // Keep marks on the measure with the same number where there is one.
-                let mut info = self.score.measures[(from + i).min(end - 1)].clone();
-                if from + i >= end {
-                    info = MeasureInfo::new(time, info.key);
+        // Marks and signs keep their moment, or get as near as a barline allows.
+        let blank = MeasureInfo::new(time, self.score.measures[from].key);
+        let mut infos = vec![blank; count];
+        let mut start = Frac::ZERO;
+        for old in &self.score.measures[from..end] {
+            let bars = |at: Frac| at / time.len();
+            let stop = start + old.len();
+            let first = (bars(start).num() / bars(start).den()) as usize;
+            let last = ((bars(stop).num() - 1) / bars(stop).den()) as usize;
+            let i = &mut infos[first.min(count - 1)];
+            i.tempo = i.tempo.take().or_else(|| old.tempo.clone());
+            i.rehearsal = i.rehearsal.take().or_else(|| old.rehearsal.clone());
+            i.repeat_start |= old.repeat_start;
+            i.segno |= old.segno;
+            i.coda |= old.coda;
+            let i = &mut infos[last.min(count - 1)];
+            i.repeat_end = i.repeat_end.or(old.repeat_end);
+            i.to_coda |= old.to_coda;
+            i.fine |= old.fine;
+            i.jump = i.jump.or(old.jump);
+            for i in &mut infos[first.min(count - 1)..=last.min(count - 1)] {
+                i.key = old.key;
+                if i.ending.is_empty() {
+                    i.ending = old.ending.clone();
                 }
-                info.time = time;
-                info.actual = None;
-                info.barline = Barline::Single;
-                self.silent_column(info)
-            })
-            .collect();
-        columns[count - 1].info.barline = self.score.measures[end - 1].barline;
+            }
+            start = stop;
+        }
+        infos[count - 1].barline = self.score.measures[end - 1].barline;
+        let mut columns: Vec<Column> = infos.into_iter().map(|i| self.silent_column(i)).collect();
 
         for id in self.score.staff_ids().collect::<Vec<_>>() {
             for (m, column) in columns.iter_mut().enumerate().take(end - from) {

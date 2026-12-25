@@ -177,6 +177,9 @@ pub struct MeasureEng {
     pub len: Frac,
     /// How many measures this stands for: more than one is a multi-measure rest.
     pub span: usize,
+    /// Distance from the barline to a repeat sign that starts here. At zero it takes the
+    /// barline's place.
+    pub repeat: Option<f32>,
 }
 
 impl MeasureEng {
@@ -225,7 +228,7 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
     for &id in staves {
         out.push(engrave_staff(s, id, concert, m));
     }
-    let mut lead = lead_in(s, staves, concert, m, header, &mut out);
+    let (mut lead, repeat) = lead_in(s, staves, concert, m, header, &mut out);
     let tail = tail(s, staves, m, &mut out);
 
     // Columns: every instant where something starts.
@@ -300,7 +303,7 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
         x += col.rod.max(col.ideal);
     }
 
-    let mut eng = MeasureEng { staves: out, cols, lead, tail, len: info.len(), span: 1 };
+    let mut eng = MeasureEng { staves: out, cols, lead, tail, len: info.len(), span: 1, repeat };
     let xs = eng.xs(1.0);
     for e in &mut eng.staves {
         finish_staff(e, &xs);
@@ -312,10 +315,10 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
 pub fn engrave_rests(s: &Score, staves: &[StaffId], concert: bool, ms: Range<usize>, header: bool) -> MeasureEng {
     let mut out: Vec<StaffEng> =
         staves.iter().map(|_| StaffEng { bottom: 4.0, top: -2.6, ..Default::default() }).collect();
-    let lead = lead_in(s, staves, concert, ms.start, header, &mut out);
+    let (lead, repeat) = lead_in(s, staves, concert, ms.start, header, &mut out);
     let tail = tail(s, staves, ms.end - 1, &mut out);
     let cols = vec![Column { at: Frac::ZERO, rod: 8.0, ideal: 11.0 }];
-    MeasureEng { staves: out, cols, lead, tail, len: s.measures[ms.start].len(), span: ms.len() }
+    MeasureEng { staves: out, cols, lead, tail, len: s.measures[ms.start].len(), span: ms.len(), repeat }
 }
 
 fn number(n: usize, x: f32, width: f32, y: f32) -> Vec<Fixed> {
@@ -333,7 +336,7 @@ fn number(n: usize, x: f32, width: f32, y: f32) -> Vec<Fixed> {
         .collect()
 }
 
-fn lead_in(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool, out: &mut [StaffEng]) -> f32 {
+fn lead_in(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool, out: &mut [StaffEng]) -> (f32, Option<f32>) {
     let info = &s.measures[m];
     let prev = m.checked_sub(1).map(|p| &s.measures[p]);
     let show_key = header || prev.is_some_and(|p| p.key != info.key);
@@ -381,19 +384,24 @@ fn lead_in(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool,
         }
         x += width + 0.6;
     }
-    x + LEAD_PAD
+    let repeat = info.repeat_start.then_some(x);
+    if info.repeat_start {
+        x += smufl::REPEAT;
+    }
+    (x + LEAD_PAD, repeat)
 }
 
-/// Announces clef changes just before the barline.
+/// Announces clef changes just before the barline, and makes room for a repeat sign.
 fn tail(s: &Score, staves: &[StaffId], m: usize, out: &mut [StaffEng]) -> f32 {
-    let mut width = 0.0;
+    let sign = if s.measures[m].repeat_end.is_some() { smufl::REPEAT } else { 0.0 };
+    let mut width = sign;
     if m + 1 < s.measures.len() {
         for (id, e) in staves.iter().zip(out) {
             let next = s.clef_at(*id, m + 1);
             if next != s.clef_at(*id, m) {
                 let (glyph, y) = smufl::clef(next);
-                e.tail.push(Fixed { glyph, x: 2.5, y, scale: 0.75 });
-                width = 2.9;
+                e.tail.push(Fixed { glyph, x: sign + 2.5, y, scale: 0.75 });
+                width = sign + 2.9;
             }
         }
     }

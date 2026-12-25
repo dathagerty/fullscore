@@ -18,6 +18,12 @@ pub const BRACKET_TOP: char = '\u{E003}';
 pub const BRACKET_BOTTOM: char = '\u{E004}';
 pub const DOT: char = '\u{E1E7}';
 pub const WHOLE_REST: char = '\u{E4E3}';
+pub const SEGNO: char = '\u{E047}';
+pub const CODA: char = '\u{E048}';
+
+/// From the outer edge of a repeat sign to the far side of its thin line, and of its dots.
+pub const REPEAT_LINES: f32 = THICK_BAR + 0.45 + THIN_BAR;
+pub const REPEAT: f32 = REPEAT_LINES + 0.8;
 
 pub fn clef(c: Clef) -> (char, f32) {
     match c {

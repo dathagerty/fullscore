@@ -199,3 +199,62 @@ fn the_demo_is_played_in_full() {
         assert!(p.notes.iter().any(|n| n.manner == m), "{m:?}");
     }
 }
+
+#[test]
+fn a_repeat_is_played_again_as_it_was() {
+    let mut doc = blank(&["violin", "double-bass"], 4);
+    write(&mut doc, 0, &[("C5", "1/1"), ("D5", "1/1"), ("E5", "1/1"), ("F5", "1/1")]);
+    doc.edit(|t| {
+        t.set_dynamic(loc(0, 0, f(0, 1)), Some(Dynamic::P));
+        t.set_dynamic(loc(0, 2, f(0, 1)), Some(Dynamic::Ff));
+        t.repeat(1..3);
+        t.set_info(2, |i| i.tempo = Some(Tempo { text: "Presto".into(), quarters: 240.0 }));
+    });
+    mark(&mut doc, 0, 2, f(0, 1), words("pizz."));
+    let p = Performance::new(doc.score());
+    assert_eq!(p.order, [0, 1, 2, 1, 2, 3]);
+    // Measures 1 and 2 take four seconds and 3 and 4 one, each time.
+    assert_eq!(starts(&p), [0.0, 4.0, 8.0, 9.0, 13.0, 14.0]);
+    let notes: Vec<_> = p.notes.iter().map(|n| (n.key, n.manner, p.tracks[0].level.at(n.start + 0.01).round())).collect();
+    use Manner::*;
+    let (soft, loud) = ((74, Section, 50.0), (76, Pizzicato, 111.0));
+    assert_eq!(notes, [(72, Section, 50.0), soft, loud, soft, loud, (77, Pizzicato, 111.0)]);
+    // The playing position is a place in the score, and playing starts the first time round.
+    assert_eq!(p.place(11.0), (1, 0.5));
+    assert_eq!(p.first(2, f(0, 1)), Some(8.0));
+    assert_eq!(p.first(3, f(1, 2)), Some(14.5));
+}
+
+#[test]
+fn ties_and_slurs_follow_the_order_of_playing() {
+    let mut doc = blank(&["flute"], 4);
+    write(&mut doc, 0, &[("C5", "1/1"), ("D5", "1/1"), ("D5", "1/1"), ("D5", "1/1")]);
+    doc.edit(|t| {
+        t.toggle_tie(loc(0, 1, f(0, 1)), "D5".parse().unwrap());
+        t.toggle_slur(loc(0, 0, f(0, 1)), loc(0, 2, f(0, 1)));
+        t.set_ending(2..3, &[1]);
+        t.set_ending(3..4, &[2]);
+    });
+    let p = Performance::new(doc.score());
+    assert_eq!(p.order, [0, 1, 2, 0, 1, 3]);
+    // The tie leads into both endings.
+    assert_eq!(starts(&p), [0.0, 4.0, 12.0, 16.0]);
+    assert!(p.notes[0].end > 4.0, "slurred");
+    assert!(p.notes[3].end < 24.0, "the slur ends in the other ending");
+}
+
+#[test]
+fn a_hairpin_does_not_run_on_after_a_repeat() {
+    let mut doc = blank(&["flute"], 3);
+    write(&mut doc, 0, &[("C5", "1/1"), ("D5", "1/1"), ("E5", "1/1")]);
+    doc.edit(|t| {
+        t.set_dynamic(loc(0, 0, f(0, 1)), Some(Dynamic::P));
+        t.repeat(0..2);
+    });
+    mark(&mut doc, 0, 1, f(0, 1), DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: f(2, 1) });
+    let p = Performance::new(doc.score());
+    let at = |s: f64| p.tracks[0].level.at(s).round();
+    assert_eq!([at(3.0), at(4.0), at(8.5), at(11.9), at(12.0)], [50.0; 5]);
+    assert!(at(7.9) > 65.0);
+    assert!(at(16.5) > at(15.0), "the second time it goes all the way");
+}

@@ -535,16 +535,11 @@ impl App {
                 }
             }
             ui.add_enabled_ui(any, |ui| {
-                ui.menu_button("Text ⏷", |ui| {
-                    // The list is taller than a phone on its side.
-                    let room = ui.ctx().content_rect().height() - 40.0;
-                    ui.set_max_height(room);
-                    egui::ScrollArea::vertical().max_height(room).show(ui, |ui| self.words_menu(ui));
-                });
+                ui.menu_button("Text ⏷", |ui| tall(ui, |ui| self.words_menu(ui)));
                 ui.menu_button("Tremolo ⏷", |ui| self.tremolo_menu(ui));
             });
             ui.separator();
-            ui.menu_button("Measure ⏷", |ui| self.measure_menu(ui));
+            ui.menu_button("Measure ⏷", |ui| tall(ui, |ui| self.measure_menu(ui)));
         });
     }
 
@@ -610,7 +605,7 @@ impl App {
         let m = self.ed.current_measure();
         let info = self.ed.score().measures[m].clone();
         ui.label(RichText::new(format!("From measure {}", m + 1)).small().color(theme::FAINT));
-        ui.menu_button("Time signature", |ui| {
+        ui.menu_button("Time signature", |ui| tall(ui, |ui| {
             for (b, u) in [(4, 4), (3, 4), (2, 4), (2, 2), (5, 4), (6, 4), (3, 8), (6, 8), (7, 8), (9, 8), (12, 8)] {
                 let t = TimeSig::new(b, u);
                 if ui.selectable_label(info.time == t, format!("{b}/{u}")).clicked() {
@@ -620,15 +615,15 @@ impl App {
                     ui.close();
                 }
             }
-        });
-        ui.menu_button("Key signature", |ui| {
+        }));
+        ui.menu_button("Key signature", |ui| tall(ui, |ui| {
             for f in -7..=7 {
                 if ui.selectable_label(info.key == Key::new(f), Key::new(f).name()).clicked() {
                     self.ed.edit(|x| x.set_key(m, Key::new(f)));
                     ui.close();
                 }
             }
-        });
+        }));
         let staff = self.ed.cursor.staff;
         let clef = self.ed.score().clef_at(staff, m);
         ui.menu_button("Clef", |ui| {
@@ -649,6 +644,8 @@ impl App {
             self.ed.edit(|x| x.set_info(m, |i| i.rehearsal = if marked { None } else { Some(mark) }));
         }
         let last = self.ed.block().map_or(m, |b| b.1.end - 1);
+        ui.menu_button("Repeats and endings", |ui| tall(ui, |ui| self.repeat_menu(ui, m..last + 1)));
+        ui.menu_button("Segno, coda and Fine", |ui| tall(ui, |ui| self.jump_menu(ui, m, last)));
         ui.menu_button("Barline", |ui| {
             for (b, name) in [(Barline::Single, "Single"), (Barline::Double, "Double"), (Barline::Final, "Final")] {
                 if ui.selectable_label(self.ed.score().measures[last].barline == b, name).clicked() {
@@ -669,6 +666,76 @@ impl App {
         if ui.button(if n == 1 { "Delete this measure".into() } else { format!("Delete {n} measures") }).clicked() {
             self.ed.selection = Selection::None;
             self.ed.edit(|x| x.remove_measures(span));
+        }
+    }
+
+    fn repeat_menu(&mut self, ui: &mut Ui, span: std::ops::Range<usize>) {
+        ui.set_min_width(230.0);
+        let (first, last) = (self.ed.score().measures[span.start].clone(), self.ed.score().measures[span.end - 1].clone());
+        let what = if span.len() == 1 { "Repeat this measure".into() } else { format!("Repeat {} measures", span.len()) };
+        if ui.button(what).clicked() {
+            self.ed.edit(|x| x.repeat(span.clone()));
+            ui.close();
+        }
+        ui.separator();
+        if ui.selectable_label(first.repeat_start, "Repeat starts here").clicked() {
+            self.ed.edit(|x| x.set_info(span.start, |i| i.repeat_start = !i.repeat_start));
+            ui.close();
+        }
+        if ui.selectable_label(last.repeat_end.is_some(), "Repeat ends here").clicked() {
+            let end = if last.repeat_end.is_some() { None } else { Some(2) };
+            self.ed.edit(|x| x.set_info(span.end - 1, |i| i.repeat_end = end));
+            ui.close();
+        }
+        if let Some(times) = last.repeat_end {
+            ui.menu_button(format!("Played {times} times"), |ui| {
+                for n in 2..=8 {
+                    if ui.selectable_label(times == n, format!("{n} times")).clicked() {
+                        self.ed.edit(|x| x.set_info(span.end - 1, |i| i.repeat_end = Some(n)));
+                        ui.close();
+                    }
+                }
+            });
+        }
+        ui.separator();
+        let choices: [(&[u8], &str); 5] = [
+            (&[1], "First ending"),
+            (&[2], "Second ending"),
+            (&[3], "Third ending"),
+            (&[1, 2], "First and second endings together"),
+            (&[], "No ending"),
+        ];
+        for (times, name) in choices {
+            if ui.selectable_label(first.ending == times, name).clicked() {
+                self.ed.edit(|x| x.set_ending(span.clone(), times));
+                ui.close();
+            }
+        }
+    }
+
+    fn jump_menu(&mut self, ui: &mut Ui, first: usize, last: usize) {
+        ui.set_min_width(230.0);
+        let (a, b) = (self.ed.score().measures[first].clone(), self.ed.score().measures[last].clone());
+        ui.label(RichText::new(format!("At the start of measure {}", first + 1)).small().color(theme::FAINT));
+        type Toggle = fn(&mut MeasureInfo);
+        let mut toggle = |ui: &mut Ui, on: bool, name: &str, m: usize, f: Toggle| {
+            if ui.selectable_label(on, name).clicked() {
+                self.ed.edit(|x| x.set_info(m, f));
+                ui.close();
+            }
+        };
+        toggle(ui, a.segno, "Segno", first, |i| i.segno = !i.segno);
+        toggle(ui, a.coda, "Coda", first, |i| i.coda = !i.coda);
+        ui.separator();
+        ui.label(RichText::new(format!("At the end of measure {}", last + 1)).small().color(theme::FAINT));
+        toggle(ui, b.to_coda, "To Coda", last, |i| i.to_coda = !i.to_coda);
+        toggle(ui, b.fine, "Fine", last, |i| i.fine = !i.fine);
+        for jump in Jump::ALL {
+            if ui.selectable_label(b.jump == Some(jump), jump.name()).clicked() {
+                let new = if b.jump == Some(jump) { None } else { Some(jump) };
+                self.ed.edit(|x| x.set_info(last, |i| i.jump = new));
+                ui.close();
+            }
         }
     }
 
@@ -960,6 +1027,13 @@ impl eframe::App for App {
     fn persist_egui_memory(&self) -> bool {
         false
     }
+}
+
+/// A menu that scrolls where it is taller than the screen, as on a phone on its side.
+fn tall(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    let room = ui.ctx().content_rect().height() - 40.0;
+    ui.set_max_height(room);
+    egui::ScrollArea::vertical().max_height(room).show(ui, contents);
 }
 
 fn tool(ui: &mut Ui, text: &str, on: bool, enabled: bool) -> Response {

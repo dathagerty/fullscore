@@ -210,3 +210,84 @@ fn a_score_in_an_ordinary_zip_opens() {
     let i = from_musicxml(&zip.finish().unwrap().into_inner()).expect("opens");
     assert_eq!(i.score.header, demo().header);
 }
+
+#[test]
+fn repeats_endings_and_jumps_survive_the_trip() {
+    let mut s = Score::new("", vec![instrument("flute").unwrap(), instrument("harp").unwrap()], 9, TimeSig::new(3, 4), Key::new(0));
+    let m = &mut s.measures;
+    m[0].segno = true;
+    (m[1].repeat_start, m[1].ending) = (true, vec![]);
+    (m[2].ending, m[3].ending, m[3].repeat_end) = (vec![1, 2], vec![1, 2], Some(3));
+    (m[4].ending, m[4].to_coda, m[4].barline) = (vec![3], true, Barline::Double);
+    m[5].jump = Some(Jump { to: Target::Segno, until: Until::Coda });
+    (m[6].coda, m[6].repeat_start) = (true, true);
+    m[7].fine = true;
+    m[8].repeat_end = Some(2);
+    let i = back(&s);
+    assert_eq!(i.lost, Vec::<String>::new());
+    assert_eq!(i.score.measures, s.measures);
+    assert!(i.score.parts.iter().flat_map(|p| &p.staves).flat_map(|s| &s.measures).all(|m| m.directions.is_empty()));
+}
+
+/// Four measures with something added to each, and what was understood of them.
+fn signs(extra: [&str; 4]) -> Import {
+    let full = note("C", 8, "whole", "");
+    let measures: String = extra
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let start = if i == 0 { START } else { "" };
+            // What comes after `@` goes after the note.
+            let (before, after) = e.split_once('@').unwrap_or((e, ""));
+            format!("<measure number=\"{}\">{start}{before}{full}{after}</measure>", i + 1)
+        })
+        .collect();
+    from_musicxml(doc(&measures).as_bytes()).unwrap()
+}
+fn says(words: &str) -> String {
+    format!("@<direction><direction-type><words>{words}</words></direction-type></direction>")
+}
+
+#[test]
+fn jumps_are_understood_from_words_alone() {
+    let order = |i: &Import| i.score.playing_order();
+    let i = signs(["", &says("Fine"), "", &says("D.C.\n al Fine")]);
+    assert_eq!((order(&i), i.lost.len()), (vec![0, 1, 2, 3, 0, 1], 0));
+    let i = signs(["", &says("Fine"), "", &says("Menuetto da Capo")]);
+    assert_eq!((order(&i), i.lost.len()), (vec![0, 1, 2, 3, 0, 1], 1), "the wording is lost");
+    // Written early, to fit in before the last repeat sign.
+    let end = "@<barline location=\"right\"><repeat direction=\"backward\"/></barline>";
+    let i = signs([&says("Fine"), "", &says("D.C. al Fine"), end]);
+    assert_eq!(order(&i), [0, 1, 2, 3, 0, 1, 2, 3, 0]);
+    let i = signs(["", &says("gli DC"), "", ""]);
+    assert_eq!(order(&i), [0, 1, 2, 3]);
+    let kept: usize = i.score.parts[0].staves[0].measures.iter().map(|m| m.directions.len()).sum();
+    assert_eq!(kept, 1, "words about something else are kept");
+}
+
+#[test]
+fn coda_signs_are_told_apart() {
+    let coda = "<direction><direction-type><coda/></direction-type></direction>";
+    let segno = "<direction><direction-type><segno/></direction-type></direction>";
+    let i = signs([segno, &format!("@{coda}"), "@<sound dalsegno=\"x\"/>", coda]);
+    assert_eq!(i.score.playing_order(), [0, 1, 2, 0, 1, 3]);
+    // The same, with the first sign written at the next barline.
+    let i = signs([segno, coda, "@<sound dalsegno=\"x\"/>", coda]);
+    assert_eq!(i.score.playing_order(), [0, 1, 2, 0, 3]);
+}
+
+#[test]
+fn endings_need_not_be_tidy() {
+    let bar = |place: &str, what: &str| format!("<barline location=\"{place}\">{what}</barline>");
+    let first = bar("left", "<ending number=\"1\" type=\"start\"/>")
+        + "@"
+        + &bar("right", "<ending number=\"\" type=\"stop\"/><repeat direction=\"backward\"/>");
+    let second = bar("left", "<ending number=\"2\" type=\"start\"/>");
+    let i = signs(["", &first, &second, ""]);
+    assert_eq!(i.score.playing_order(), [0, 1, 0, 2, 3]);
+    assert_eq!(i.lost, Vec::<String>::new());
+    let unopened = first.split_once('@').unwrap().1;
+    let i = signs(["", &format!("@{unopened}"), &second, ""]);
+    assert_eq!(i.score.playing_order(), [0, 1, 0, 2, 3]);
+    assert_eq!(i.lost.len(), 1);
+}

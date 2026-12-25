@@ -16,6 +16,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Keyboard and on-screen piano entry. Two voices per staff, chords, ties, slurs, triplets, dynamics, articulations.
 - Hairpins, playing instructions and expression text over any selection, on every selected staff that plays; tremolos on one
   note or between two.
+- Repeats, first and second endings, segno, coda, *Fine*, and every kind of *D.C.* and *D.S.* Playback and MIDI follow them.
 - Continuous score, wrapped parts for small screens, and pages as they will print.
 - Playback with sampled orchestral sounds, following dynamics, hairpins, articulations, slurs, tremolos, tempo marks,
   fermatas, *pizz.* and *arco*, and mutes on trumpets. It starts from the selection, at any speed, for everyone or
@@ -28,7 +29,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 
 - MIDI input, a mixer, hearing notes as they are written
 - Muted sounds for strings, horns and trombones: they play unmuted
-- Lyrics, grace notes, trills and other ornaments, repeats
+- Lyrics, grace notes, trills and other ornaments
 - Unpitched percussion, tuplets other than triplets (imported ones are shown), more than two voices
 - Hiding empty staves, warning signatures at line ends, manual layout adjustment
 - iPhone and iPad as a native app: use the web build there for now

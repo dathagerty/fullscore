@@ -1,7 +1,7 @@
 use score::*;
 
 /// Speed where the score gives none, in quarter notes per minute.
-const USUAL: f32 = 120.0;
+pub const USUAL: f32 = 120.0;
 /// How much longer a note with a fermata lasts.
 const FERMATA: f64 = 2.0;
 

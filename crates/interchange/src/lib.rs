@@ -2,6 +2,7 @@
 
 mod midi;
 mod read;
+mod signs;
 mod write;
 
 pub use midi::to_midi;

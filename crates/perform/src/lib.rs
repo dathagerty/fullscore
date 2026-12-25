@@ -4,10 +4,12 @@
 mod clock;
 mod level;
 mod manner;
+mod unfold;
 
 pub use clock::Clock;
 pub use level::Curve;
 pub use manner::Manner;
+pub use unfold::Unfolded;
 
 use manner::Manners;
 use score::*;
@@ -71,7 +73,10 @@ pub struct Performance {
     pub tracks: Vec<Track>,
     /// In order of starting.
     pub notes: Vec<Note>,
+    /// Knows measures as played: see `order`.
     pub clock: Clock,
+    /// Which measure of the score each one played is.
+    pub order: Vec<usize>,
 }
 
 /// Shortest time between the strokes of a tremolo, in seconds.
@@ -89,6 +94,11 @@ struct Placed<'a> {
 
 impl Performance {
     pub fn new(score: &Score) -> Performance {
+        Performance::of(&Unfolded::new(score))
+    }
+
+    pub fn of(unfolded: &Unfolded) -> Performance {
+        let score = &unfolded.score;
         let clock = Clock::new(score);
         let sections = manner::has_sections(score);
         let mut tracks: Vec<Track> = Vec::new();
@@ -98,7 +108,7 @@ impl Performance {
             let i = &part.instrument;
             let desk = score.parts[..staff.part].iter().filter(|p| p.instrument.id == i.id).count();
             let track = tracks.len();
-            let manners = Manners::new(score, staff, sections);
+            let manners = Manners::new(unfolded, staff, sections);
             for voice in 0..VOICES {
                 play(score, &clock, staff, voice, track, &manners, &mut notes);
             }
@@ -108,11 +118,25 @@ impl Performance {
                 program: i.program,
                 family: i.family,
                 desk,
-                level: Curve::new(score, staff, &clock),
+                level: Curve::new(unfolded, staff, &clock),
             });
         }
         notes.sort_by(|a, b| a.start.total_cmp(&b.start));
-        Performance { tracks, notes, clock }
+        Performance { tracks, notes, clock, order: unfolded.order.clone() }
+    }
+
+    /// The measure of the score being played, and whole notes since its start.
+    pub fn place(&self, seconds: f64) -> (usize, f64) {
+        let (played, at) = self.clock.place(seconds);
+        (self.order[played.min(self.order.len() - 1)], at)
+    }
+
+    /// When a place in the score is first played. For one that never is, the next that is.
+    pub fn first(&self, measure: usize, at: Frac) -> Option<f64> {
+        let found = self.order.iter().position(|m| *m == measure).map(|played| (played, at));
+        let later = || (0..self.order.len()).filter(|i| self.order[*i] > measure).min_by_key(|i| (self.order[*i], *i));
+        let (played, at) = found.or_else(|| later().map(|played| (played, Frac::ZERO)))?;
+        Some(self.clock.seconds_at(played, at))
     }
 
     /// When the last note has been let go, or the music written ends if that is later.
@@ -130,11 +154,9 @@ fn play(score: &Score, clock: &Clock, staff: StaffId, voice: usize, track: usize
         start += info.len();
     }
     let ends = |p: &Placed| p.at + p.e.dur.len();
-    let mut slurs = 0usize;
+    let slurred = slurred(&line);
     for (i, p) in line.iter().enumerate() {
         let e = p.e;
-        // The last note under a slur is let go like any other.
-        slurs = (slurs + usize::from(e.slur_start)).saturating_sub(usize::from(e.slur_end));
         if e.is_rest() {
             continue;
         }
@@ -170,8 +192,7 @@ fn play(score: &Score, clock: &Clock, staff: StaffId, voice: usize, track: usize
             }
             let t0 = seconds_of(clock, p.at);
             let full = seconds_of(clock, ends(&line[last])) - t0;
-            let joined = if last == i { slurs > 0 } else { slurs_after(&line[i..=last], slurs) };
-            let len = held_for(full, line[last].e, joined, manners.short(p.at));
+            let len = held_for(full, line[last].e, slurred[last], manners.short(p.at));
             out.push(Note { track, key: key(n), start: t0, end: t0 + len, accent, manner });
         }
     }
@@ -189,8 +210,20 @@ fn tied_from(before: &Placed, here: &Placed, n: &score::Note) -> bool {
         && before.e.notes.iter().any(|x| x.tie && x.pitch == n.pitch)
 }
 
-fn slurs_after(chain: &[Placed], open: usize) -> bool {
-    chain[1..].iter().fold(open, |n, p| (n + usize::from(p.e.slur_start)).saturating_sub(usize::from(p.e.slur_end))) > 0
+/// Which events are joined to the next by a slur. The last under one is let go like any other. A
+/// slur whose end is not played, because a repeat went elsewhere, joins nothing.
+fn slurred(line: &[Placed]) -> Vec<bool> {
+    let mut out = vec![false; line.len()];
+    let mut open = None;
+    for (i, p) in line.iter().enumerate() {
+        if p.e.slur_end && let Some(from) = open.take() {
+            out[from..i].fill(true);
+        }
+        if p.e.slur_start {
+            open = Some(i);
+        }
+    }
+    out
 }
 
 fn key(n: &score::Note) -> u8 {

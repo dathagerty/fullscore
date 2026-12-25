@@ -1,3 +1,4 @@
+use crate::signs::Signs;
 use roxmltree::{Document, Node, ParsingOptions};
 use score::{Note, *};
 use std::collections::{BTreeMap, BTreeSet};
@@ -89,7 +90,7 @@ fn unpack(bytes: &[u8]) -> Result<String, ImportError> {
     entry(root.ok_or_else(|| bad("it names no score"))?)
 }
 
-fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
+pub fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
     n.children().find(|c| c.has_tag_name(name))
 }
 
@@ -139,12 +140,13 @@ struct Reader<'a> {
     root: Node<'a, 'a>,
     parts: Vec<Vec<Node<'a, 'a>>>,
     lost: BTreeMap<&'static str, usize>,
+    signs: Signs,
 }
 
 impl<'a> Reader<'a> {
     fn new(root: Node<'a, 'a>) -> Self {
         let parts = all(root, "part").map(|p| all(p, "measure").collect()).collect();
-        Reader { root, parts, lost: BTreeMap::new() }
+        Reader { root, parts, lost: BTreeMap::new(), signs: Signs::default() }
     }
 
     fn lose(&mut self, what: &'static str) {
@@ -163,6 +165,10 @@ impl<'a> Reader<'a> {
         }
         for i in 0..self.parts.len() {
             self.part(i, &mut score)?;
+            self.signs.end_part(&mut score);
+        }
+        if self.signs.settle(&mut score) {
+            self.lose("where to stop after a D.C. or D.S., as no Fine or coda is marked");
         }
         score.check().map_err(bad)?;
         let lost = self.lost.iter().map(|(what, n)| format!("{what} ({n})")).collect();
@@ -331,6 +337,7 @@ impl<'a> Reader<'a> {
                     }
                     "direction" => self.direction(n, at, &st, (part, m, staves), score, &mut marks),
                     "barline" => self.barline(n, m, score),
+                    "sound" => self.signs.sound(n, at, m, score),
                     "harmony" => self.lose("chord symbols"),
                     "figured-bass" => self.lose("figured bass figures"),
                     _ => {}
@@ -496,6 +503,7 @@ impl<'a> Reader<'a> {
         let mut italic = false;
         let mut words = Vec::new();
         let mut quarters = None;
+        let mut coda = false;
         for d in all(n, "direction-type").flat_map(|t| t.children()).filter(Node::is_element) {
             match d.tag_name().name() {
                 "dynamics" => {
@@ -537,13 +545,23 @@ impl<'a> Reader<'a> {
                 }
                 "pedal" if d.attribute("type") == Some("start") => self.lose("pedal marks"),
                 "octave-shift" if d.attribute("type") != Some("stop") => self.lose("octave lines (the notes are at true pitch)"),
-                "segno" | "coda" => self.lose("segno and coda signs"),
+                "segno" => self.signs.segno(moment, m, score),
+                "coda" => coda = true,
                 _ => {}
             }
         }
         let quarters = quarters.or_else(|| child(n, "sound")?.attribute("tempo")?.parse().ok());
         let quarters = quarters.filter(|q| *q > 0.0 && *q <= 1000.0);
         words.retain(|w| !w.is_empty());
+        child(n, "sound").iter().for_each(|s| self.signs.sound(*s, moment, m, score));
+        // Often a sentence comes in pieces.
+        let sentence = words.join(" ");
+        if let Some(fully) = self.signs.words(&sentence, moment, coda, m, score) {
+            if !fully {
+                self.lose("wording of D.C. and D.S. instructions");
+            }
+            words.clear();
+        }
         match quarters {
             Some(quarters) if at.is_zero() || score.measures[m].tempo.is_none() => {
                 if !at.is_zero() {
@@ -651,19 +669,40 @@ impl<'a> Reader<'a> {
     }
 
     fn barline(&mut self, n: Node, m: usize, score: &mut Score) {
-        if child(n, "repeat").is_some() {
-            self.lose("repeat signs");
+        let left = match n.attribute("location") {
+            Some("left") => true,
+            Some("middle") => {
+                if child(n, "repeat").is_some() || child(n, "ending").is_some() {
+                    self.lose("repeat signs inside a measure");
+                }
+                return;
+            }
+            _ => false,
+        };
+        if let Some(e) = child(n, "ending") && !self.signs.ending(e, left, m, score) {
+            self.lose("where some endings begin, or their numbers");
         }
-        if child(n, "ending").is_some_and(|e| e.attribute("type") == Some("start")) {
-            self.lose("first and second endings");
+        let before = if left { m.checked_sub(1) } else { Some(m) };
+        if let Some(r) = child(n, "repeat") {
+            if r.attribute("direction") == Some("forward") {
+                if let Some(info) = score.measures.get_mut(m + usize::from(!left)) {
+                    info.repeat_start = true;
+                }
+            } else if let Some(info) = before.and_then(|b| score.measures.get_mut(b)) {
+                let times = r.attribute("times").and_then(|t| t.parse().ok()).unwrap_or(2u8);
+                info.repeat_end = info.repeat_end.or(Some(times.clamp(2, MOST_TIMES)));
+            }
+            // The style is that of the repeat, except where the music ends as well.
+            if m + 1 < score.measures.len() {
+                return;
+            }
         }
         let style = match text(n, "bar-style").as_deref() {
             Some("light-light") => Barline::Double,
             Some("light-heavy") => Barline::Final,
             _ => return,
         };
-        let left = n.attribute("location") == Some("left");
-        if let Some(info) = m.checked_sub(left as usize).and_then(|m| score.measures.get_mut(m)) {
+        if let Some(info) = before.and_then(|b| score.measures.get_mut(b)) {
             info.barline = style;
         }
     }

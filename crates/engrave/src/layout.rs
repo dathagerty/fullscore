@@ -142,6 +142,9 @@ fn condense(score: &Score, staves: &[StaffId], condense: bool) -> Vec<Range<usiz
                 && b.tempo.is_none()
                 && b.rehearsal.is_none()
                 && a.barline == Barline::Single
+                && !(a.repeat_end.is_some() || a.to_coda || a.fine || a.jump.is_some())
+                && !(b.repeat_start || b.segno || b.coda)
+                && a.ending == b.ending
                 && staves.iter().all(|s| score.staff_measure(*s, m).clef.is_none())
         };
         match out.last_mut() {
@@ -230,7 +233,7 @@ impl Layout {
     }
 
     /// Heights of the staves from the first one's top line, wide enough apart for their music.
-    fn stack(&self, score: &Score, Marks { top, bottom, .. }: &Marks, extra: f32) -> (f32, Vec<f32>, f32) {
+    fn stack(&self, score: &Score, Marks { top, bottom, top_most, .. }: &Marks, extra: f32) -> (f32, Vec<f32>, f32) {
         let n = self.staves.len();
         let mut y = 0.0;
         let mut out = vec![0.0];
@@ -247,7 +250,7 @@ impl Layout {
             out.push(y);
         }
         // Room above for measure numbers, tempo and rehearsal marks.
-        (top[0].min(-1.0) - 4.0, out, y + bottom[n - 1])
+        ((top[0].min(-1.0) - 4.0).min(top_most - 2.5), out, y + bottom[n - 1])
     }
 
     fn continuous(&mut self, pass: &mut Pass) {

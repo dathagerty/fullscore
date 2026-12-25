@@ -6,7 +6,7 @@ use crate::font::{Face, music_bounds, text_width};
 use crate::layout::Unit;
 use crate::measure::Chord;
 use crate::scene::{Pt, pt};
-use crate::smufl::HEAD;
+use crate::smufl::{CODA, HEAD, SEGNO};
 use score::*;
 
 pub const WORDS: f32 = 2.2;
@@ -50,11 +50,63 @@ pub struct Slur {
     pub curve: [Pt; 4],
 }
 
+/// The bracket over an ending, above the top staff.
+pub struct Bracket {
+    pub x0: f32,
+    pub x1: f32,
+    pub y: f32,
+    /// Its numbers, unless it goes on from the system before.
+    pub text: Option<String>,
+    pub closed: bool,
+}
+
+/// What stands above the whole system, for everyone.
+pub struct Over {
+    pub x: f32,
+    /// Baseline.
+    pub y: f32,
+    pub what: Above,
+}
+
+pub enum Above {
+    Sign(char),
+    Rehearsal(String),
+    /// Words in bold, and a metronome mark.
+    Tempo(String, String),
+    /// Words in italics, with a small coda sign after them or without.
+    Jump(String, bool),
+}
+
+pub const SIGN: f32 = 0.8;
+pub const SMALL_SIGN: f32 = 0.55;
+/// Height of a second line of words above a system, where they would run into each other.
+const LINE_ABOVE: f32 = 3.0;
+
+impl Above {
+    fn width(&self) -> f32 {
+        let sign = |c, scale: f32| (music_bounds(c).max.x - music_bounds(c).min.x) * scale;
+        match self {
+            Above::Sign(c) => sign(*c, SIGN),
+            Above::Rehearsal(t) => text_width(Face::Bold, t, 2.8) + 1.2,
+            Above::Tempo(t, mark) if t.is_empty() => text_width(Face::Roman, mark, 2.3),
+            Above::Tempo(t, mark) => text_width(Face::Bold, t, 2.6) + 0.8 + text_width(Face::Roman, mark, 2.1),
+            Above::Jump(t, coda) => text_width(Face::Italic, t, 2.4) + if *coda { 0.4 + sign(CODA, SMALL_SIGN) } else { 0.0 },
+        }
+    }
+}
+
+/// How far down the hooks of a bracket reach.
+pub const HOOK: f32 = 2.0;
+
 /// The marks of one system, and how far each staff reaches with them.
 #[derive(Default)]
 pub struct Marks {
     pub marks: Vec<Mark>,
     pub slurs: Vec<Slur>,
+    pub brackets: Vec<Bracket>,
+    pub over: Vec<Over>,
+    /// The highest baseline among those.
+    pub top_most: f32,
     pub top: Vec<f32>,
     pub bottom: Vec<f32>,
 }
@@ -125,10 +177,112 @@ impl Line<'_> {
                 top = top.min(m.top());
                 bottom = bottom.max(m.bottom());
             }
+            if row == 0 {
+                self.brackets(&xs, slurs, &out.marks[first_mark..], &mut out.brackets);
+                top = out.brackets.iter().map(|b| b.y - 0.2).fold(top, f32::min);
+            }
             out.top.push(top);
             out.bottom.push(bottom);
         }
+        self.over(&mut out);
         out
+    }
+
+    /// Signs, rehearsal and tempo marks, and instructions to jump.
+    fn over(&self, out: &mut Marks) {
+        let base = out.top[0].min(-2.0) - 0.8;
+        // How far the first and second lines are taken.
+        let mut taken = [f32::MIN; 2];
+        for (u, unit) in self.units.iter().enumerate() {
+            let info = &self.score.measures[unit.measure];
+            let mut y = base;
+            if unit.measure > 0 && (self.numbered || u == 0) {
+                // Clear of the measure number.
+                y = y.min(-number_height(unit, u == 0) - 2.2);
+            }
+            let mut put = |x: f32, y: f32, what: Above| {
+                let end = x + what.width();
+                let line = if x < taken[0] + 0.3 && x >= taken[1] + 0.3 { 1 } else { 0 };
+                taken[line] = taken[line].max(end);
+                let y = y - LINE_ABOVE * line as f32;
+                out.top_most = out.top_most.min(y);
+                out.over.push(Over { x, y, what });
+                end
+            };
+            let mut x = self.x[u];
+            let mut tx = x + if u == 0 { 4.0 } else { 0.3 };
+            for sign in [(info.segno, SEGNO), (info.coda, CODA)].into_iter().filter(|s| s.0).map(|s| s.1) {
+                x = put(x, y, Above::Sign(sign)) + 0.8;
+                tx = tx.max(x);
+            }
+            if let Some(r) = &info.rehearsal {
+                tx = tx.max(put(x, y, Above::Rehearsal(r.clone())) + 1.0);
+            }
+            if let Some(t) = &info.tempo {
+                let mark = format!("♩ = {}", t.quarters.round());
+                let mark = if t.text.is_empty() { mark } else { format!("({mark})") };
+                put(tx, y, Above::Tempo(t.text.clone(), mark));
+            }
+            let last = &self.score.measures[unit.measure + unit.eng.span - 1];
+            let mut jumps = Vec::new();
+            jumps.extend(last.jump.map(|j| Above::Jump(j.name().into(), false)));
+            jumps.extend(last.fine.then(|| Above::Jump("Fine".into(), false)));
+            jumps.extend(last.to_coda.then(|| Above::Jump("To Coda".into(), true)));
+            let mut right = self.x[u + 1] - 0.6;
+            for j in jumps {
+                let x = right - j.width();
+                put(x, y, j);
+                right = x - 1.0;
+            }
+        }
+    }
+
+    /// Brackets over endings. Those side by side are level.
+    fn brackets(&self, xs: &[Vec<f32>], slurs: &[Slur], marks: &[Mark], out: &mut Vec<Bracket>) {
+        let ending = |u: usize| &self.score.measures[self.units[u].measure].ending;
+        let mut u = 0;
+        let mut row = out.len();
+        while u < self.units.len() {
+            if ending(u).is_empty() {
+                row = out.len();
+                u += 1;
+                continue;
+            }
+            let from = u;
+            while u < self.units.len() && ending(u) == ending(from) {
+                u += 1;
+            }
+            let measures = self.score.ending_at(self.units[from].measure);
+            let last = &self.units[u - 1];
+            let end = last.measure + last.eng.span;
+            let starts = measures.start == self.units[from].measure;
+            let x0 = if from == 0 { self.x[0] + self.units[0].eng.lead - 0.8 } else { self.x[from] + 0.2 };
+            let x1 = self.x[u] - 0.2;
+            let mut roof = self.reach(0, (x0, x1), xs, slurs).0.min(-0.4);
+            for m in marks.iter().filter(|m| m.y < 0.0 && m.x0 <= x1 && m.x1 >= x0) {
+                roof = roof.min(m.top());
+            }
+            if self.numbered {
+                roof = roof.min(self.over_numbers((from, u - 1), (x0, x1)));
+            }
+            let text = starts.then(|| ending(from).iter().map(|n| format!("{n}.")).collect::<Vec<_>>().join(" "));
+            let closed = end == measures.end && self.score.ending_closes(end - 1);
+            out.push(Bracket { x0, x1, y: roof - 0.5 - HOOK, text, closed });
+            let level = out[row..].iter().map(|b| b.y).fold(f32::MAX, f32::min);
+            out[row..].iter_mut().for_each(|b| b.y = level);
+        }
+    }
+
+    /// The top of the measure numbers that lie between two places.
+    fn over_numbers(&self, (from, to): (usize, usize), (x0, x1): (f32, f32)) -> f32 {
+        let mut roof = 0.0f32;
+        for v in from..=to {
+            let n = (self.units[v].measure + 1).to_string();
+            if self.x[v] <= x1 && self.x[v] + text_width(Face::Italic, &n, 1.9) >= x0 {
+                roof = roof.min(-number_height(&self.units[v], false) - 1.4);
+            }
+        }
+        roof
     }
 
     fn unit_at(&self, x: f32) -> usize {
@@ -200,13 +354,7 @@ impl Line<'_> {
                 let mut m = Mark { row, x0, x1, y: 0.0, sign: Sign::Words(Face::Roman, text.clone()), id: Some(id) };
                 let mut roof = self.reach(row, (x0, x1), xs, slurs).0;
                 if self.numbered && row == 0 {
-                    for v in self.unit_at(x0)..=self.unit_at(x1) {
-                        let n = (self.units[v].measure + 1).to_string();
-                        if self.x[v] <= x1 && self.x[v] + text_width(Face::Italic, &n, 1.9) >= x0 {
-                            let first = self.units[v].eng.staves[0].chords.iter().filter(|c| c.col == 0);
-                            roof = first.map(Chord::top).fold(roof.min(-0.4), f32::min) - 1.8;
-                        }
-                    }
+                    roof = roof.min(self.over_numbers((self.unit_at(x0), self.unit_at(x1)), (x0, x1)));
                 }
                 for o in done.iter().filter(|o| o.overlaps(&m)) {
                     roof = roof.min(o.top());
@@ -380,6 +528,15 @@ impl Line<'_> {
         }
         Some(Slur { row, curve: curve(h) })
     }
+}
+
+/// How far above the top staff a measure's number stands.
+pub fn number_height(unit: &Unit, first: bool) -> f32 {
+    if first {
+        return 2.6;
+    }
+    let notes = unit.eng.staves[0].chords.iter().filter(|c| c.col == 0).map(Chord::top);
+    notes.fold(-0.4, f32::min).abs() + 0.4
 }
 
 /// A point on a cubic curve.

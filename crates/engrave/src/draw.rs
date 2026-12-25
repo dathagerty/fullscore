@@ -2,7 +2,7 @@
 
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::{Flow, Layout, NAME_SIZE, System, Unit};
-use crate::marks::{Sign, WORDS};
+use crate::marks::{Above, HOOK, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height};
 use crate::measure::{Chord, StaffEng};
 use crate::scene::{Elem, MUSIC, Pt, Rect, Scene, Shape, pt};
 use crate::smufl::*;
@@ -64,7 +64,7 @@ impl Layout {
         for u in first..=last {
             let unit = &s.units[u];
             let xs = unit.eng.xs(s.stretch);
-            self.above(score, index, s, u, out);
+            self.number(index, s, u, out);
             for (row, staff) in unit.eng.staves.iter().enumerate() {
                 let y = s.staff_y[row];
                 if y + staff.bottom >= clip.min.y - 2.0 && y + staff.top <= clip.max.y + 2.0 {
@@ -73,7 +73,21 @@ impl Layout {
                 }
             }
             let info = &score.measures[unit.measure + unit.eng.span - 1];
-            self.barline(score, s, s.x[u + 1], info.barline, out);
+            // A repeat that starts at once takes the barline's place.
+            let taken = s.units.get(u + 1).is_some_and(|n| n.eng.repeat == Some(0.0));
+            if info.repeat_end.is_some() {
+                self.repeat(score, s, s.x[u + 1], -1.0, true, out);
+            } else if !taken || info.barline == Barline::Final {
+                self.barline(score, s, s.x[u + 1], info.barline, out);
+            }
+            if let Some(dx) = unit.eng.repeat {
+                let shared = dx == 0.0 && u > 0 && score.measures[unit.measure - 1].repeat_end.is_some();
+                self.repeat(score, s, s.x[u] + dx, 1.0, !shared, out);
+            }
+        }
+        // Wide enough for the longest words to show while any of them might.
+        for o in s.marks.over.iter().filter(|o| o.x >= clip.min.x - 80.0 && o.x <= clip.max.x + 2.0) {
+            self.over(s, o, out);
         }
         self.stretching(s, clip, out);
     }
@@ -90,6 +104,17 @@ impl Layout {
         for l in s.marks.slurs.iter().filter(|l| seen(l.row, l.curve[0].x, l.curve[3].x)) {
             let p = l.curve.map(|p| pt(p.x, p.y + s.staff_y[l.row]));
             out.push(Shape::Curve { p, thickness: 0.22 }, None);
+        }
+        for b in s.marks.brackets.iter().filter(|b| seen(0, b.x0, b.x1)) {
+            let y = s.staff_y[0] + b.y;
+            out.hline(b.x0, b.x1, y, THIN_BAR, None);
+            if let Some(t) = &b.text {
+                out.vline(b.x0 + THIN_BAR / 2.0, y, y + HOOK, THIN_BAR, None);
+                out.text(Face::Roman, t, b.x0 + 0.6, y + 1.9, 2.0, 0.0);
+            }
+            if b.closed {
+                out.vline(b.x1 - THIN_BAR / 2.0, y, y + HOOK, THIN_BAR, None);
+            }
         }
         for m in s.marks.marks.iter().filter(|m| seen(m.row, m.x0, m.x1)) {
             let y = s.staff_y[m.row] + m.y;
@@ -167,67 +192,97 @@ impl Layout {
         }
     }
 
-    fn barline(&self, score: &Score, s: &System, x: f32, kind: Barline, out: &mut Scene) {
+    /// Top and bottom of each stretch of a barline down the system.
+    fn bars(&self, score: &Score, s: &System) -> Vec<(f32, f32)> {
+        let mut out = Vec::new();
         for (rows, _) in self.families(score) {
             // Voices keep their own barlines, so that words are not struck through.
             let family = score.parts[self.staves[rows.start].part].instrument.family;
-            let spans: Vec<(f32, f32)> = if family == Family::Voice {
-                rows.map(|r| (s.staff_y[r], s.staff_y[r] + 4.0)).collect()
+            if family == Family::Voice {
+                out.extend(rows.map(|r| (s.staff_y[r], s.staff_y[r] + 4.0)));
             } else {
-                vec![(s.staff_y[rows.start], s.staff_y[rows.end - 1] + 4.0)]
-            };
-            for (a, b) in spans {
-                let half = THIN_BAR / 2.0;
-                match kind {
-                    Barline::Single => out.vline(x - half, a, b, THIN_BAR, None),
-                    Barline::Double => {
-                        out.vline(x - half, a, b, THIN_BAR, None);
-                        out.vline(x - half - 0.55, a, b, THIN_BAR, None);
-                    }
-                    Barline::Final => {
-                        out.rect(x - THICK_BAR, a, x, b, None);
-                        out.vline(x - THICK_BAR - 0.45, a, b, THIN_BAR, None);
-                    }
+                out.push((s.staff_y[rows.start], s.staff_y[rows.end - 1] + 4.0));
+            }
+        }
+        out
+    }
+
+    fn barline(&self, score: &Score, s: &System, x: f32, kind: Barline, out: &mut Scene) {
+        for (a, b) in self.bars(score, s) {
+            let half = THIN_BAR / 2.0;
+            match kind {
+                Barline::Single => out.vline(x - half, a, b, THIN_BAR, None),
+                Barline::Double => {
+                    out.vline(x - half, a, b, THIN_BAR, None);
+                    out.vline(x - half - 0.55, a, b, THIN_BAR, None);
+                }
+                Barline::Final => {
+                    out.rect(x - THICK_BAR, a, x, b, None);
+                    out.vline(x - THICK_BAR - 0.45, a, b, THIN_BAR, None);
                 }
             }
         }
     }
 
-    /// Measure numbers, tempo and rehearsal marks, over the top staff.
-    fn above(&self, score: &Score, index: usize, s: &System, u: usize, out: &mut Scene) {
+    /// A repeat sign with its outer edge at `x`, facing right (`1.0`) or left (`-1.0`). Where one
+    /// ends as another starts, they share a thick line.
+    fn repeat(&self, score: &Score, s: &System, x: f32, facing: f32, thick: bool, out: &mut Scene) {
+        for (a, b) in self.bars(score, s) {
+            if thick {
+                out.rect(x.min(x + THICK_BAR * facing), a, x.max(x + THICK_BAR * facing), b, None);
+            }
+            let from = if thick { REPEAT_LINES } else { REPEAT_LINES - THICK_BAR };
+            out.vline(x + (from - THIN_BAR / 2.0) * facing, a, b, THIN_BAR, None);
+        }
+        let dot = music_bounds(DOT);
+        let lines = if thick { REPEAT_LINES } else { REPEAT_LINES - THICK_BAR };
+        let centre = x + (lines + 0.55) * facing - (dot.min.x + dot.max.x) / 2.0;
+        for y in &s.staff_y {
+            for space in [1.5, 2.5] {
+                out.music(DOT, centre, y + space, 1.0, None);
+            }
+        }
+    }
+
+    /// The measure's number, over the top staff.
+    fn number(&self, index: usize, s: &System, u: usize, out: &mut Scene) {
         let m = s.units[u].measure;
-        let info = &score.measures[m];
-        let x = s.x[u];
-        let mut y = s.staff_y[0] + s.marks.top[0].min(-2.0) - 0.8;
-        let mut tx = x + if u == 0 { 4.0 } else { 0.3 };
         let continuous = matches!(self.flow, Flow::Continuous);
         if m > 0 && ((u == 0 && index > 0) || continuous) {
-            // Over the clef, or else over a high first note.
-            let first = s.units[u].eng.staves[0].chords.iter().filter(|c| c.col == 0).map(Chord::top);
-            let up = if u == 0 { 2.6 } else { first.fold(-0.4, f32::min).abs() + 0.4 };
-            out.text(Face::Italic, &(m + 1).to_string(), x, s.staff_y[0] - up, 1.9, 0.0);
-            // A rehearsal mark's box clears the number.
-            y = y.min(s.staff_y[0] - up - 2.2);
+            let up = number_height(&s.units[u], u == 0);
+            out.text(Face::Italic, &(m + 1).to_string(), s.x[u], s.staff_y[0] - up, 1.9, 0.0);
         }
-        if let Some(r) = &info.rehearsal {
-            let w = text_width(Face::Bold, r, 2.8) + 1.2;
-            let (a, b) = (y - 2.5, y + 0.6);
-            out.text(Face::Bold, r, x + w / 2.0, y - 0.1, 2.8, 0.5);
-            for (x0, y0, x1, y1) in [(0.0, a, w, a), (0.0, b, w, b)] {
-                out.hline(x + x0, x + x1, (y0 + y1) / 2.0, THIN_BAR, None);
+    }
+
+    /// Signs, rehearsal and tempo marks, and instructions to jump.
+    fn over(&self, s: &System, o: &Over, out: &mut Scene) {
+        let (x, y) = (o.x, s.staff_y[0] + o.y);
+        // Signs are as tall as they are deep, and stand on the line like letters.
+        let sign = |c: char, x: f32, scale: f32, out: &mut Scene| {
+            let b = music_bounds(c);
+            out.music(c, x - b.min.x * scale, y + (0.3 - b.max.y) * scale, scale, None);
+        };
+        match &o.what {
+            Above::Sign(c) => sign(*c, x, SIGN, out),
+            Above::Rehearsal(r) => {
+                let w = text_width(Face::Bold, r, 2.8) + 1.2;
+                let (a, b) = (y - 2.5, y + 0.6);
+                out.text(Face::Bold, r, x + w / 2.0, y - 0.1, 2.8, 0.5);
+                out.hline(x, x + w, a, THIN_BAR, None);
+                out.hline(x, x + w, b, THIN_BAR, None);
+                out.vline(x, a, b, THIN_BAR, None);
+                out.vline(x + w, a, b, THIN_BAR, None);
             }
-            out.vline(x, a, b, THIN_BAR, None);
-            out.vline(x + w, a, b, THIN_BAR, None);
-            tx = tx.max(x + w + 1.0);
-        }
-        if let Some(t) = &info.tempo {
-            let mark = format!("♩ = {}", t.quarters.round());
-            if t.text.is_empty() {
-                out.text(Face::Roman, &mark, tx, y, 2.3, 0.0);
-            } else {
-                out.text(Face::Bold, &t.text, tx, y, 2.6, 0.0);
-                let w = text_width(Face::Bold, &t.text, 2.6);
-                out.text(Face::Roman, &format!("({mark})"), tx + w + 0.8, y, 2.1, 0.0);
+            Above::Tempo(t, mark) if t.is_empty() => out.text(Face::Roman, mark, x, y, 2.3, 0.0),
+            Above::Tempo(t, mark) => {
+                out.text(Face::Bold, t, x, y, 2.6, 0.0);
+                out.text(Face::Roman, mark, x + text_width(Face::Bold, t, 2.6) + 0.8, y, 2.1, 0.0);
+            }
+            Above::Jump(t, coda) => {
+                out.text(Face::Italic, t, x, y, 2.4, 0.0);
+                if *coda {
+                    sign(CODA, x + text_width(Face::Italic, t, 2.4) + 0.4, SMALL_SIGN, out);
+                }
             }
         }
     }

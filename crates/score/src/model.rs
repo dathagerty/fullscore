@@ -69,13 +69,109 @@ pub struct MeasureInfo {
     pub tempo: Option<Tempo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rehearsal: Option<String>,
+    /// The right-hand barline, unless a repeat ends there.
     #[serde(default, skip_serializing_if = "is_default")]
     pub barline: Barline,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub repeat_start: bool,
+    /// A repeat ends after this measure, having been played this many times in all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_end: Option<u8>,
+    /// The times through a repeat at which this measure is played, in order; none for always.
+    /// Neighbours with the same numbers are under one bracket.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ending: Vec<u8>,
+    /// Signs at the start, for jumps to find.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub segno: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub coda: bool,
+    /// After this measure, once a jump has been made: on to the coda, or stop.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub to_coda: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub fine: bool,
+    /// After this measure, the first time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<Jump>,
+}
+
+/// An instruction to go back, such as "D.S. al Coda".
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Jump {
+    pub to: Target,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub until: Until,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Target {
+    /// Da capo.
+    Start,
+    /// Dal segno.
+    Segno,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Until {
+    #[default]
+    End,
+    Fine,
+    Coda,
+}
+
+impl Jump {
+    pub const ALL: [Jump; 6] = [
+        Jump { to: Target::Start, until: Until::End },
+        Jump { to: Target::Start, until: Until::Fine },
+        Jump { to: Target::Start, until: Until::Coda },
+        Jump { to: Target::Segno, until: Until::End },
+        Jump { to: Target::Segno, until: Until::Fine },
+        Jump { to: Target::Segno, until: Until::Coda },
+    ];
+
+    pub fn name(self) -> &'static str {
+        match (self.to, self.until) {
+            (Target::Start, Until::End) => "D.C.",
+            (Target::Start, Until::Fine) => "D.C. al Fine",
+            (Target::Start, Until::Coda) => "D.C. al Coda",
+            (Target::Segno, Until::End) => "D.S.",
+            (Target::Segno, Until::Fine) => "D.S. al Fine",
+            (Target::Segno, Until::Coda) => "D.S. al Coda",
+        }
+    }
 }
 
 impl MeasureInfo {
     pub fn new(time: TimeSig, key: Key) -> Self {
-        MeasureInfo { time, key, actual: None, tempo: None, rehearsal: None, barline: Barline::Single }
+        MeasureInfo {
+            time,
+            key,
+            actual: None,
+            tempo: None,
+            rehearsal: None,
+            barline: Barline::Single,
+            repeat_start: false,
+            repeat_end: None,
+            ending: Vec::new(),
+            segno: false,
+            coda: false,
+            to_coda: false,
+            fine: false,
+            jump: None,
+        }
+    }
+    /// Without anything that says where to play next, or that may be aimed at.
+    pub fn without_signs(&self) -> Self {
+        MeasureInfo {
+            tempo: self.tempo.clone(),
+            rehearsal: self.rehearsal.clone(),
+            actual: self.actual,
+            barline: self.barline,
+            ..MeasureInfo::new(self.time, self.key)
+        }
     }
     pub fn len(&self) -> Frac {
         self.actual.unwrap_or(self.time.len())
@@ -415,3 +511,6 @@ pub fn with_onsets(events: &[Event]) -> impl Iterator<Item = (Frac, &Event)> {
         Some((start, e))
     })
 }
+
+/// The most times a repeat can be played.
+pub const MOST_TIMES: u8 = 32;

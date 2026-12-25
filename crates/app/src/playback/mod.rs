@@ -129,7 +129,7 @@ impl Playback {
 
     pub fn playhead(&self) -> Option<Playhead> {
         let n = self.now.as_ref()?;
-        let (measure, at) = n.what.clock.place(n.at);
+        let (measure, at) = n.what.place(n.at);
         Some(Playhead { measure, at, moving: n.state == State::Playing })
     }
 
@@ -153,7 +153,7 @@ impl Playback {
 
     fn play(&mut self, ed: &Editor, from: Option<f64>) {
         let what = Arc::new(Performance::new(ed.score()));
-        let at = from.or_else(|| start_of(ed).map(|(m, at)| what.clock.seconds_at(m, at))).unwrap_or(0.0);
+        let at = from.or_else(|| start_of(ed).and_then(|(m, at)| what.first(m, at))).unwrap_or(0.0);
         self.now = Some(Now {
             what,
             version: ed.doc.version(),

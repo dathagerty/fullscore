@@ -197,6 +197,22 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
     let units = |f: Frac| f.num() * whole / f.den();
     let implicit = if info.actual.is_some() { " implicit=\"yes\"" } else { "" };
     x.open(&format!("measure number=\"{}\"{implicit}", m + 1));
+    let ending = info.ending.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+    let bracket = s.ending_at(m);
+    let begins = !info.ending.is_empty() && bracket.start == m;
+    if info.repeat_start || begins {
+        x.open("barline location=\"left\"");
+        if info.repeat_start {
+            x.text("bar-style", "heavy-light");
+        }
+        if begins {
+            x.line(&format!("<ending number=\"{ending}\" type=\"start\"/>"));
+        }
+        if info.repeat_start {
+            x.line("<repeat direction=\"forward\"/>");
+        }
+        x.close("barline");
+    }
 
     let prev = m.checked_sub(1).map(|i| &s.measures[i]);
     let (key, to_written) = s.written_key(part, m, false);
@@ -299,15 +315,59 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
             mark_until(info.len(), info.len(), x);
         }
     }
-    if info.barline != Barline::Single {
+    if part == 0 {
+        jumps(info, x);
+    }
+    let ends = !info.ending.is_empty() && bracket.end == m + 1;
+    if info.barline != Barline::Single || info.repeat_end.is_some() || ends {
         x.open("barline location=\"right\"");
-        x.text("bar-style", if info.barline == Barline::Final { "light-heavy" } else { "light-light" });
+        match info.barline {
+            Barline::Final => x.text("bar-style", "light-heavy"),
+            _ if info.repeat_end.is_some() => x.text("bar-style", "light-heavy"),
+            Barline::Double => x.text("bar-style", "light-light"),
+            Barline::Single => {}
+        }
+        if ends {
+            let kind = if s.ending_closes(m) { "stop" } else { "discontinue" };
+            x.line(&format!("<ending number=\"{ending}\" type=\"{kind}\"/>"));
+        }
+        if let Some(n) = info.repeat_end {
+            let times = if n == 2 { String::new() } else { format!(" times=\"{n}\"") };
+            x.line(&format!("<repeat direction=\"backward\"{times}/>"));
+        }
         x.close("barline");
     }
     x.close("measure");
 }
 
+fn sign(what: &str, sound: &str, x: &mut Xml) {
+    x.open("direction placement=\"above\"");
+    x.line(&format!("<direction-type>{what}</direction-type>"));
+    x.line(&format!("<sound {sound}/>"));
+    x.close("direction");
+}
+
+/// What is said at the end of a measure about where to go next.
+fn jumps(info: &MeasureInfo, x: &mut Xml) {
+    if info.to_coda {
+        sign("<words>To Coda</words>", "tocoda=\"coda\"", x);
+    }
+    if info.fine {
+        sign("<words>Fine</words>", "fine=\"yes\"", x);
+    }
+    if let Some(j) = info.jump {
+        let sound = if j.to == Target::Start { "dacapo=\"yes\"" } else { "dalsegno=\"segno\"" };
+        sign(&format!("<words>{}</words>", j.name()), sound, x);
+    }
+}
+
 fn directions(info: &MeasureInfo, x: &mut Xml) {
+    if info.segno {
+        sign("<segno/>", "segno=\"segno\"", x);
+    }
+    if info.coda {
+        sign("<coda/>", "coda=\"coda\"", x);
+    }
     if let Some(r) = &info.rehearsal {
         x.open("direction placement=\"above\"");
         x.open("direction-type");

@@ -1,7 +1,7 @@
 //! Standard MIDI files. Notes keep their places in the measure, and tempo marks and fermatas
 //! become changes of tempo, so that a sequencer shows the same barlines as the score.
 
-use perform::{Note, Performance, Track};
+use perform::{Note, Performance, Track, Unfolded};
 use score::*;
 use std::collections::BTreeMap;
 
@@ -22,9 +22,12 @@ enum Rank {
     Strike,
 }
 
-/// Writes a score as it is played, with one track for each part after one for the tempo.
+/// Writes a score as it is played, repeats included, with one track for each part after one for
+/// the tempo.
 pub fn to_midi(score: &Score) -> Vec<u8> {
-    let what = Performance::new(score);
+    let unfolded = Unfolded::new(score);
+    let what = Performance::of(&unfolded);
+    let score = &unfolded.score;
     let ticks = |whole: f64| (whole * 4.0 * f64::from(QUARTER)).round().max(0.0) as u32;
     let mut starts = vec![Frac::ZERO];
     for m in &score.measures {

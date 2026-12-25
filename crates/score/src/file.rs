@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 const FORMAT: &str = "fullscore";
-/// 2 added directions and tremolos.
-const VERSION: u32 = 2;
+/// 2 added directions and tremolos; 3 added repeats, endings and jumps.
+const VERSION: u32 = 3;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -81,6 +81,12 @@ impl Score {
             }
             if m.tempo.as_ref().is_some_and(|t| !(t.quarters > 0.0 && t.quarters <= 1000.0)) {
                 return Err(format!("measure {} has an impossible tempo", i + 1));
+            }
+            if m.repeat_end.is_some_and(|n| !(2..=MOST_TIMES).contains(&n)) {
+                return Err(format!("measure {} is repeated an impossible number of times", i + 1));
+            }
+            if !m.ending.is_sorted_by(|a, b| a < b) || !m.ending.iter().all(|n| (1..=MOST_TIMES).contains(n)) {
+                return Err(format!("measure {} has an impossible ending", i + 1));
             }
         }
         for p in &self.parts {

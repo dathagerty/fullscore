@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 2,
+  "version": 3,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -32,7 +32,8 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 
 Fields at their default (empty, false, none) may be left out. Readers must refuse a `version` higher than they know.
 
-Version 2 added `directions`, `tremolo` and `alternate`. A version 1 file is a valid version 2 file without them.
+Version 2 added `directions`, `tremolo` and `alternate`. Version 3 added repeats, endings and jumps to
+`measures`. Older files are valid version 3 files without them.
 
 ## Rules
 
@@ -50,7 +51,16 @@ Version 2 added `directions`, `tremolo` and `alternate`. A version 1 file is a v
 | `actual` | Real length as a fraction of a whole note, such as `"1/4"`, when it differs from `time`, as in a pickup. |
 | `tempo` | `text`, and `quarters` per minute. |
 | `rehearsal` | Rehearsal mark text. |
-| `barline` | Right-hand barline: `single` (default), `double` or `final`. |
+| `barline` | Right-hand barline: `single` (default), `double` or `final`. A repeat sign takes its place. |
+| `repeat_start` | A repeat goes back to the start of this measure. |
+| `repeat_end` | A repeat ends with this measure. The value is how many times the music is played in all, from 2 to 32. |
+| `ending` | The times through a repeat that this measure is played, such as `[1]` or `[1, 2]`, in order. Set on every measure under the bracket; neighbours with the same list share one. |
+| `segno`, `coda` | The sign stands at the start of this measure. |
+| `to_coda`, `fine` | The words stand at the end of this measure. |
+| `jump` | At the end of this measure, go back `to` the `start` or the `segno`, and play `until` the `end`, `fine` or `coda`. |
+
+A repeat with no `repeat_start` goes back to the end of the repeat before it, or to the beginning. After a jump, repeats are not
+taken again and only the last ending is played. Each jump is made once. `until: coda` leaves at `to_coda` for the next `coda`.
 
 ## `parts`
 
