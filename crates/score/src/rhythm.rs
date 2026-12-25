@@ -64,6 +64,11 @@ impl Dur {
     pub const fn dotted(base: Base) -> Self {
         Dur { base, dots: 1, tuplet: None }
     }
+    /// Whether scores may hold this value. The limits are far beyond ordinary notation, and keep
+    /// arithmetic on lengths safe.
+    pub fn is_valid(self) -> bool {
+        self.dots <= 3 && self.tuplet.is_none_or(|t| (2..=63).contains(&t.actual) && (1..=63).contains(&t.normal))
+    }
     pub fn len(self) -> Frac {
         let written = self.written();
         self.tuplet.map_or(written, |t| written * t.ratio())
@@ -102,9 +107,6 @@ impl FromStr for Dur {
                 let (a, n) = t.split_once('/').ok_or_else(bad)?;
                 let (actual, normal): (u8, u8) =
                     (a.parse().map_err(|_| bad())?, n.parse().map_err(|_| bad())?);
-                if !(2..=15).contains(&actual) || !(1..=16).contains(&normal) {
-                    return Err(bad());
-                }
                 (v, Some(Tuplet { actual, normal }))
             }
             None => (s, None),
@@ -113,10 +115,8 @@ impl FromStr for Dur {
         let dots = value.len() - plain.len();
         let len: Frac = plain.parse()?;
         let base = Base::ALL.into_iter().find(|b| b.len() == len).ok_or_else(bad)?;
-        if dots > 2 {
-            return Err(bad());
-        }
-        Ok(Dur { base, dots: dots as u8, tuplet })
+        let dur = Dur { base, dots: u8::try_from(dots).map_err(|_| bad())?, tuplet };
+        if dur.is_valid() { Ok(dur) } else { Err(bad()) }
     }
 }
 impl Serialize for Dur {

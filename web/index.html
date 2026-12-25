@@ -20,7 +20,8 @@
 <script type="module">
   // The app hands over finished files here. Returns a message to show, or nothing.
   window.fullscoreSave = async (name, bytes) => {
-    const type = name.endsWith(".pdf") ? "application/pdf" : "application/json";
+    const type = name.endsWith(".pdf") ? "application/pdf"
+      : name.endsWith(".musicxml") ? "application/vnd.recordare.musicxml+xml" : "application/json";
     const blob = new Blob([bytes], { type });
     // Inside claude.ai, downloads go through the host page.
     const host = await window.claude?.use?.("downloads");

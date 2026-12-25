@@ -40,6 +40,8 @@ enum Dialog {
     Instruments,
     Header(Header),
     Tempo { measure: usize, text: String, quarters: f32 },
+    /// What an imported file held that the score can't.
+    Lost(Vec<String>),
 }
 
 struct NewScore {
@@ -123,8 +125,13 @@ impl App {
         }
         while let Ok(r) = self.rx.try_recv() {
             match r {
-                Reply::Opened { name, bytes } => match from_json(&String::from_utf8_lossy(&bytes)) {
-                    Ok(s) => self.load(s),
+                Reply::Opened { name, bytes } => match files::read(&bytes) {
+                    Ok((s, lost)) => {
+                        self.load(s);
+                        if !lost.is_empty() {
+                            self.dialog = Dialog::Lost(lost);
+                        }
+                    }
                     Err(e) => self.ed.notice = Some(format!("Couldn't open {name}. {e}")),
                 },
                 Reply::Notice(n) => self.ed.notice = Some(n),
@@ -141,7 +148,8 @@ impl App {
         let s = self.ed.score();
         let mut title = s.header.title.clone();
         if let [part] = self.ed.view.parts[..] {
-            title = format!("{title} - {}", s.parts[part].instrument.name);
+            let name = &s.parts[part].instrument.name;
+            title = if title.is_empty() { name.clone() } else { format!("{title} - {name}") };
         }
         let bytes = self.ed.pdf();
         files::save(self.tx.clone(), ctx.clone(), files::file_name(&title, "pdf"), bytes);
@@ -264,6 +272,11 @@ impl App {
         let what = if self.ed.view.parts.len() == 1 { "Export this part as PDF…" } else { "Export score as PDF…" };
         if ui.button(what).clicked() {
             self.save_pdf(&ctx);
+        }
+        if ui.button("Export MusicXML…").on_hover_text("For MuseScore, Finale, Sibelius and Dorico").clicked() {
+            let s = self.ed.score();
+            let name = files::file_name(&s.header.title, "musicxml");
+            files::save(self.tx.clone(), ctx.clone(), name, interchange::to_musicxml(s).into_bytes());
         }
         ui.separator();
         if ui.button("Title and composer…").clicked() {
@@ -571,6 +584,7 @@ impl App {
             Dialog::Instruments => "Instruments",
             Dialog::Header(_) => "Title and composer",
             Dialog::Tempo { .. } => "Tempo",
+            Dialog::Lost(_) => "Some markings were left out",
         };
         let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 48.0).min(440.0));
@@ -581,6 +595,17 @@ impl App {
                 Dialog::New(n) => {
                     if let Some(s) = new_score(ui, n, &mut open) {
                         self.load(s);
+                    }
+                }
+                Dialog::Lost(lost) => {
+                    ui.label("Fullscore can't show these yet. The file you opened is unchanged.");
+                    ui.add_space(4.0);
+                    ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        lost.iter().for_each(|l| drop(ui.label(format!("•  {l}"))));
+                    });
+                    ui.add_space(8.0);
+                    if ui.button("OK").clicked() {
+                        open = false;
                     }
                 }
                 Dialog::Instruments => {

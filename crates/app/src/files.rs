@@ -1,9 +1,19 @@
 //! Opening and saving, on desktop and in the browser.
 
 use eframe::egui::DroppedFileHandle;
+use score::{Score, from_json};
 use std::sync::mpsc::Sender;
 
 pub const EXTENSION: &str = "fullscore";
+
+/// Reads our own format or MusicXML, going by the content. Also returns what was left out.
+pub fn read(bytes: &[u8]) -> Result<(Score, Vec<String>), String> {
+    if bytes.trim_ascii_start().starts_with(b"{") {
+        let text = String::from_utf8_lossy(bytes);
+        return from_json(&text).map(|s| (s, Vec::new())).map_err(|e| e.to_string());
+    }
+    interchange::from_musicxml(bytes).map(|i| (i.score, i.lost)).map_err(|e| e.to_string())
+}
 
 /// What came back from a file dialog, possibly much later.
 pub enum Reply {
@@ -24,7 +34,7 @@ mod platform {
     pub fn open(tx: Sender<Reply>, ctx: eframe::egui::Context) {
         // On its own thread, so that the window keeps painting behind the dialog.
         std::thread::spawn(move || {
-            let Some(path) = rfd::FileDialog::new().add_filter("Scores", &[EXTENSION]).pick_file() else { return };
+            let Some(path) = rfd::FileDialog::new().add_filter("Scores", &[EXTENSION, "musicxml", "mxl", "xml"]).pick_file() else { return };
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let _ = tx.send(match std::fs::read(&path) {
                 Ok(bytes) => Reply::Opened { name, bytes },

@@ -784,6 +784,21 @@ mod tests {
     }
 
     #[test]
+    fn pitches_stay_within_what_a_file_can_hold() {
+        let mut e = editor();
+        e.start_writing();
+        e.type_step(Step::B);
+        e.stop_writing();
+        e.select_all();
+        for by in [1, -1] {
+            (0..20).for_each(|_| e.octave(by));
+            (0..20).for_each(|_| e.step(by * 7));
+            (0..150).for_each(|_| e.semitone(by));
+            assert_eq!(from_json(&to_json(e.score())).as_ref().ok(), Some(e.score()));
+        }
+    }
+
+    #[test]
     fn undoing_everything_leaves_a_usable_editor() {
         let mut e = editor();
         e.start_writing();

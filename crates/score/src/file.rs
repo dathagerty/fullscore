@@ -99,6 +99,12 @@ impl Score {
                     for v in m.voices.iter().filter(|v| !v.is_empty()) {
                         let mut len = Frac::ZERO;
                         for e in v {
+                            if !e.dur.is_valid() {
+                                return Err(format!("{name}, measure {}: an impossible note value", i + 1));
+                            }
+                            if e.notes.iter().any(|n| !n.pitch.is_valid()) {
+                                return Err(format!("{name}, measure {}: an impossible pitch", i + 1));
+                            }
                             len += e.dur.len();
                             // Checked as we go so that sums from a hostile file stay small.
                             if len > self.measures[i].len() || len.den() > 1 << 20 {

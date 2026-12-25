@@ -1,6 +1,6 @@
 //! Colours and widget style: dark, quiet controls around white paper.
 
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, vec2};
+use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Stroke, TextStyle, vec2};
 use std::sync::Arc;
 
 pub const PAPER: Color32 = Color32::from_rgb(0xFD, 0xFD, 0xFB);
@@ -28,11 +28,12 @@ pub fn title_font(size: f32) -> FontId {
 
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let mut add = |name: &str, bytes: &'static [u8]| {
-        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
-    };
-    add("old-standard", include_bytes!("../../../assets/fonts/OldStandard-400-normal.ttf"));
-    add("bravura", include_bytes!("../../../assets/fonts/Bravura.otf"));
+    let roman = FontData::from_static(include_bytes!("../../../assets/fonts/OldStandard-400-normal.ttf"));
+    fonts.font_data.insert("old-standard".into(), Arc::new(roman));
+    // Music fonts centre accidentals on the baseline; text wants them raised.
+    let raised = FontTweak { y_offset_factor: -0.3, ..Default::default() };
+    let bravura = FontData::from_static(include_bytes!("../../../assets/fonts/Bravura.otf")).tweak(raised);
+    fonts.font_data.insert("bravura".into(), Arc::new(bravura));
     // The interface font has no flats or sharps; the music font does.
     let mut title = vec!["old-standard".to_string()];
     if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {

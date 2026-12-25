@@ -1,0 +1,375 @@
+use score::*;
+use std::fmt::Write as _;
+
+struct Xml {
+    out: String,
+    depth: usize,
+}
+
+impl Xml {
+    fn line(&mut self, s: &str) {
+        let _ = writeln!(self.out, "{:1$}{s}", "", self.depth * 2);
+    }
+    fn open(&mut self, tag: &str) {
+        self.line(&format!("<{tag}>"));
+        self.depth += 1;
+    }
+    fn close(&mut self, tag: &str) {
+        self.depth -= 1;
+        self.line(&format!("</{tag}>"));
+    }
+    fn text(&mut self, tag: &str, text: impl ToString) {
+        let name = tag.split(' ').next().unwrap_or(tag);
+        self.line(&format!("<{tag}>{}</{name}>", escape(&text.to_string())));
+    }
+}
+
+fn escape(s: &str) -> String {
+    s.chars().filter(|c| *c >= ' ' || *c == '\n').fold(String::new(), |mut o, c| {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            c => o.push(c),
+        }
+        o
+    })
+}
+
+fn lcm(a: i64, b: i64) -> i64 {
+    let gcd = |mut a: i64, mut b: i64| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    a / gcd(a, b) * b
+}
+
+/// Writes the score as uncompressed MusicXML 4.0, with parts at written pitch.
+pub fn to_musicxml(s: &Score) -> String {
+    let mut x = Xml { out: String::new(), depth: 0 };
+    x.line(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+    x.line(r#"<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">"#);
+    x.open(r#"score-partwise version="4.0""#);
+    x.open("work");
+    x.text("work-title", &s.header.title);
+    x.close("work");
+    x.open("identification");
+    if !s.header.composer.is_empty() {
+        x.text(r#"creator type="composer""#, &s.header.composer);
+    }
+    x.open("encoding");
+    x.text("software", "fullscore");
+    x.close("encoding");
+    x.close("identification");
+    if !s.header.subtitle.is_empty() {
+        x.open("credit page=\"1\"");
+        x.text("credit-type", "subtitle");
+        x.text("credit-words", &s.header.subtitle);
+        x.close("credit");
+    }
+    part_list(s, &mut x);
+
+    // Divisions fine enough for every length used, as whole numbers.
+    let lengths = s.parts.iter().flat_map(|p| &p.staves).flat_map(|s| &s.measures).flat_map(|m| m.voices.iter().flatten());
+    let whole = lengths.map(|e| e.dur.len().den()).chain(s.measures.iter().map(|m| m.len().den())).fold(4, lcm);
+    for (i, p) in s.parts.iter().enumerate() {
+        x.open(&format!("part id=\"P{}\"", i + 1));
+        for m in 0..s.measures.len() {
+            measure(s, i, p, m, whole, &mut x);
+        }
+        x.close("part");
+    }
+    x.close("score-partwise");
+    x.out
+}
+
+fn part_list(s: &Score, x: &mut Xml) {
+    x.open("part-list");
+    let family = |i: usize| s.parts.get(i).map(|p| p.instrument.family);
+    let mut group = 0;
+    for (i, p) in s.parts.iter().enumerate() {
+        let f = family(i);
+        let (before, after) = (i > 0 && family(i - 1) == f, family(i + 1) == f);
+        if !before && after {
+            group += 1;
+            x.open(&format!("part-group type=\"start\" number=\"{group}\""));
+            x.text("group-symbol", "bracket");
+            x.text("group-barline", "yes");
+            x.close("part-group");
+        }
+        let ins = &p.instrument;
+        x.open(&format!("score-part id=\"P{}\"", i + 1));
+        x.text("part-name", &ins.name);
+        x.text("part-abbreviation", &ins.short);
+        x.open(&format!("score-instrument id=\"P{}-I1\"", i + 1));
+        x.text("instrument-name", &ins.name);
+        x.close("score-instrument");
+        x.open(&format!("midi-instrument id=\"P{}-I1\"", i + 1));
+        x.text("midi-program", ins.program as u32 + 1);
+        x.close("midi-instrument");
+        x.close("score-part");
+        if before && !after {
+            x.line(&format!("<part-group type=\"stop\" number=\"{group}\"/>"));
+        }
+    }
+    x.close("part-list");
+}
+
+fn clef(c: Clef, staff: Option<usize>, x: &mut Xml) {
+    let (sign, line, octave) = match c {
+        Clef::Treble => ("G", 2, 0),
+        Clef::Treble8vb => ("G", 2, -1),
+        Clef::Alto => ("C", 3, 0),
+        Clef::Tenor => ("C", 4, 0),
+        Clef::Bass => ("F", 4, 0),
+    };
+    x.open(&staff.map_or("clef".into(), |n| format!("clef number=\"{}\"", n + 1)));
+    x.text("sign", sign);
+    x.text("line", line);
+    if octave != 0 {
+        x.text("clef-octave-change", octave);
+    }
+    x.close("clef");
+}
+
+fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, x: &mut Xml) {
+    let info = &s.measures[m];
+    let units = |f: Frac| f.num() * (whole / f.den());
+    let implicit = if info.actual.is_some() { " implicit=\"yes\"" } else { "" };
+    x.open(&format!("measure number=\"{}\"{implicit}", m + 1));
+
+    let prev = m.checked_sub(1).map(|i| &s.measures[i]);
+    let (key, to_written) = s.written_key(part, m, false);
+    let new_key = prev.is_none_or(|p| p.key != info.key);
+    let new_time = prev.is_none_or(|p| p.time != info.time);
+    let ids: Vec<StaffId> = (0..p.staves.len()).map(|staff| StaffId { part, staff }).collect();
+    let several = ids.len() > 1;
+    let clefs: Vec<(usize, Clef)> = ids
+        .iter()
+        .map(|id| (id.staff, s.clef_at(*id, m)))
+        .filter(|(i, c)| m == 0 || s.clef_at(ids[*i], m - 1) != *c)
+        .collect();
+    if new_key || new_time || !clefs.is_empty() {
+        x.open("attributes");
+        if m == 0 {
+            x.text("divisions", whole / 4);
+        }
+        if new_key {
+            x.open("key");
+            x.text("fifths", key.fifths);
+            x.close("key");
+        }
+        if new_time {
+            x.open("time");
+            x.text("beats", info.time.beats);
+            x.text("beat-type", info.time.unit);
+            x.close("time");
+        }
+        if m == 0 && several {
+            x.text("staves", p.staves.len());
+        }
+        for (i, c) in clefs {
+            clef(c, several.then_some(i), x);
+        }
+        let t = p.instrument.transposition;
+        if m == 0 && t != Interval::UNISON {
+            // Whole octaves are stated separately from the rest.
+            let octaves = t.chromatic / 12;
+            x.open("transpose");
+            x.text("diatonic", t.diatonic - octaves * 7);
+            x.text("chromatic", t.chromatic - octaves * 12);
+            if octaves != 0 {
+                x.text("octave-change", octaves);
+            }
+            x.close("transpose");
+        }
+        x.close("attributes");
+    }
+    if part == 0 {
+        directions(info, x);
+    }
+
+    let mut first = true;
+    for id in &ids {
+        for v in 0..VOICES {
+            let events = s.voice(*id, m, v);
+            if events.is_empty() && v > 0 {
+                continue;
+            }
+            if !first {
+                x.open("backup");
+                x.text("duration", units(info.len()));
+                x.close("backup");
+            }
+            first = false;
+            let voice = id.staff * VOICES + v + 1;
+            let staff = several.then_some(id.staff + 1);
+            if events.is_empty() {
+                x.open("note");
+                x.line("<rest measure=\"yes\"/>");
+                x.text("duration", units(info.len()));
+                x.text("voice", voice);
+                staff.iter().for_each(|n| x.text("staff", n));
+                x.close("note");
+            }
+            let groups = tuplet_groups(events);
+            for (i, e) in events.iter().enumerate() {
+                let loc = Loc { staff: *id, measure: m, voice: v, at: events[..i].iter().map(|e| e.dur.len()).sum() };
+                let edge = Edge {
+                    start: groups.iter().any(|(r, _)| r.start == i),
+                    stop: groups.iter().any(|(r, _)| r.end == i + 1),
+                };
+                event(s, e, loc, to_written, units(e.dur.len()), voice, staff, edge, x);
+            }
+        }
+    }
+    if info.barline != Barline::Single {
+        x.open("barline location=\"right\"");
+        x.text("bar-style", if info.barline == Barline::Final { "light-heavy" } else { "light-light" });
+        x.close("barline");
+    }
+    x.close("measure");
+}
+
+fn directions(info: &MeasureInfo, x: &mut Xml) {
+    if let Some(r) = &info.rehearsal {
+        x.open("direction placement=\"above\"");
+        x.open("direction-type");
+        x.text("rehearsal", r);
+        x.close("direction-type");
+        x.close("direction");
+    }
+    if let Some(t) = &info.tempo {
+        x.open("direction placement=\"above\"");
+        if !t.text.is_empty() {
+            x.open("direction-type");
+            x.text("words", &t.text);
+            x.close("direction-type");
+        }
+        x.open("direction-type");
+        x.open("metronome");
+        x.text("beat-unit", "quarter");
+        x.text("per-minute", t.quarters);
+        x.close("metronome");
+        x.close("direction-type");
+        x.line(&format!("<sound tempo=\"{}\"/>", t.quarters));
+        x.close("direction");
+    }
+}
+
+/// Whether an event is at the start or end of a tuplet.
+struct Edge {
+    start: bool,
+    stop: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: usize, staff: Option<usize>, edge: Edge, x: &mut Xml) {
+    if let Some(d) = e.dynamic {
+        x.open("direction placement=\"below\"");
+        x.open("direction-type");
+        x.line(&format!("<dynamics><{}/></dynamics>", d.name()));
+        x.close("direction-type");
+        x.text("voice", voice);
+        staff.iter().for_each(|n| x.text("staff", n));
+        x.close("direction");
+    }
+    let kind = ["breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th"][e.dur.base as usize];
+    let before = if loc.at > Frac::ZERO {
+        with_onsets(s.voice(loc.staff, loc.measure, loc.voice)).take_while(|(at, _)| *at < loc.at).last().map(|p| p.1)
+    } else {
+        loc.measure.checked_sub(1).and_then(|m| s.voice(loc.staff, m, loc.voice).last())
+    };
+    let tied_in = |p: Pitch| before.is_some_and(|b| b.notes.iter().any(|n| n.tie && n.pitch == p));
+    let notes: Vec<Option<&Note>> = if e.is_rest() { vec![None] } else { e.notes.iter().map(Some).collect() };
+    for (i, n) in notes.into_iter().enumerate() {
+        x.open("note");
+        if i > 0 {
+            x.line("<chord/>");
+        }
+        let (stop, start) = n.map_or((false, false), |n| (tied_in(n.pitch), n.tie));
+        match n {
+            None => x.line("<rest/>"),
+            Some(n) => {
+                let p = n.pitch.transpose(to_written);
+                x.open("pitch");
+                x.text("step", p.step.letter());
+                if p.alter != 0 {
+                    x.text("alter", p.alter);
+                }
+                x.text("octave", p.octave);
+                x.close("pitch");
+            }
+        }
+        x.text("duration", len);
+        if stop {
+            x.line("<tie type=\"stop\"/>");
+        }
+        if start {
+            x.line("<tie type=\"start\"/>");
+        }
+        x.text("voice", voice);
+        x.text("type", kind);
+        (0..e.dur.dots).for_each(|_| x.line("<dot/>"));
+        if let Some(t) = e.dur.tuplet {
+            x.open("time-modification");
+            x.text("actual-notes", t.actual);
+            x.text("normal-notes", t.normal);
+            x.close("time-modification");
+        }
+        staff.iter().for_each(|n| x.text("staff", n));
+
+        let first = i == 0;
+        let marked = first && (!e.artics.is_empty() || e.slur_start || e.slur_end || edge.start || edge.stop);
+        if stop || start || marked {
+            x.open("notations");
+            if stop {
+                x.line("<tied type=\"stop\"/>");
+            }
+            if start {
+                x.line("<tied type=\"start\"/>");
+            }
+            if first {
+                notations(e, loc.voice, &edge, x);
+            }
+            x.close("notations");
+        }
+        x.close("note");
+    }
+}
+
+fn notations(e: &Event, voice: usize, edge: &Edge, x: &mut Xml) {
+    let number = voice + 1;
+    if e.slur_end {
+        x.line(&format!("<slur type=\"stop\" number=\"{number}\"/>"));
+    }
+    if e.slur_start {
+        x.line(&format!("<slur type=\"start\" number=\"{number}\"/>"));
+    }
+    if edge.start {
+        x.line("<tuplet type=\"start\"/>");
+    }
+    if edge.stop {
+        x.line("<tuplet type=\"stop\"/>");
+    }
+    let small: Vec<&str> = e
+        .artics
+        .iter()
+        .filter_map(|a| match a {
+            Articulation::Staccato => Some("<staccato/>"),
+            Articulation::Tenuto => Some("<tenuto/>"),
+            Articulation::Accent => Some("<accent/>"),
+            Articulation::Marcato => Some("<strong-accent type=\"up\"/>"),
+            Articulation::Fermata => None,
+        })
+        .collect();
+    if !small.is_empty() {
+        x.line(&format!("<articulations>{}</articulations>", small.concat()));
+    }
+    if e.artics.contains(&Articulation::Fermata) {
+        x.line("<fermata type=\"upright\"/>");
+    }
+}

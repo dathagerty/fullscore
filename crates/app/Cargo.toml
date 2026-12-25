@@ -11,8 +11,11 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 engrave.workspace = true
+interchange.workspace = true
 score.workspace = true
 serde.workspace = true
+# Not used directly: switches on the bundled symbol font for icons such as undo.
+egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
 lyon_tessellation = "1"
 rfd = "0.18"
 

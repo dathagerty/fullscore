@@ -285,6 +285,9 @@ impl Tx<'_> {
 
     /// Changes one pitch, along with everything it is tied to.
     pub fn repitch(&mut self, loc: Loc, from: Pitch, to: Pitch) -> bool {
+        if !to.is_valid() {
+            return false;
+        }
         let mut chain = vec![loc];
         let tied = |s: &Score, l: Loc| {
             s.event(l).is_some_and(|e| e.notes.iter().any(|n| n.pitch == from && n.tie))
@@ -417,7 +420,7 @@ impl Tx<'_> {
                 for v in 0..VOICES {
                     let mut events = self.score.voice(s, m, v).to_vec();
                     for n in events.iter_mut().flat_map(|e| &mut e.notes) {
-                        n.pitch = n.pitch.transpose(by);
+                        n.pitch = Some(n.pitch.transpose(by)).filter(|p| p.is_valid()).unwrap_or(n.pitch);
                     }
                     self.apply(Op::Voice { staff: s, measure: m, voice: v, events });
                 }

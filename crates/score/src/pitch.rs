@@ -47,6 +47,10 @@ impl Pitch {
     pub fn from_diatonic(d: i32, alter: i8) -> Self {
         Pitch { step: Step::ALL[d.rem_euclid(7) as usize], alter, octave: d.div_euclid(7) as i8 }
     }
+    /// Whether scores may hold this pitch: up to a double accidental, within the octaves of the file format.
+    pub fn is_valid(self) -> bool {
+        self.alter.abs() <= 2 && (-1..=10).contains(&self.octave)
+    }
     pub fn midi(self) -> i32 {
         (self.octave as i32 + 1) * 12 + self.step.semitones() + self.alter as i32
     }
@@ -108,10 +112,8 @@ impl FromStr for Pitch {
             _ => return Err(bad()),
         };
         let octave: i8 = digits.parse().map_err(|_| bad())?;
-        if !(-1..=10).contains(&octave) {
-            return Err(bad());
-        }
-        Ok(Pitch { step, alter, octave })
+        let pitch = Pitch { step, alter, octave };
+        if pitch.is_valid() { Ok(pitch) } else { Err(bad()) }
     }
 }
 impl Serialize for Pitch {
