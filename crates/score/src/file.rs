@@ -1,0 +1,117 @@
+//! The native file format: plain JSON, documented in `docs/file-format.md`.
+
+use crate::*;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+const FORMAT: &str = "fullscore";
+const VERSION: u32 = 1;
+
+#[derive(Serialize)]
+struct Out<'a> {
+    format: &'a str,
+    version: u32,
+    #[serde(flatten)]
+    score: &'a Score,
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    format: String,
+    version: u32,
+}
+
+#[derive(Debug)]
+pub enum FileError {
+    NotAScore(String),
+    TooNew(u32),
+    Damaged(String),
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FileError::NotAScore(e) => write!(f, "This is not a fullscore file ({e})."),
+            FileError::TooNew(v) => {
+                write!(f, "This file uses format version {v}; this app reads up to {VERSION}.")
+            }
+            FileError::Damaged(e) => write!(f, "The file is damaged: {e}."),
+        }
+    }
+}
+impl std::error::Error for FileError {}
+
+pub fn to_json(score: &Score) -> String {
+    serde_json::to_string(&Out { format: FORMAT, version: VERSION, score })
+        .expect("a score always serialises")
+}
+
+/// Reads a score and checks every invariant the editor relies on.
+pub fn from_json(text: &str) -> Result<Score, FileError> {
+    let head: Envelope = serde_json::from_str(text).map_err(|e| FileError::NotAScore(e.to_string()))?;
+    if head.format != FORMAT {
+        return Err(FileError::NotAScore(format!("format is {:?}", head.format)));
+    }
+    if head.version > VERSION {
+        return Err(FileError::TooNew(head.version));
+    }
+    let score: Score = serde_json::from_str(text).map_err(|e| FileError::Damaged(e.to_string()))?;
+    score.check().map_err(FileError::Damaged)?;
+    Ok(score)
+}
+
+impl Score {
+    /// Verifies the invariants: aligned measures everywhere, and voices that fill them.
+    pub fn check(&self) -> Result<(), String> {
+        let n = self.measures.len();
+        if n == 0 {
+            return Err("it has no measures".into());
+        }
+        for (i, m) in self.measures.iter().enumerate() {
+            let t = m.time;
+            if !(1..=64).contains(&t.beats) || !t.unit.is_power_of_two() || t.unit > 64 {
+                return Err(format!("measure {} has time signature {}/{}", i + 1, t.beats, t.unit));
+            }
+            if m.key.fifths.abs() > 7 {
+                return Err(format!("measure {} has a key of {} fifths", i + 1, m.key.fifths));
+            }
+            if m.actual.is_some_and(|a| a <= Frac::ZERO || !a.is_dyadic()) {
+                return Err(format!("measure {} has an impossible length", i + 1));
+            }
+            if m.tempo.as_ref().is_some_and(|t| !(t.quarters > 0.0 && t.quarters <= 1000.0)) {
+                return Err(format!("measure {} has an impossible tempo", i + 1));
+            }
+        }
+        for p in &self.parts {
+            let name = &p.instrument.name;
+            let t = p.instrument.transposition;
+            if t.diatonic.abs() > 28 || t.chromatic.abs() > 48 {
+                return Err(format!("{name} has an impossible transposition"));
+            }
+            if p.staves.is_empty() || p.staves.len() != p.instrument.clefs.len() {
+                return Err(format!("{name} has {} staves", p.staves.len()));
+            }
+            for s in &p.staves {
+                if s.measures.len() != n {
+                    return Err(format!("{name} has {} measures, not {n}", s.measures.len()));
+                }
+                for (i, m) in s.measures.iter().enumerate() {
+                    for v in m.voices.iter().filter(|v| !v.is_empty()) {
+                        let mut len = Frac::ZERO;
+                        for e in v {
+                            len += e.dur.len();
+                            // Checked as we go so that sums from a hostile file stay small.
+                            if len > self.measures[i].len() || len.den() > 1 << 20 {
+                                break;
+                            }
+                        }
+                        if len != self.measures[i].len() {
+                            return Err(format!("{name}, measure {}: the rhythm does not fill it", i + 1));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

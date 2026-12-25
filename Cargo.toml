@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+score = { path = "crates/score" }
+engrave = { path = "crates/engrave" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ttf-parser = "0.25"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# Layout is unusably slow without optimisation, so optimise it in dev builds too.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3

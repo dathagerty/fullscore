@@ -1,0 +1,628 @@
+//! Musical edits, all expressed as [`Op`]s.
+
+use crate::document::Column;
+use crate::*;
+
+/// Copied measures: by staff, then measure, holding sounding pitches.
+#[derive(Clone, Debug)]
+pub struct Clip {
+    staves: Vec<Vec<StaffMeasure>>,
+    lengths: Vec<Frac>,
+}
+
+impl Score {
+    /// Copies whole measures from a run of staves.
+    pub fn copy(&self, staves: &[StaffId], measures: std::ops::Range<usize>) -> Clip {
+        Clip {
+            staves: staves
+                .iter()
+                .map(|s| measures.clone().map(|m| self.staff_measure(*s, m).clone()).collect())
+                .collect(),
+            lengths: measures.map(|m| self.measures[m].len()).collect(),
+        }
+    }
+}
+
+/// An event list that covers a whole measure even if the voice is silent.
+fn filled(events: &[Event], info: &MeasureInfo) -> Vec<Event> {
+    if events.is_empty() { rests(Frac::ZERO, info.len(), info.time, None) } else { events.to_vec() }
+}
+
+fn rests(at: Frac, len: Frac, time: TimeSig, tuplet: Option<Tuplet>) -> Vec<Event> {
+    decompose(at, len, time, tuplet).into_iter().map(Event::rest).collect()
+}
+
+/// Writes one sounding length as tied events, keeping attack marks on the first and the slur end
+/// on the last.
+fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
+    let n = durs.len();
+    durs.into_iter()
+        .enumerate()
+        .map(|(i, dur)| {
+            let (first, last) = (i == 0, i + 1 == n);
+            let mut p = e.clone();
+            p.dur = dur;
+            p.slur_start &= first;
+            p.slur_end &= last;
+            if !first {
+                p.artics.clear();
+                p.dynamic = None;
+            }
+            if !last {
+                p.notes.iter_mut().for_each(|n| n.tie = true);
+            }
+            p
+        })
+        .collect()
+}
+
+impl Tx<'_> {
+    /// Replaces the time `[at, at + len)` in one measure with `new`, which must be that long.
+    /// Notes cut short keep their start; the remains of notes cut at the front become rests.
+    /// Refuses, changing nothing, if the remains cannot be written as note values.
+    fn splice(&mut self, loc: Loc, len: Frac, new: Vec<Event>) -> bool {
+        let info = self.score.measures[loc.measure].clone();
+        let old = filled(self.score.voice(loc.staff, loc.measure, loc.voice), &info);
+        let (start, end) = (loc.at, loc.at + len);
+        let mut out = Vec::with_capacity(old.len() + new.len());
+        let mut tail = Vec::new();
+        for (at, e) in with_onsets(&old) {
+            let stop = at + e.dur.len();
+            if stop <= start {
+                out.push(e.clone());
+                continue;
+            }
+            if at < start {
+                // A shortened note keeps to one value if it can; rests always show the beat.
+                let whole = Dur::exactly(start - at, e.dur.tuplet)
+                    .filter(|_| !e.is_rest() || e.dur.tuplet.is_some());
+                let durs = whole.map_or_else(
+                    || decompose(at, start - at, info.time, e.dur.tuplet),
+                    |d| vec![d],
+                );
+                let mut head = respell(e, durs);
+                if let Some(last) = head.last_mut() {
+                    last.notes.iter_mut().for_each(|n| n.tie = false);
+                }
+                out.extend(head);
+            }
+            if at >= end {
+                tail.push(e.clone());
+            } else if stop > end {
+                tail.extend(rests(end, stop - end, info.time, e.dur.tuplet));
+            }
+        }
+        out.extend(new);
+        out.extend(tail);
+        if out.iter().map(|e| e.dur.len()).sum::<Frac>() != info.len() {
+            return false;
+        }
+        self.set_voice(loc.staff, loc.measure, loc.voice, out);
+        true
+    }
+
+    /// Start, end and ratio of each tuplet in one measure of a voice.
+    fn tuplet_spans(&self, loc: Loc) -> Vec<(Frac, Frac, Tuplet)> {
+        let events = self.score.voice(loc.staff, loc.measure, loc.voice);
+        let onsets: Vec<Frac> = with_onsets(events).map(|(at, _)| at).collect();
+        tuplet_groups(events)
+            .into_iter()
+            .map(|(r, t)| {
+                let len: Frac = events[r.clone()].iter().map(|e| e.dur.len()).sum();
+                (onsets[r.start], onsets[r.start] + len, t)
+            })
+            .collect()
+    }
+
+    fn set_voice(&mut self, staff: StaffId, measure: usize, voice: usize, events: Vec<Event>) {
+        self.apply(Op::Voice { staff, measure, voice, events });
+        self.clean_ties(staff, measure, voice);
+        if measure > 0 {
+            self.clean_ties(staff, measure - 1, voice);
+        }
+    }
+
+    /// Drops ties that no longer lead to the same pitch.
+    fn clean_ties(&mut self, staff: StaffId, measure: usize, voice: usize) {
+        let mut events = self.score.voice(staff, measure, voice).to_vec();
+        for i in 0..events.len() {
+            if !events[i].notes.iter().any(|n| n.tie) {
+                continue;
+            }
+            let next: Vec<Pitch> = match events.get(i + 1) {
+                Some(e) => e.notes.iter().map(|n| n.pitch).collect(),
+                None if measure + 1 < self.score.measures.len() => self
+                    .score
+                    .voice(staff, measure + 1, voice)
+                    .first()
+                    .map(|e| e.notes.iter().map(|n| n.pitch).collect())
+                    .unwrap_or_default(),
+                None => vec![],
+            };
+            for n in &mut events[i].notes {
+                n.tie &= next.contains(&n.pitch);
+            }
+        }
+        self.apply(Op::Voice { staff, measure, voice, events });
+    }
+
+    fn modify(&mut self, loc: Loc, f: impl FnOnce(&mut Event)) -> bool {
+        let mut events = self.score.voice(loc.staff, loc.measure, loc.voice).to_vec();
+        let Some(i) = with_onsets(&events).position(|(at, _)| at == loc.at) else { return false };
+        f(&mut events[i]);
+        self.set_voice(loc.staff, loc.measure, loc.voice, events);
+        true
+    }
+
+    /// Writes a note, chord, or rest (no pitches) at `loc`, replacing what sounds there. Notes too
+    /// long for the measure are tied across the barline, adding measures at the end if needed.
+    /// Returns the place after it, or `None` if it cannot be written there.
+    pub fn enter(&mut self, loc: Loc, dur: Dur, pitches: &[Pitch]) -> Option<Loc> {
+        let info = self.score.measures.get(loc.measure)?.clone();
+        if loc.at < Frac::ZERO || loc.at >= info.len() {
+            return None;
+        }
+        let notes: Vec<Note> = pitches.iter().map(|p| Note::new(*p)).collect();
+        let inside =
+            self.tuplet_spans(loc).into_iter().find(|(a, b, _)| *a <= loc.at && loc.at < *b);
+
+        // Notes placed within a tuplet belong to it.
+        let mut dur = dur;
+        if let Some((start, _, t)) = inside
+            && loc.at > start
+        {
+            dur.tuplet = Some(t);
+        }
+        if let Some(t) = dur.tuplet {
+            let event = Event::chord(dur, notes);
+            let next = Loc { at: loc.at + dur.len(), ..loc };
+            if let Some((_, end, gt)) = inside
+                && gt == t
+            {
+                if next.at > end {
+                    return None;
+                }
+                if !self.splice(loc, dur.len(), vec![event]) {
+                    return None;
+                }
+            } else {
+                let span = dur.written() * Frac::new(t.normal.into(), 1);
+                if loc.at + span > info.len() {
+                    return None;
+                }
+                self.clear_tuplets(loc, loc.at + span);
+                let mut group = vec![event];
+                group.extend((1..t.actual).map(|_| Event::rest(dur)));
+                if !self.splice(loc, span, group) {
+                    return None;
+                }
+            }
+            return Some(self.wrap(next));
+        }
+
+        let mut left = dur.len();
+        let mut place = loc;
+        loop {
+            if place.measure == self.score.measures.len() {
+                self.append_measures(1);
+            }
+            let info = self.score.measures[place.measure].clone();
+            let len = left.min(info.len() - place.at);
+            self.clear_tuplets(place, place.at + len);
+            left = left - len;
+            let durs = match Dur::exactly(len, None) {
+                Some(d) => vec![d],
+                None => decompose(place.at, len, info.time, None),
+            };
+            let mut events = respell(&Event::chord(dur, notes.clone()), durs);
+            if !left.is_zero()
+                && let Some(last) = events.last_mut()
+            {
+                last.notes.iter_mut().for_each(|n| n.tie = true);
+            }
+            if !self.splice(place, len, events) {
+                return None;
+            }
+            // The tie out of the previous measure had nothing to lead to until now.
+            if place.measure > loc.measure {
+                self.tie_into(Loc { measure: place.measure - 1, ..place }, &notes);
+            }
+            place.at += len;
+            if left.is_zero() {
+                return Some(self.wrap(place));
+            }
+            place = Loc { measure: place.measure + 1, at: Frac::ZERO, ..place };
+        }
+    }
+
+    /// Ties the last event of a measure to the next, for the given pitches.
+    fn tie_into(&mut self, from: Loc, notes: &[Note]) {
+        let mut events = self.score.voice(from.staff, from.measure, from.voice).to_vec();
+        if let Some(e) = events.last_mut() {
+            for n in &mut e.notes {
+                n.tie |= notes.iter().any(|m| m.pitch == n.pitch);
+            }
+        }
+        self.apply(Op::Voice { staff: from.staff, measure: from.measure, voice: from.voice, events });
+    }
+
+    /// Turns tuplets that a plain value would cut into back into rests.
+    fn clear_tuplets(&mut self, loc: Loc, end: Frac) {
+        let time = self.score.measures[loc.measure].time;
+        for (a, b, _) in self.tuplet_spans(loc) {
+            if a < end && loc.at < b {
+                self.splice(Loc { at: a, ..loc }, b - a, rests(a, b - a, time, None));
+            }
+        }
+    }
+
+    /// Moves a place at the end of a measure to the start of the next.
+    fn wrap(&self, loc: Loc) -> Loc {
+        if loc.at >= self.score.measures[loc.measure].len() && loc.measure + 1 < self.score.measures.len() {
+            Loc { measure: loc.measure + 1, at: Frac::ZERO, ..loc }
+        } else {
+            loc
+        }
+    }
+
+    /// Adds a pitch to the chord at `loc`, or removes it if it is already there.
+    pub fn toggle_pitch(&mut self, loc: Loc, pitch: Pitch) -> bool {
+        self.modify(loc, |e| {
+            match e.notes.iter().position(|n| n.pitch == pitch) {
+                Some(i) => {
+                    e.notes.remove(i);
+                }
+                None => {
+                    e.notes.push(Note::new(pitch));
+                    e.notes.sort_by_key(|n| (n.pitch.diatonic(), n.pitch.alter));
+                }
+            };
+            if e.is_rest() {
+                strip(e);
+            }
+        })
+    }
+
+    /// Changes one pitch, along with everything it is tied to.
+    pub fn repitch(&mut self, loc: Loc, from: Pitch, to: Pitch) -> bool {
+        let mut chain = vec![loc];
+        let tied = |s: &Score, l: Loc| {
+            s.event(l).is_some_and(|e| e.notes.iter().any(|n| n.pitch == from && n.tie))
+        };
+        while let Some(&l) = chain.last()
+            && tied(self.score, l)
+            && let Some((next, _)) = self.score.next_event(l)
+        {
+            chain.push(next);
+        }
+        let mut changed = false;
+        // Write straight through `apply`: cleaning ties midway would break the chain.
+        for l in chain {
+            let mut events = self.score.voice(l.staff, l.measure, l.voice).to_vec();
+            let Some(i) = with_onsets(&events).position(|(at, _)| at == l.at) else { continue };
+            let e = &mut events[i];
+            let clash = e.notes.iter().any(|n| n.pitch == to);
+            if let Some(j) = e.notes.iter().position(|n| n.pitch == from)
+                && !clash
+            {
+                e.notes[j].pitch = to;
+                e.notes.sort_by_key(|n| (n.pitch.diatonic(), n.pitch.alter));
+                changed = true;
+                self.apply(Op::Voice { staff: l.staff, measure: l.measure, voice: l.voice, events });
+            }
+        }
+        if changed {
+            self.clean_ties(loc.staff, loc.measure, loc.voice);
+            if loc.measure > 0 {
+                self.clean_ties(loc.staff, loc.measure - 1, loc.voice);
+            }
+        }
+        changed
+    }
+
+    /// Turns an event into a rest of the same length.
+    pub fn delete(&mut self, loc: Loc) -> bool {
+        self.modify(loc, |e| {
+            e.notes.clear();
+            strip(e);
+        })
+    }
+
+    pub fn toggle_articulation(&mut self, loc: Loc, a: Articulation) -> bool {
+        self.modify(loc, |e| match e.artics.iter().position(|x| *x == a) {
+            Some(i) => {
+                e.artics.remove(i);
+            }
+            None if !e.is_rest() || a == Articulation::Fermata => e.artics.push(a),
+            None => {}
+        })
+    }
+
+    pub fn set_dynamic(&mut self, loc: Loc, d: Option<Dynamic>) -> bool {
+        self.modify(loc, |e| e.dynamic = d)
+    }
+
+    /// Ties or unties one pitch to the next event. Does nothing if that has no such pitch.
+    pub fn toggle_tie(&mut self, loc: Loc, pitch: Pitch) -> bool {
+        self.modify(loc, |e| e.notes.iter_mut().filter(|n| n.pitch == pitch).for_each(|n| n.tie = !n.tie))
+    }
+
+    /// Slurs from one event to a later one in the same voice, or removes that slur.
+    pub fn toggle_slur(&mut self, from: Loc, to: Loc) -> bool {
+        let sounding = |l: Loc| self.score.event(l).is_some_and(|e| !e.is_rest());
+        let ordered = (from.measure, from.at) < (to.measure, to.at);
+        if from.staff != to.staff || from.voice != to.voice || !ordered || !sounding(from) || !sounding(to) {
+            return false;
+        }
+        let on = |s: &Score| {
+            s.event(from).is_some_and(|e| e.slur_start) && s.event(to).is_some_and(|e| e.slur_end)
+        };
+        let add = !on(self.score);
+        self.modify(from, |e| e.slur_start = add) && self.modify(to, |e| e.slur_end = add)
+    }
+
+    /// Silences whole measures on the given staves, in every voice.
+    pub fn clear(&mut self, staves: &[StaffId], measures: std::ops::Range<usize>) {
+        for &s in staves {
+            for m in measures.clone() {
+                for v in 0..VOICES {
+                    self.set_voice(s, m, v, vec![]);
+                }
+            }
+        }
+    }
+
+    /// Pastes measures with their top-left at the given staff. Measures whose length differs from
+    /// the source are skipped. Returns how many were written.
+    pub fn paste(&mut self, clip: &Clip, staff: StaffId, measure: usize) -> usize {
+        let ids: Vec<StaffId> = self.score.staff_ids().skip_while(|s| *s != staff).collect();
+        let mut written = 0;
+        for (id, src) in ids.into_iter().zip(&clip.staves) {
+            for (i, m) in src.iter().enumerate() {
+                let at = measure + i;
+                if self.score.measures.get(at).is_some_and(|info| info.len() == clip.lengths[i]) {
+                    for (voice, events) in m.voices.iter().enumerate() {
+                        self.apply(Op::Voice { staff: id, measure: at, voice, events: events.clone() });
+                    }
+                    written += 1;
+                }
+            }
+            for m in measure.saturating_sub(1)..(measure + src.len()).min(self.score.measures.len()) {
+                for v in 0..VOICES {
+                    self.clean_ties(id, m, v);
+                }
+            }
+        }
+        written
+    }
+
+    /// Transposes everything on the staves by an interval.
+    pub fn transpose(&mut self, staves: &[StaffId], measures: std::ops::Range<usize>, by: Interval) {
+        for &s in staves {
+            for m in measures.clone() {
+                for v in 0..VOICES {
+                    let mut events = self.score.voice(s, m, v).to_vec();
+                    for n in events.iter_mut().flat_map(|e| &mut e.notes) {
+                        n.pitch = n.pitch.transpose(by);
+                    }
+                    self.apply(Op::Voice { staff: s, measure: m, voice: v, events });
+                }
+            }
+            for m in measures.start.saturating_sub(1)..measures.end {
+                for v in 0..VOICES {
+                    self.clean_ties(s, m, v);
+                }
+            }
+        }
+    }
+
+    pub fn set_clef(&mut self, staff: StaffId, measure: usize, clef: Option<Clef>) {
+        self.apply(Op::Clef { staff, measure, clef });
+    }
+
+    pub fn set_header(&mut self, header: Header) {
+        self.apply(Op::Header(header));
+    }
+
+    /// Edits the measure's shared details. Use [`set_time`](Tx::set_time) and
+    /// [`set_key`](Tx::set_key) for those, since they carry forward.
+    pub fn set_info(&mut self, measure: usize, f: impl FnOnce(&mut MeasureInfo)) {
+        let old = self.score.measures[measure].clone();
+        let mut info = old.clone();
+        f(&mut info);
+        info.time = old.time;
+        info.key = old.key;
+        info.actual = old.actual;
+        self.apply(Op::Info { measure, info });
+    }
+
+    /// Sets the key from a measure up to the next key change.
+    pub fn set_key(&mut self, from: usize, key: Key) {
+        let old = self.score.measures[from].key;
+        for m in from..self.score.measures.len() {
+            let mut info = self.score.measures[m].clone();
+            if info.key != old {
+                break;
+            }
+            info.key = key;
+            self.apply(Op::Info { measure: m, info });
+        }
+    }
+
+    fn silent_column(&self, info: MeasureInfo) -> Column {
+        Column {
+            info,
+            staves: self
+                .score
+                .parts
+                .iter()
+                .map(|p| vec![StaffMeasure::default(); p.staves.len()])
+                .collect(),
+        }
+    }
+
+    pub fn append_measures(&mut self, count: usize) {
+        let at = self.score.measures.len();
+        let last = self.score.measures[at - 1].clone();
+        let mut tail = MeasureInfo::new(last.time, last.key);
+        let mut columns = vec![self.silent_column(tail.clone()); count.saturating_sub(1)];
+        // The final barline stays at the end.
+        tail.barline = last.barline;
+        columns.push(self.silent_column(tail));
+        self.apply(Op::Info { measure: at - 1, info: MeasureInfo { barline: Barline::Single, ..last } });
+        self.apply(Op::InsertMeasures { at, columns });
+    }
+
+    /// Inserts empty measures before `at`, in the time and key found there.
+    pub fn insert_measures(&mut self, at: usize, count: usize) {
+        let here = &self.score.measures[at];
+        let col = self.silent_column(MeasureInfo::new(here.time, here.key));
+        self.apply(Op::InsertMeasures { at, columns: vec![col; count] });
+    }
+
+    /// Removes measures, always leaving at least one.
+    pub fn remove_measures(&mut self, measures: std::ops::Range<usize>) {
+        let total = self.score.measures.len();
+        let count = measures.len().min(total - 1);
+        if count == 0 {
+            return;
+        }
+        let barline = self.score.measures[total - 1].barline;
+        self.apply(Op::RemoveMeasures { at: measures.start, count });
+        if measures.end == total {
+            self.set_info(self.score.measures.len() - 1, |i| i.barline = barline);
+        }
+        if measures.start > 0 {
+            for s in self.score.staff_ids().collect::<Vec<_>>() {
+                for v in 0..VOICES {
+                    self.clean_ties(s, measures.start - 1, v);
+                }
+            }
+        }
+    }
+
+    pub fn insert_part(&mut self, at: usize, instrument: Instrument) {
+        let part = Part::empty(instrument, self.score.measures.len());
+        self.apply(Op::InsertPart { at, part: Box::new(part) });
+    }
+
+    pub fn remove_part(&mut self, at: usize) {
+        self.apply(Op::RemovePart { at });
+    }
+
+    pub fn move_part(&mut self, from: usize, to: usize) {
+        let part = self.score.parts[from].clone();
+        self.apply(Op::RemovePart { at: from });
+        self.apply(Op::InsertPart { at: to, part: Box::new(part) });
+    }
+
+    /// Sets the time signature from a measure up to the next change, moving barlines through the
+    /// music and splitting notes across them with ties. Fails, changing nothing, if a tuplet
+    /// would straddle a new barline.
+    pub fn set_time(&mut self, from: usize, time: TimeSig) -> bool {
+        let old_time = self.score.measures[from].time;
+        let end = (from..self.score.measures.len())
+            .find(|m| self.score.measures[*m].time != old_time)
+            .unwrap_or(self.score.measures.len());
+        if old_time == time {
+            return true;
+        }
+        let total: Frac = self.score.measures[from..end].iter().map(MeasureInfo::len).sum();
+        let bars = total / time.len();
+        let count = ((bars.num() + bars.den() - 1) / bars.den()).max(1) as usize;
+
+        let mut columns: Vec<Column> = (0..count)
+            .map(|i| {
+                // Keep marks on the measure with the same number where there is one.
+                let mut info = self.score.measures[(from + i).min(end - 1)].clone();
+                if from + i >= end {
+                    info = MeasureInfo::new(time, info.key);
+                }
+                info.time = time;
+                info.actual = None;
+                info.barline = Barline::Single;
+                self.silent_column(info)
+            })
+            .collect();
+        columns[count - 1].info.barline = self.score.measures[end - 1].barline;
+
+        for id in self.score.staff_ids().collect::<Vec<_>>() {
+            for (m, column) in columns.iter_mut().enumerate().take(end - from) {
+                column.staves[id.part][id.staff].clef = self.score.staff_measure(id, from + m).clef;
+            }
+            for voice in 0..VOICES {
+                if (from..end).all(|m| self.score.voice(id, m, voice).is_empty()) {
+                    continue;
+                }
+                let mut stream = Vec::new();
+                for m in from..end {
+                    stream.extend(filled(self.score.voice(id, m, voice), &self.score.measures[m]));
+                }
+                let Some(bars) = rebar(&stream, time, count) else { return false };
+                for (column, events) in columns.iter_mut().zip(bars) {
+                    let silent = events.iter().all(|e| e.is_rest() && e.dynamic.is_none());
+                    column.staves[id.part][id.staff].voices[voice] = if silent { vec![] } else { events };
+                }
+            }
+        }
+        self.apply(Op::InsertMeasures { at: end, columns });
+        self.apply(Op::RemoveMeasures { at: from, count: end - from });
+        true
+    }
+}
+
+fn strip(e: &mut Event) {
+    e.artics.clear();
+    e.slur_start = false;
+    e.slur_end = false;
+}
+
+/// Cuts a stream of events into measures of `time`.
+fn rebar(stream: &[Event], time: TimeSig, count: usize) -> Option<Vec<Vec<Event>>> {
+    let mut bars = vec![Vec::new()];
+    let mut at = Frac::ZERO;
+    for e in stream {
+        let mut left = e.dur.len();
+        let mut pieces: Vec<Event> = Vec::new();
+        let mut breaks = Vec::new();
+        while !left.is_zero() {
+            let room = time.len() - at;
+            let len = left.min(room);
+            if e.dur.tuplet.is_some() && len < left {
+                return None;
+            }
+            let durs = if e.is_rest() && e.dur.tuplet.is_none() {
+                decompose(at, len, time, None)
+            } else if len == e.dur.len() {
+                vec![e.dur]
+            } else {
+                Dur::exactly(len, None).map_or_else(|| decompose(at, len, time, None), |d| vec![d])
+            };
+            pieces.extend(durs.into_iter().map(|d| Event { dur: d, ..e.clone() }));
+            left = left - len;
+            at += len;
+            if at == time.len() {
+                breaks.push(pieces.len());
+                at = Frac::ZERO;
+            }
+        }
+        let last_tie = e.notes.clone();
+        let mut pieces = respell(e, pieces.iter().map(|p| p.dur).collect());
+        if let Some(l) = pieces.last_mut() {
+            l.notes = last_tie;
+        }
+        for (i, p) in pieces.into_iter().enumerate() {
+            bars.last_mut()?.push(p);
+            if breaks.contains(&(i + 1)) {
+                bars.push(Vec::new());
+            }
+        }
+    }
+    if !at.is_zero() {
+        bars.last_mut()?.extend(rests(at, time.len() - at, time, None));
+    } else {
+        bars.pop();
+    }
+    bars.resize(count, Vec::new());
+    Some(bars)
+}

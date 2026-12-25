@@ -1,0 +1,27 @@
+//! The score model.
+//!
+//! A [`Score`] is a list of measures (time, key, tempo) shared by every part, and a list of
+//! [`Part`]s holding the notes. Pitches are always stored **sounding**; transposing instruments
+//! are transposed when they are displayed. A part extracted for a player is a view of the same
+//! data, never a copy, so score and parts cannot drift apart.
+//!
+//! All mutation goes through [`Document::edit`], which records inverse operations for undo and
+//! bumps a revision per touched measure so that layout can be incremental.
+
+mod document;
+mod edit;
+mod file;
+mod frac;
+mod instrument;
+mod model;
+mod pitch;
+mod rhythm;
+
+pub use document::{Document, Op, Tx};
+pub use edit::Clip;
+pub use file::{FileError, from_json, to_json};
+pub use frac::Frac;
+pub use instrument::{Clef, Family, Instrument, catalog, instrument, orchestra};
+pub use model::*;
+pub use pitch::{Interval, Key, Pitch, Step};
+pub use rhythm::{Base, Dur, Tuplet, beat_len, decompose, tuplet_groups};
