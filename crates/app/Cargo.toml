@@ -4,6 +4,7 @@ description = "The fullscore editor, for desktop and web"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lib]
 name = "fullscore_app"

@@ -4,6 +4,7 @@ description = "Music engraving: turns a score into positioned shapes"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 score.workspace = true
