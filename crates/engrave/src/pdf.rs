@@ -124,7 +124,7 @@ pub fn pdf(layout: &Layout, score: &Score, space_mm: f32) -> Vec<u8> {
     let start = w.out.len();
     let mut end = format!("xref\n0 {}\n0000000000 65535 f \n", w.offsets.len() + 1);
     for o in &w.offsets {
-        let _ = write!(end, "{o:010} 00000 n \n");
+        let _ = writeln!(end, "{o:010} 00000 n ");
     }
     let _ = write!(
         end,

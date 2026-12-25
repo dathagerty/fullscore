@@ -15,8 +15,9 @@ mod pdf;
 mod scene;
 mod smufl;
 
-pub use draw::bezier;
+pub use draw::{bezier, ghost};
 pub use font::{Face, Glyph, Seg, glyph, text_width};
 pub use layout::{Engraver, Flow, Layout, Place, View, slots};
 pub use pdf::pdf;
+pub use smufl::dynamic as dynamic_glyph;
 pub use scene::{Elem, Item, Pt, Rect, Scene, Shape, lens, pt};

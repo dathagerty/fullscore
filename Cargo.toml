@@ -23,3 +23,11 @@ lto = "thin"
 opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
+
+# Web builds while iterating: skips link-time optimisation.
+[profile.web-dev]
+inherits = "release"
+opt-level = 2
+lto = false
+incremental = true
+codegen-units = 16

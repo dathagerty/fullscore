@@ -1,0 +1,829 @@
+//! The window: bars of controls around the canvas, and dialogs.
+
+use crate::canvas::{Canvas, shortcuts};
+use crate::editor::{Editor, Paper, Selection};
+use crate::files::{self, Reply};
+use crate::paint::icon;
+use crate::theme::{self, TOUCH};
+use eframe::egui::{
+    self, Align, Button, Color32, Layout as Flow, Mesh, Panel, Response, RichText, Role, ScrollArea, Sense, Shape, Ui, WidgetInfo,
+    vec2,
+};
+use score::*;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+const SAVED: &str = "score";
+/// Below this width, the window is treated as a phone's.
+const PHONE: f32 = 600.0;
+
+pub struct App {
+    ed: Editor,
+    canvas: Canvas,
+    piano: bool,
+    octave: i32,
+    dialog: Dialog,
+    notice: Option<(String, f64)>,
+    tx: Sender<Reply>,
+    rx: Receiver<Reply>,
+    /// Version last written to browser or disk storage.
+    stored: u64,
+    fitted: bool,
+    /// The next fit should show everything, however small.
+    fit_whole: bool,
+}
+
+#[derive(Default)]
+enum Dialog {
+    #[default]
+    None,
+    New(NewScore),
+    Instruments,
+    Header(Header),
+    Tempo { measure: usize, text: String, quarters: f32 },
+}
+
+struct NewScore {
+    title: String,
+    composer: String,
+    ensemble: usize,
+    beats: u8,
+    unit: u8,
+    fifths: i8,
+    measures: usize,
+}
+
+impl Default for NewScore {
+    fn default() -> Self {
+        NewScore { title: String::new(), composer: String::new(), ensemble: 0, beats: 4, unit: 4, fifths: 0, measures: 32 }
+    }
+}
+
+const ENSEMBLES: [(&str, &[&str]); 6] = [
+    ("Symphony orchestra", &[]),
+    ("String orchestra", &["violin", "violin", "viola", "cello", "double-bass"]),
+    ("String quartet", &["violin", "violin", "viola", "cello"]),
+    ("Wind quintet", &["flute", "oboe", "clarinet-bb", "horn-f", "bassoon"]),
+    ("Brass quintet", &["trumpet-bb", "trumpet-bb", "horn-f", "trombone", "tuba"]),
+    ("Piano", &["piano"]),
+];
+
+fn ensemble(i: usize) -> Vec<Instrument> {
+    let ids = ENSEMBLES[i].1;
+    if ids.is_empty() {
+        return orchestra();
+    }
+    ids.iter()
+        .enumerate()
+        .filter_map(|(n, id)| {
+            let mut i = instrument(id)?;
+            if ids.iter().filter(|x| *x == id).count() > 1 {
+                let nth = ids[..n].iter().filter(|x| *x == id).count();
+                let numeral = if *id == "violin" { ["I", "II"] } else { ["1", "2"] }[nth.min(1)];
+                i.name = format!("{} {numeral}", i.name);
+                i.short = format!("{} {numeral}", i.short);
+            }
+            Some(i)
+        })
+        .collect()
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::install(&cc.egui_ctx);
+        // A two-finger pinch belongs to the score; shortcuts must not zoom the whole interface.
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let saved = cc.storage.and_then(|s| s.get_string(SAVED)).and_then(|t| from_json(&t).ok());
+        let (tx, rx) = channel();
+        let ed = Editor::new(saved.unwrap_or_else(demo));
+        App {
+            stored: ed.doc.version(),
+            ed,
+            canvas: Canvas::default(),
+            piano: false,
+            octave: 4,
+            dialog: Dialog::None,
+            notice: None,
+            tx,
+            rx,
+            fitted: false,
+            fit_whole: false,
+        }
+    }
+
+    fn load(&mut self, score: Score) {
+        self.ed = Editor::new(score);
+        self.fitted = false;
+        self.dialog = Dialog::None;
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for f in dropped {
+            files::dropped(f, self.tx.clone(), ctx.clone());
+        }
+        while let Ok(r) = self.rx.try_recv() {
+            match r {
+                Reply::Opened { name, bytes } => match from_json(&String::from_utf8_lossy(&bytes)) {
+                    Ok(s) => self.load(s),
+                    Err(e) => self.ed.notice = Some(format!("Couldn't open {name}. {e}")),
+                },
+                Reply::Notice(n) => self.ed.notice = Some(n),
+            }
+        }
+    }
+
+    fn save_score(&self, ctx: &egui::Context) {
+        let name = files::file_name(&self.ed.score().header.title, files::EXTENSION);
+        files::save(self.tx.clone(), ctx.clone(), name, to_json(self.ed.score()).into_bytes());
+    }
+
+    fn save_pdf(&mut self, ctx: &egui::Context) {
+        let s = self.ed.score();
+        let mut title = s.header.title.clone();
+        if let [part] = self.ed.view.parts[..] {
+            title = format!("{title} - {}", s.parts[part].instrument.name);
+        }
+        let bytes = self.ed.pdf();
+        files::save(self.tx.clone(), ctx.clone(), files::file_name(&title, "pdf"), bytes);
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let phone = ui.available_width() < PHONE;
+        ui.horizontal_centered(|ui| {
+            ui.menu_button(RichText::new("☰").size(20.0), |ui| self.file_menu(ui)).response.on_hover_text("Score menu");
+            if !phone {
+                let title = &self.ed.score().header.title;
+                let title = if title.is_empty() { "Untitled" } else { title };
+                ui.add_space(4.0);
+                let max = (ui.available_width() - 640.0).max(60.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(max);
+                    ui.add(egui::Label::new(RichText::new(title).font(theme::title_font(20.0))).truncate());
+                });
+            }
+            ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                // Phones pinch instead; there is no room for buttons.
+                if !phone {
+                    if tool(ui, "+", false, true).on_hover_text("Zoom in").clicked() {
+                        self.zoom(ui, 1.25);
+                    }
+                    if tool(ui, "−", false, true).on_hover_text("Zoom out").clicked() {
+                        self.zoom(ui, 0.8);
+                    }
+                }
+                if tool(ui, "Fit", false, true).on_hover_text("Fit every staff in the window").clicked() {
+                    self.fitted = false;
+                    self.fit_whole = true;
+                }
+                if !phone {
+                    ui.separator();
+                    let concert = self.ed.view.concert;
+                    let tip = "Show every instrument at sounding pitch";
+                    if tool(ui, "Concert pitch", concert, true).on_hover_text(tip).clicked() {
+                        self.ed.view.concert = !concert;
+                    }
+                    let pages = self.ed.paper == Paper::Pages;
+                    if tool(ui, "Pages", pages, true).on_hover_text("Show pages as they will print").clicked() {
+                        self.set_paper(if pages { Paper::Scroll } else { Paper::Pages });
+                    }
+                }
+                self.view_menu(ui);
+                ui.separator();
+                let (undo, redo) = (self.ed.doc.can_undo(), self.ed.doc.can_redo());
+                if tool(ui, "⟳", false, redo).on_hover_text("Redo").clicked() {
+                    self.ed.redo();
+                }
+                if tool(ui, "⟲", false, undo).on_hover_text("Undo").clicked() {
+                    self.ed.undo();
+                }
+            });
+        });
+    }
+
+    fn set_paper(&mut self, p: Paper) {
+        self.ed.paper = p;
+        self.fitted = false;
+    }
+
+    fn zoom(&mut self, ui: &Ui, by: f32) {
+        let r = ui.ctx().content_rect();
+        self.canvas.zoom_by(by, r.center(), r);
+    }
+
+    fn view_menu(&mut self, ui: &mut Ui) {
+        let s = self.ed.score();
+        let label = match self.ed.view.parts[..] {
+            [p] => s.parts[p].instrument.name.clone(),
+            _ => "Full score".into(),
+        };
+        let names: Vec<(Family, String)> =
+            s.parts.iter().map(|p| (p.instrument.family, p.instrument.name.clone())).collect();
+        ui.menu_button(format!("{label} ⏷"), |ui| {
+            ui.set_min_width(220.0);
+            if ui.selectable_label(self.ed.view.parts.len() != 1, "Full score").clicked() {
+                self.show_part(None);
+                ui.close();
+            }
+            ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.6).show(ui, |ui| {
+                let mut family = None;
+                for (i, (f, name)) in names.iter().enumerate() {
+                    if family != Some(*f) {
+                        family = Some(*f);
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(f.name()).small().color(theme::FAINT));
+                    }
+                    if ui.selectable_label(self.ed.view.parts == [i], name).clicked() {
+                        self.show_part(Some(i));
+                        ui.close();
+                    }
+                }
+            });
+        })
+        .response
+        .on_hover_text("Choose the score or one player's part");
+    }
+
+    fn show_part(&mut self, part: Option<usize>) {
+        self.ed.show_part(part);
+        self.fitted = false;
+    }
+
+    fn file_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(230.0);
+        let ctx = ui.ctx().clone();
+        if ui.button("New score…").clicked() {
+            self.dialog = Dialog::New(NewScore::default());
+        }
+        if ui.button("Open…").clicked() {
+            files::open(self.tx.clone(), ctx.clone());
+        }
+        if ui.button("Save a copy…").clicked() {
+            self.save_score(&ctx);
+        }
+        ui.separator();
+        let what = if self.ed.view.parts.len() == 1 { "Export this part as PDF…" } else { "Export score as PDF…" };
+        if ui.button(what).clicked() {
+            self.save_pdf(&ctx);
+        }
+        ui.separator();
+        if ui.button("Title and composer…").clicked() {
+            self.dialog = Dialog::Header(self.ed.score().header.clone());
+        }
+        if ui.button("Instruments…").clicked() {
+            self.dialog = Dialog::Instruments;
+        }
+        // On a phone these have no room in the bar.
+        let mut concert = self.ed.view.concert;
+        if ui.checkbox(&mut concert, "Concert pitch").changed() {
+            self.ed.view.concert = concert;
+        }
+        let mut pages = self.ed.paper == Paper::Pages;
+        if ui.checkbox(&mut pages, "Show pages").changed() {
+            self.set_paper(if pages { Paper::Pages } else { Paper::Scroll });
+        }
+        ui.separator();
+        if ui.button("Open the demonstration score").clicked() {
+            self.load(demo());
+        }
+    }
+
+    fn glyph(&mut self, ui: &mut Ui, ch: char, em: f32, on: bool, enabled: bool, name: &str) -> Response {
+        let (rect, r) = ui.allocate_exact_size(vec2(TOUCH, TOUCH), if enabled { Sense::click() } else { Sense::hover() });
+        r.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, name));
+        if ui.is_rect_visible(rect) {
+            let style = ui.style().interact_selectable(&r, on);
+            let fill = if on { theme::ACCENT } else if r.hovered() { style.weak_bg_fill } else { Color32::TRANSPARENT };
+            ui.painter().rect(rect, 8.0, fill, if r.has_focus() { (2.0, Color32::WHITE) } else { (0.0, fill) }, egui::StrokeKind::Inside);
+            let color = if enabled { theme::TEXT } else { theme::FAINT.gamma_multiply(0.5) };
+            let mut mesh = Mesh::default();
+            let pixel = 1.0 / ui.ctx().pixels_per_point();
+            icon(&mut self.canvas.painter, ch, rect.center(), em, pixel, color, &mut mesh);
+            ui.painter().add(Shape::mesh(mesh));
+        }
+        r.on_hover_text(name)
+    }
+
+    fn note_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let writing = self.ed.writing;
+            let label = RichText::new(if writing { "Writing" } else { "Write" }).strong();
+            let write = ui.add_sized([84.0, TOUCH], Button::new(label).selected(writing));
+            if write.on_hover_text("Touch the staff to add notes (N)").clicked() {
+                if writing { self.ed.stop_writing() } else { self.ed.start_writing() }
+            }
+            ui.separator();
+            for (base, ch, name) in [
+                (Base::Whole, '\u{ECA2}', "Whole note (7)"),
+                (Base::Half, '\u{ECA3}', "Half note (6)"),
+                (Base::Quarter, '\u{ECA5}', "Quarter note (5)"),
+                (Base::Eighth, '\u{ECA7}', "Eighth note (4)"),
+                (Base::N16, '\u{ECA9}', "Sixteenth note (3)"),
+                (Base::N32, '\u{ECAB}', "Thirty-second note (2)"),
+                (Base::N64, '\u{ECAD}', "Sixty-fourth note (1)"),
+            ] {
+                if self.glyph(ui, ch, 30.0, self.ed.dur.base == base, true, name).clicked() {
+                    self.ed.set_base(base);
+                }
+            }
+            ui.separator();
+            if self.glyph(ui, '\u{E1E7}', 52.0, self.ed.dur.dots > 0, self.ed.dur.base != Base::N64, "Dotted (.)").clicked() {
+                self.ed.toggle_dot();
+            }
+            if self.glyph(ui, '\u{E883}', 46.0, self.ed.dur.tuplet.is_some(), true, "Triplet").clicked() {
+                self.ed.toggle_triplet();
+            }
+            if self.glyph(ui, '\u{E4E5}', 34.0, self.ed.rest, true, "Rest (0)").clicked() {
+                if writing { self.ed.rest = !self.ed.rest } else { self.ed.delete() }
+            }
+            ui.separator();
+            for (alter, ch, name) in [
+                (-1, '\u{E260}', "Flat (-)"),
+                (0, '\u{E261}', "Natural"),
+                (1, '\u{E262}', "Sharp (+)"),
+            ] {
+                let on = self.ed.accidental == Some(alter);
+                if self.glyph(ui, ch, 38.0, on, writing || self.ed.has_selection(), name).clicked() {
+                    self.ed.accidental(alter);
+                }
+            }
+            ui.separator();
+            if tool(ui, "Chord", self.ed.chord, writing).on_hover_text("Add notes to the chord instead of moving on").clicked() {
+                self.ed.chord = !self.ed.chord;
+            }
+            for v in 0..VOICES {
+                let on = self.ed.cursor.voice == v;
+                let b = Button::new((v + 1).to_string()).selected(on).min_size(vec2(TOUCH, TOUCH));
+                let b = if on { b.fill(theme::voice(v)) } else { b };
+                if ui.add(b).on_hover_text(format!("Voice {}", v + 1)).clicked() {
+                    self.ed.set_voice(v);
+                }
+            }
+            if tool(ui, "Piano", self.piano, true).on_hover_text("Show a keyboard").clicked() {
+                self.piano = !self.piano;
+                if self.piano && !writing {
+                    self.ed.start_writing();
+                }
+            }
+        });
+    }
+
+    fn mark_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let any = self.ed.has_selection();
+            if tool(ui, "Extend", self.ed.extend, any).on_hover_text("Tap again to select up to there (Shift-click)").clicked() {
+                self.ed.extend = !self.ed.extend;
+            }
+            if tool(ui, "Delete", false, any).clicked() {
+                self.ed.delete();
+            }
+            if tool(ui, "Copy", false, any).clicked() {
+                self.ed.copy();
+            }
+            if tool(ui, "Paste", false, any && self.ed.can_paste()).clicked() {
+                self.ed.paste();
+            }
+            ui.separator();
+            if tool(ui, "⏶", false, any).on_hover_text("Up a step").clicked() {
+                self.ed.step(1);
+            }
+            if tool(ui, "⏷", false, any).on_hover_text("Down a step").clicked() {
+                self.ed.step(-1);
+            }
+            if tool(ui, "8va", false, any).on_hover_text("Up an octave").clicked() {
+                self.ed.octave(1);
+            }
+            if tool(ui, "8vb", false, any).on_hover_text("Down an octave").clicked() {
+                self.ed.octave(-1);
+            }
+            ui.separator();
+            if tool(ui, "Tie", false, any).on_hover_text("Tie to the next note (T)").clicked() {
+                self.ed.tie();
+            }
+            if tool(ui, "Slur", false, any).on_hover_text("Slur the selected notes (S)").clicked() {
+                self.ed.slur();
+            }
+            for (a, ch, name) in [
+                (Articulation::Staccato, '\u{E4A2}', "Staccato"),
+                (Articulation::Tenuto, '\u{E4A4}', "Tenuto"),
+                (Articulation::Accent, '\u{E4A0}', "Accent"),
+                (Articulation::Marcato, '\u{E4AC}', "Marcato"),
+                (Articulation::Fermata, '\u{E4C0}', "Fermata"),
+            ] {
+                let em = if a == Articulation::Staccato { 60.0 } else { 46.0 };
+                if self.glyph(ui, ch, em, false, any, name).clicked() {
+                    self.ed.articulation(a);
+                }
+            }
+            ui.add_enabled_ui(any, |ui| {
+                ui.menu_button(RichText::new("Dynamics ⏷"), |ui| {
+                    ui.set_max_width(TOUCH * 4.0 + 24.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for d in Dynamic::ALL {
+                            if self.glyph(ui, engrave::dynamic_glyph(d), 34.0, false, true, d.name()).clicked() {
+                                self.ed.dynamic(Some(d));
+                                ui.close();
+                            }
+                        }
+                    });
+                    if ui.button("No dynamic").clicked() {
+                        self.ed.dynamic(None);
+                        ui.close();
+                    }
+                });
+            });
+            ui.separator();
+            ui.menu_button("Measure ⏷", |ui| self.measure_menu(ui));
+        });
+    }
+
+    fn measure_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(230.0);
+        let m = self.ed.current_measure();
+        let info = self.ed.score().measures[m].clone();
+        ui.label(RichText::new(format!("From measure {}", m + 1)).small().color(theme::FAINT));
+        ui.menu_button("Time signature", |ui| {
+            for (b, u) in [(4, 4), (3, 4), (2, 4), (2, 2), (5, 4), (6, 4), (3, 8), (6, 8), (7, 8), (9, 8), (12, 8)] {
+                let t = TimeSig::new(b, u);
+                if ui.selectable_label(info.time == t, format!("{b}/{u}")).clicked() {
+                    if !self.ed.edit(|x| x.set_time(m, t)) {
+                        self.ed.notice = Some("A tuplet would cross a barline in that time signature.".into());
+                    }
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Key signature", |ui| {
+            for f in -7..=7 {
+                if ui.selectable_label(info.key == Key::new(f), Key::new(f).name()).clicked() {
+                    self.ed.edit(|x| x.set_key(m, Key::new(f)));
+                    ui.close();
+                }
+            }
+        });
+        let staff = self.ed.cursor.staff;
+        let clef = self.ed.score().clef_at(staff, m);
+        ui.menu_button("Clef", |ui| {
+            for c in Clef::ALL {
+                if ui.selectable_label(clef == c, c.name()).clicked() {
+                    self.ed.edit(|x| x.set_clef(staff, m, Some(c)));
+                    ui.close();
+                }
+            }
+        });
+        if ui.button("Tempo…").clicked() {
+            let t = info.tempo.clone().unwrap_or(Tempo { text: String::new(), quarters: 100.0 });
+            self.dialog = Dialog::Tempo { measure: m, text: t.text, quarters: t.quarters };
+        }
+        let marked = info.rehearsal.is_some();
+        if ui.button(if marked { "Remove rehearsal mark" } else { "Add rehearsal mark" }).clicked() {
+            let mark = next_mark(self.ed.score(), m);
+            self.ed.edit(|x| x.set_info(m, |i| i.rehearsal = if marked { None } else { Some(mark) }));
+        }
+        let last = self.ed.block().map_or(m, |b| b.1.end - 1);
+        ui.menu_button("Barline", |ui| {
+            for (b, name) in [(Barline::Single, "Single"), (Barline::Double, "Double"), (Barline::Final, "Final")] {
+                if ui.selectable_label(self.ed.score().measures[last].barline == b, name).clicked() {
+                    self.ed.edit(|x| x.set_info(last, |i| i.barline = b));
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
+        if ui.button("Insert a measure before").clicked() {
+            self.ed.edit(|x| x.insert_measures(m, 1));
+        }
+        if ui.button("Add 8 measures at the end").clicked() {
+            self.ed.edit(|x| x.append_measures(8));
+        }
+        let span = self.ed.block().map_or(m..m + 1, |b| b.1);
+        let n = span.len();
+        if ui.button(if n == 1 { "Delete this measure".into() } else { format!("Delete {n} measures") }).clicked() {
+            self.ed.selection = Selection::None;
+            self.ed.edit(|x| x.remove_measures(span));
+        }
+    }
+
+    fn piano(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let h = 112.0;
+            if ui.add_sized([TOUCH, h], Button::new("‹")).on_hover_text("Lower").clicked() {
+                self.octave = (self.octave - 1).max(0);
+            }
+            let width = ui.available_width() - TOUCH - ui.spacing().item_spacing.x;
+            let whites = ((width / 40.0) as i32).clamp(7, 22);
+            let (rect, r) = ui.allocate_exact_size(vec2(width, h), Sense::click_and_drag());
+            r.widget_info(|| WidgetInfo::labeled(Role::Canvas, true, "Piano keyboard"));
+            let w = rect.width() / whites as f32;
+            let midi = |white: i32| 12 * (self.octave + 1 + white.div_euclid(7)) + [0, 2, 4, 5, 7, 9, 11][white.rem_euclid(7) as usize];
+            let black = |white: i32| ![2, 6].contains(&white.rem_euclid(7));
+            let pressed = ui.input(|i| i.pointer.primary_pressed() && r.contains_pointer()).then(|| r.interact_pointer_pos().or(r.hover_pos())).flatten();
+            let mut hit = None;
+            if let Some(p) = pressed {
+                let x = (p.x - rect.left()) / w;
+                hit = Some(midi((x as i32).min(whites - 1)));
+                let near = x.round() as i32 - 1;
+                if p.y < rect.top() + h * 0.6 && near >= 0 && near + 1 < whites && black(near) && (x - x.round()).abs() < 0.32 {
+                    hit = Some(midi(near) + 1);
+                }
+            }
+            let held = |m: i32| ui.input(|i| i.pointer.primary_down()) && self.canvas_key(ui) == Some(m);
+            for i in 0..whites {
+                let key = egui::Rect::from_min_size(rect.min + vec2(i as f32 * w, 0.0), vec2(w - 1.5, h));
+                let fill = if hit == Some(midi(i)) || held(midi(i)) { theme::ACCENT } else { theme::PAPER };
+                ui.painter().rect_filled(key, egui::CornerRadius { nw: 0, ne: 0, sw: 5, se: 5 }, fill);
+                if i % 7 == 0 {
+                    let at = key.center_bottom() - vec2(0.0, 6.0);
+                    let name = format!("C{}", self.octave + i / 7);
+                    ui.painter().text(at, egui::Align2::CENTER_BOTTOM, name, egui::FontId::proportional(12.0), Color32::from_gray(110));
+                }
+            }
+            for i in (0..whites - 1).filter(|i| black(*i)) {
+                let key = egui::Rect::from_min_size(rect.min + vec2((i + 1) as f32 * w - w * 0.3, 0.0), vec2(w * 0.6, h * 0.6));
+                let fill = if hit == Some(midi(i) + 1) || held(midi(i) + 1) { theme::ACCENT } else { theme::INK };
+                ui.painter().rect_filled(key, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, fill);
+            }
+            ui.data_mut(|d| {
+                if let Some(m) = hit {
+                    d.insert_temp(egui::Id::unique("held key"), m);
+                }
+            });
+            if let Some(m) = hit {
+                self.ed.writing = true;
+                self.ed.type_key(m);
+                self.canvas.reveal = true;
+            }
+            if ui.add_sized([TOUCH, h], Button::new("›")).on_hover_text("Higher").clicked() {
+                self.octave = (self.octave + 1).min(7);
+            }
+        });
+    }
+
+    fn canvas_key(&self, ui: &Ui) -> Option<i32> {
+        ui.data(|d| d.get_temp(egui::Id::unique("held key")))
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut dialog = std::mem::take(&mut self.dialog);
+        let title = match &dialog {
+            Dialog::None => return,
+            Dialog::New(_) => "New score",
+            Dialog::Instruments => "Instruments",
+            Dialog::Header(_) => "Title and composer",
+            Dialog::Tempo { .. } => "Tempo",
+        };
+        let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.0).min(440.0));
+            ui.label(RichText::new(title).font(theme::title_font(24.0)));
+            ui.add_space(8.0);
+            match &mut dialog {
+                Dialog::None => {}
+                Dialog::New(n) => {
+                    if let Some(s) = new_score(ui, n, &mut open) {
+                        self.load(s);
+                    }
+                }
+                Dialog::Instruments => {
+                    self.instruments(ui);
+                    if ui.button("Done").clicked() {
+                        open = false;
+                    }
+                }
+                Dialog::Header(h) => {
+                    field(ui, "Title", &mut h.title);
+                    field(ui, "Subtitle", &mut h.subtitle);
+                    field(ui, "Composer", &mut h.composer);
+                    if let Some(ok) = confirm(ui, "Apply") {
+                        if ok {
+                            let h = h.clone();
+                            self.ed.edit(|t| t.set_header(h));
+                        }
+                        open = false;
+                    }
+                }
+                Dialog::Tempo { measure, text, quarters } => {
+                    field(ui, "Marking, such as Allegro", text);
+                    ui.horizontal(|ui| {
+                        ui.label("♩ =");
+                        ui.add(egui::DragValue::new(quarters).range(20.0..=300.0).max_decimals(0));
+                    });
+                    if let Some(ok) = confirm(ui, "Apply") {
+                        if ok {
+                            let t = Tempo { text: text.trim().into(), quarters: *quarters };
+                            self.ed.edit(|x| x.set_info(*measure, |i| i.tempo = Some(t)));
+                        }
+                        open = false;
+                    }
+                    let set = self.ed.score().measures[*measure].tempo.is_some();
+                    if set && ui.button("Remove tempo").clicked() {
+                        self.ed.edit(|x| x.set_info(*measure, |i| i.tempo = None));
+                        open = false;
+                    }
+                }
+            }
+        });
+        if open && !modal.should_close() {
+            self.dialog = dialog;
+        }
+    }
+
+    fn instruments(&mut self, ui: &mut Ui) {
+        type Action = Box<dyn FnOnce(&mut Editor)>;
+        let mut act: Option<Action> = None;
+        let height = ui.ctx().content_rect().height() * 0.5;
+        ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+            let n = self.ed.score().parts.len();
+            for i in 0..n {
+                ui.horizontal(|ui| {
+                    ui.label(&self.ed.score().parts[i].instrument.name);
+                    ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                        if ui.add_enabled(n > 1, Button::new("Remove")).clicked() {
+                            act = Some(Box::new(move |e| e.edit(|t| t.remove_part(i))));
+                        }
+                        if ui.add_enabled(i + 1 < n, Button::new("⏷")).on_hover_text("Move down").clicked() {
+                            act = Some(Box::new(move |e| e.edit(|t| t.move_part(i, i + 1))));
+                        }
+                        if ui.add_enabled(i > 0, Button::new("⏶")).on_hover_text("Move up").clicked() {
+                            act = Some(Box::new(move |e| e.edit(|t| t.move_part(i, i - 1))));
+                        }
+                    });
+                });
+            }
+        });
+        ui.menu_button("Add instrument ⏷", |ui| {
+            ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                for f in Family::ALL {
+                    ui.label(RichText::new(f.name()).small().color(theme::FAINT));
+                    for inst in catalog().filter(|i| i.family == f) {
+                        if ui.button(&inst.name).clicked() {
+                            // After the last part of its family, or before the next family.
+                            let at = self.ed.score().parts.iter().filter(|p| p.instrument.family <= f).count();
+                            act = Some(Box::new(move |e| e.edit(|t| t.insert_part(at, inst))));
+                            ui.close();
+                        }
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+        if let Some(f) = act {
+            let full = self.ed.view.parts.len() == self.ed.score().parts.len();
+            f(&mut self.ed);
+            self.ed.selection = Selection::None;
+            if full {
+                self.ed.show_part(None);
+            }
+            self.fitted = false;
+        }
+    }
+
+    fn toast(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if let Some(n) = self.ed.notice.take() {
+            self.notice = Some((n, now + 4.0));
+        }
+        let Some((text, until)) = &self.notice else { return };
+        if now > *until {
+            self.notice = None;
+            return;
+        }
+        egui::Area::new(egui::Id::unique("notice")).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 68.0)).interactable(false).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).fill(theme::BAR).inner_margin(12.0).show(ui, |ui| ui.label(text));
+        });
+        ctx.request_repaint_after_secs(0.5);
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.receive(&ctx);
+        if !self.fitted && ctx.content_rect().width() < PHONE && self.ed.view.parts.len() > 1 && self.stored == self.ed.doc.version() && self.canvas.zoom == 8.0 {
+            // A full score is unreadable on a phone: open on the first violins, or the first part.
+            let first = self.ed.score().parts.iter().position(|p| p.instrument.id == "violin").unwrap_or(0);
+            self.ed.show_part(Some(first));
+        }
+
+        let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(8, 6));
+        Panel::top("top").frame(bar).exact_size(56.0).show_separator_line(false).show(ui, |ui| self.top_bar(ui));
+        Panel::bottom("bottom").frame(bar).show_separator_line(false).show(ui, |ui| {
+            if self.piano {
+                self.piano(ui);
+            }
+            let row = |id: &str| ScrollArea::horizontal().id_salt(id).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            row("notes").show(ui, |ui| self.note_bar(ui));
+            row("marks").show(ui, |ui| self.mark_bar(ui));
+        });
+        let idle = matches!(self.dialog, Dialog::None);
+        if idle && !ctx.egui_wants_keyboard_input() && !self.canvas.busy() {
+            shortcuts(ui, &mut self.ed, &mut self.canvas);
+            let command = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k));
+            if command(egui::Key::S) {
+                self.save_score(&ctx);
+            }
+            if command(egui::Key::O) {
+                files::open(self.tx.clone(), ctx.clone());
+            }
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
+            if !self.fitted {
+                self.fitted = true;
+                let whole = std::mem::take(&mut self.fit_whole);
+                self.canvas.fit(&mut self.ed, ui.available_rect_before_wrap(), whole);
+                if self.ed.writing {
+                    self.canvas.reveal = true;
+                }
+            }
+            self.canvas.show(ui, &mut self.ed);
+        });
+        self.dialogs(&ctx);
+        self.toast(&ctx);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.stored != self.ed.doc.version() {
+            self.stored = self.ed.doc.version();
+            storage.set_string(SAVED, to_json(self.ed.score()));
+        }
+    }
+
+    fn auto_save_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(5)
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+}
+
+fn tool(ui: &mut Ui, text: &str, on: bool, enabled: bool) -> Response {
+    ui.add_enabled(enabled, Button::new(text).selected(on).min_size(vec2(TOUCH, TOUCH)))
+}
+
+fn field(ui: &mut Ui, label: &str, value: &mut String) {
+    let l = ui.label(RichText::new(label).small().color(theme::FAINT));
+    ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY).margin(vec2(10.0, 9.0))).labelled_by(l.id);
+    ui.add_space(4.0);
+}
+
+/// `Some(true)` when accepted, `Some(false)` when cancelled.
+fn confirm(ui: &mut Ui, accept: &str) -> Option<bool> {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        let ok = ui.add(Button::new(RichText::new(accept).strong()).fill(theme::ACCENT)).clicked();
+        let cancel = ui.button("Cancel").clicked();
+        if ok { Some(true) } else if cancel { Some(false) } else { None }
+    })
+    .inner
+}
+
+fn new_score(ui: &mut Ui, n: &mut NewScore, open: &mut bool) -> Option<Score> {
+    field(ui, "Title", &mut n.title);
+    field(ui, "Composer", &mut n.composer);
+    let row = |ui: &mut Ui, label: &str, add: &mut dyn FnMut(&mut Ui)| {
+        ui.horizontal(|ui| {
+            ui.add_sized([130.0, 36.0], egui::Label::new(label).halign(Align::Min));
+            add(ui);
+        });
+    };
+    row(ui, "Instruments", &mut |ui| {
+        egui::ComboBox::from_id_salt("ensemble").width(220.0).show_index(ui, &mut n.ensemble, ENSEMBLES.len(), |i| ENSEMBLES[i].0);
+    });
+    row(ui, "Key", &mut |ui| {
+        egui::ComboBox::from_id_salt("key").width(220.0).selected_text(Key::new(n.fifths).name()).show_ui(ui, |ui| {
+            for f in -7..=7 {
+                ui.selectable_value(&mut n.fifths, f, Key::new(f).name());
+            }
+        });
+    });
+    row(ui, "Time", &mut |ui| {
+        ui.add(egui::DragValue::new(&mut n.beats).range(1..=16));
+        ui.label("/");
+        egui::ComboBox::from_id_salt("unit").width(60.0).selected_text(n.unit.to_string()).show_ui(ui, |ui| {
+            for u in [2, 4, 8, 16] {
+                ui.selectable_value(&mut n.unit, u, u.to_string());
+            }
+        });
+    });
+    row(ui, "Measures", &mut |ui| {
+        ui.add(egui::DragValue::new(&mut n.measures).range(1..=500));
+    });
+    ui.label(RichText::new("This replaces the open score. Save a copy first if you want to keep it.").small().color(theme::FAINT));
+    let ok = confirm(ui, "Create")?;
+    *open = false;
+    ok.then(|| {
+        let mut s = Score::new(n.title.trim(), ensemble(n.ensemble), n.measures, TimeSig::new(n.beats, n.unit), Key::new(n.fifths));
+        s.header.composer = n.composer.trim().into();
+        s
+    })
+}
+
+/// The letter after the last rehearsal mark before `m`.
+fn next_mark(s: &Score, m: usize) -> String {
+    let last = s.measures[..m].iter().rev().find_map(|i| i.rehearsal.as_deref());
+    match last.and_then(|l| l.chars().next()) {
+        Some(c @ 'A'..='Y') => ((c as u8 + 1) as char).to_string(),
+        Some(_) => (m + 1).to_string(),
+        None => "A".into(),
+    }
+}

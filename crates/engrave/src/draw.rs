@@ -32,9 +32,11 @@ impl Layout {
         let (h, width) = (&score.header, self.size().x);
         let top = if let Flow::Pages { margin, .. } = self.flow { margin } else { 2.0 };
         // Long titles shrink to fit rather than run off the page.
-        let size = (5.0f32).min(5.0 * (width - 8.0) / text_width(Face::Roman, &h.title, 5.0).max(1.0));
+        let fit = |face, s: &str, size: f32| size.min(size * (width - 8.0) / text_width(face, s, size).max(1.0));
+        let size = fit(Face::Roman, &h.title, 5.0).min(width / 14.0);
         out.text(Face::Roman, &h.title, width / 2.0, top + 3.0, size, 0.5);
-        out.text(Face::Italic, &h.subtitle, width / 2.0, top + 6.2, 2.6, 0.5);
+        let sub = fit(Face::Italic, &h.subtitle, size * 0.55);
+        out.text(Face::Italic, &h.subtitle, width / 2.0, top + 3.0 + size * 0.62, sub, 0.5);
         out.text(Face::Roman, &h.composer, width - top, top + 8.4, 2.3, 1.0);
         if let [part] = self.view.parts[..]
             && let Some(p) = score.parts.get(part)
@@ -164,13 +166,11 @@ impl Layout {
         let m = s.units[u].measure;
         let info = &score.measures[m];
         let x = s.x[u];
-        let y = s.staff_y[0] + s.units.iter().map(|u| u.eng.staves[0].top).fold(-1.0, f32::min).min(-1.0) - 0.8;
-        let mut tx = x + if u == 0 { 4.0 } else { 0.5 };
+        let y = s.staff_y[0] + s.units.iter().map(|u| u.eng.staves[0].top).fold(-1.0, f32::min).min(-2.0) - 0.8;
+        let mut tx = x + if u == 0 { 4.0 } else { 0.3 };
         let continuous = matches!(self.flow, Flow::Continuous);
         if m > 0 && ((u == 0 && index > 0) || continuous) {
-            let n = (m + 1).to_string();
-            let y = if info.rehearsal.is_some() || info.tempo.is_some() { s.staff_y[0] - 0.7 } else { y };
-            out.text(Face::Italic, &n, x, y.max(s.staff_y[0] - 2.6), 1.9, 0.0);
+            out.text(Face::Italic, &(m + 1).to_string(), x, s.staff_y[0] - if u == 0 { 2.6 } else { 0.8 }, 1.9, 0.0);
         }
         if let Some(r) = &info.rehearsal {
             let w = text_width(Face::Bold, r, 2.8) + 1.2;
@@ -212,7 +212,9 @@ impl Layout {
                     }),
                 };
                 let to = to.unwrap_or(s.x[u + 1] - 0.3);
-                let from = s.x[u] + xs[c.col] + h.dx + music_bounds(h.glyph).max.x;
+                // Start clear of any dots.
+                let dots = c.dots.iter().map(|d| d.0 + 0.45).fold(0.0, f32::max);
+                let from = s.x[u] + xs[c.col] + (h.dx + music_bounds(h.glyph).max.x).max(dots);
                 // Chords split their ties up and down; single notes curve away from the stem.
                 let over = if c.heads.len() > 1 { (n as f32) < middle || (n as f32 == middle && !c.up) } else { !c.up };
                 let elem = Some(Elem { loc: c.loc(s.units[u].measure), pitch: Some(h.pitch) });
@@ -445,4 +447,39 @@ fn draw_staff(e: &StaffEng, unit: &Unit, (x0, x1): (f32, f32), y: f32, xs: &[f32
             out.vline(b, ty.min(ty + hook), ty.max(ty + hook), 0.14, None);
         }
     }
+}
+
+/// A note or rest about to be written, with ledger lines, for previews. `at` is the left edge of
+/// the head and `pos` its half spaces below the top line.
+pub fn ghost(at: Pt, pos: i32, dur: Dur, is_rest: bool, alter: Option<i8>) -> Scene {
+    let mut out = Scene::default();
+    let top = at.y - pos as f32 / 2.0;
+    if is_rest {
+        let (g, y) = rest(dur.base);
+        out.music(g, at.x, top + y, 1.0, None);
+        return out;
+    }
+    let glyph = head(dur.base);
+    let width = music_bounds(glyph).max.x;
+    for p in (pos..=-2).chain(10..=pos).filter(|p| p % 2 == 0) {
+        out.hline(at.x - LEDGER_OVERHANG, at.x + width + LEDGER_OVERHANG, top + p as f32 / 2.0, LEDGER, None);
+    }
+    out.music(glyph, at.x, at.y, 1.0, None);
+    if dur.base.has_stem() {
+        let up = pos > 4;
+        let (x, y) = if up { (at.x + width - STEM / 2.0, at.y - 3.5) } else { (at.x + STEM / 2.0, at.y + 3.5) };
+        out.vline(x, y.min(at.y), y.max(at.y), STEM, None);
+        if let Some(f) = flag(dur.base, up) {
+            out.music(f, x - STEM / 2.0, y, 1.0, None);
+        }
+    }
+    if dur.dots > 0 {
+        let y = if pos % 2 == 0 { at.y - 0.5 } else { at.y };
+        out.music(DOT, at.x + width + 0.35, y, 1.0, None);
+    }
+    if let Some(a) = alter {
+        let g = accidental(a);
+        out.music(g, at.x - music_bounds(g).max.x - 0.2, at.y, 1.0, None);
+    }
+    out
 }

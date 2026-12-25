@@ -1,0 +1,612 @@
+//! The score on screen: panning, zooming, selecting, and writing by touch.
+
+use crate::editor::{Editor, Paper, Selection};
+use crate::paint::{Camera, Painter};
+use crate::theme;
+use eframe::egui::{self, Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Ui, pos2, vec2};
+use engrave::{Elem, Layout, Pt, Scene};
+use score::{Base, Frac, Loc, Pitch, Score};
+use std::sync::Arc;
+
+/// Width of the frozen instrument names, in points.
+const GUTTER: f32 = 64.0;
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+enum Gesture {
+    #[default]
+    Idle,
+    Pan,
+    /// Placing a note: where the finger landed, in the scene.
+    Place { start: Pt },
+    /// Dragging the selected note: its written step at the start, and steps moved so far.
+    Pitch { start: Pos2, moved: i32 },
+    /// Two fingers, until all are lifted.
+    Pinch,
+}
+
+pub struct Canvas {
+    pub zoom: f32,
+    /// Scene point at the top left of the window.
+    offset: Pt,
+    gesture: Gesture,
+    /// The press may still turn out to be a tap.
+    tap: Option<Pos2>,
+    touch: bool,
+    /// Bring the cursor into view on the next frame.
+    pub reveal: bool,
+    pub painter: Painter,
+    mesh: Option<(MeshKey, Arc<Mesh>)>,
+}
+
+#[derive(PartialEq, Clone)]
+struct MeshKey {
+    version: u64,
+    parts: Vec<usize>,
+    concert: bool,
+    paper: Paper,
+    selection: Selection,
+    camera: Camera,
+    rect: Rect,
+    width: f32,
+}
+
+/// Where a note would go, and what it would be.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Target {
+    loc: Loc,
+    written: Pitch,
+    /// Left edge and height of the note head, in the scene.
+    at: Pt,
+    pos: i32,
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Canvas {
+            zoom: 8.0,
+            offset: engrave::pt(0.0, 0.0),
+            gesture: Gesture::Idle,
+            tap: None,
+            touch: false,
+            reveal: false,
+            painter: Painter::default(),
+            mesh: None,
+        }
+    }
+}
+
+impl Canvas {
+    fn camera(&self, rect: Rect) -> Camera {
+        Camera { origin: rect.min - vec2(self.offset.x, self.offset.y) * self.zoom, zoom: self.zoom }
+    }
+
+    /// Back to the top left, as after opening or changing view.
+    pub fn home(&mut self) {
+        self.offset = engrave::pt(0.0, 0.0);
+    }
+
+    /// Zooms about a screen point.
+    pub fn zoom_by(&mut self, factor: f32, about: Pos2, rect: Rect) {
+        let p = self.camera(rect).to_scene(about);
+        self.zoom = (self.zoom * factor).clamp(1.5, 60.0);
+        let v = (about - rect.min) / self.zoom;
+        self.offset = engrave::pt(p.x - v.x, p.y - v.y);
+    }
+
+    /// Zooms so that all staves, or the whole page, fit the window. Unless `whole`, stops while
+    /// notes are still big enough to edit, leaving the rest to scrolling.
+    pub fn fit(&mut self, ed: &mut Editor, rect: Rect, whole: bool) {
+        let width = rect.width() / self.zoom;
+        let wraps = ed.wraps();
+        let layout = ed.layout(width);
+        let pages = layout.pages();
+        self.zoom = match pages.first() {
+            Some(p) => (rect.height() / (p.max.y + 6.0)).min(rect.width() / (p.max.x + 6.0)),
+            None if wraps => 8.0,
+            None if whole => rect.height() / layout.size().y,
+            None => (rect.height() / layout.size().y).clamp(6.0, 10.0),
+        }
+        .clamp(1.5, 60.0);
+        self.home();
+    }
+
+    fn clamp(&mut self, layout: &Layout, rect: Rect) {
+        let (w, h) = (rect.width() / self.zoom, rect.height() / self.zoom);
+        let size = layout.size();
+        let axis = |v: f32, view: f32, size: f32, slack: f32| {
+            if size + slack <= view { (size - view) / 2.0 } else { v.clamp(-slack, size + slack - view) }
+        };
+        let paged = !layout.pages().is_empty();
+        self.offset.x = if paged { axis(self.offset.x, w, size.x, 3.0) } else { self.offset.x.clamp(0.0, (size.x - w * 0.5).max(0.0)) };
+        self.offset.y = if paged { axis(self.offset.y, h, size.y, 3.0) } else if size.y <= h { (size.y - h) / 2.0 } else { self.offset.y.clamp(0.0, size.y - h + 2.0) };
+        if !paged && size.y <= h {
+            // A few staves sit in the upper part of the window, not adrift in the middle.
+            self.offset.y = self.offset.y.max(-6.0);
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, ed: &mut Editor) {
+        let rect = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Score"));
+        let pixel = 1.0 / ui.ctx().pixels_per_point();
+
+        self.navigate(ui, &response, rect);
+        let width = rect.width() / self.zoom;
+        if self.reveal {
+            self.reveal = false;
+            self.bring_into_view(ed, width, rect);
+        }
+        self.clamp(ed.layout(width), rect);
+
+        let hover = self.interact(ui, &response, rect, ed);
+        // An edit just made shows in this frame, not the next.
+        ed.layout(width);
+        let cam = self.camera(rect);
+
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, if ed.paper == Paper::Pages { theme::DESK } else { theme::PAPER });
+        for page in ed.layout(width).pages() {
+            let r = Rect::from_min_max(cam.to_screen(page.min), cam.to_screen(page.max));
+            painter.rect_filled(r, 0.0, theme::PAPER);
+        }
+        self.underlay(&painter, ed, width, cam);
+
+        let key = MeshKey {
+            version: ed.doc.version(),
+            parts: ed.view.parts.clone(),
+            concert: ed.view.concert,
+            paper: ed.paper,
+            selection: ed.selection,
+            camera: cam,
+            rect,
+            width: if ed.wraps() { width } else { 0.0 },
+        };
+        if self.mesh.as_ref().is_none_or(|(k, _)| *k != key) {
+            let mut mesh = Mesh::default();
+            let selected = ed.selection;
+            let (layout, score) = ed.laid_out(width);
+            let scene = layout.draw(score, cam.view(rect));
+            self.painter.scene(&scene, cam, pixel, &mut mesh, |i| ink(i.elem, selected));
+            self.mesh = Some((key, Arc::new(mesh)));
+        }
+        if let Some((_, mesh)) = &self.mesh {
+            painter.add(Shape::Mesh(mesh.clone()));
+        }
+
+        if ed.writing {
+            self.cursor(&painter, ed, width, cam);
+        }
+        if let Some(t) = hover {
+            self.ghost(&painter, ed, cam, pixel, t);
+        }
+        self.gutter(&painter, ed, width, cam, rect);
+        if let (Some(t), Gesture::Place { .. }, true) = (hover, self.gesture, self.touch) {
+            self.loupe(ui, ed, width, rect, pixel, t);
+        }
+    }
+
+    fn navigate(&mut self, ui: &Ui, response: &egui::Response, rect: Rect) {
+        if let Some(t) = ui.ctx().multi_touch().filter(|t| t.num_touches >= 2) {
+            if self.gesture != Gesture::Pinch {
+                self.gesture = Gesture::Pinch;
+                self.tap = None;
+            }
+            self.zoom_by(t.zoom_delta, t.center_pos, rect);
+            self.pan(t.translation_delta);
+            return;
+        }
+        if self.gesture == Gesture::Pinch && !ui.input(|i| i.any_touches() || i.pointer.any_down()) {
+            self.gesture = Gesture::Idle;
+        }
+        if response.contains_pointer() {
+            let (scroll, zoom, at) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.pointer.hover_pos()));
+            if zoom != 1.0
+                && let Some(at) = at
+            {
+                self.zoom_by(zoom, at, rect);
+            } else {
+                self.pan(scroll);
+            }
+            let middle = ui.input(|i| i.pointer.button_down(PointerButton::Middle));
+            if middle {
+                self.pan(ui.input(|i| i.pointer.delta()));
+            }
+        }
+    }
+
+    fn pan(&mut self, by: egui::Vec2) {
+        self.offset.x -= by.x / self.zoom;
+        self.offset.y -= by.y / self.zoom;
+    }
+
+    /// Handles one pointer. Returns where a note would go, if that should be shown.
+    fn interact(&mut self, ui: &Ui, response: &egui::Response, rect: Rect, ed: &mut Editor) -> Option<Target> {
+        let width = rect.width() / self.zoom;
+        let cam = self.camera(rect);
+        let (pressed, released, down, shift) = ui.input(|i| {
+            (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.primary_down(), i.modifiers.shift)
+        });
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        if pressed && response.contains_pointer() && self.gesture != Gesture::Pinch {
+            let at = pointer?;
+            self.touch = ui.input(|i| i.any_touches());
+            self.tap = Some(at);
+            self.gesture = if ed.writing {
+                Gesture::Place { start: cam.to_scene(at) }
+            } else {
+                Gesture::Idle
+            };
+        }
+        // Lifting a finger outside the canvas, or losing it to the system, cancels.
+        if !down && !released {
+            if self.gesture != Gesture::Pinch {
+                self.gesture = Gesture::Idle;
+            }
+            self.tap = None;
+            let mouse = pointer.filter(|_| ed.writing && !self.touch && response.contains_pointer());
+            return mouse.and_then(|p| target(ed, width, cam.to_scene(p)));
+        }
+        let at = pointer?;
+
+        match self.gesture {
+            Gesture::Pinch => None,
+            Gesture::Place { start } => {
+                let aim = target(ed, width, self.geared(start, cam.to_scene(at)));
+                if released {
+                    self.gesture = Gesture::Idle;
+                    self.tap = None;
+                    if let Some(t) = aim.filter(|_| rect.contains(at)) {
+                        ed.write(t.loc, t.written);
+                    }
+                    return None;
+                }
+                aim
+            }
+            Gesture::Pitch { start, moved } => {
+                let steps = ((start.y - at.y) / (self.zoom * 0.5).max(7.0)).round() as i32;
+                if steps != moved {
+                    ed.step(steps - moved);
+                    self.gesture = Gesture::Pitch { start, moved: steps };
+                }
+                if released {
+                    self.gesture = Gesture::Idle;
+                    self.tap = None;
+                }
+                None
+            }
+            Gesture::Idle | Gesture::Pan => {
+                let start = self.tap.or((self.gesture == Gesture::Pan).then_some(at))?;
+                if released {
+                    let tapped = self.tap.take().is_some() && self.gesture == Gesture::Idle;
+                    self.gesture = Gesture::Idle;
+                    if tapped {
+                        self.select(ed, width, cam.to_scene(at), shift, response.double_clicked());
+                    }
+                    return None;
+                }
+                let slop = if self.touch { 8.0 } else { 4.0 };
+                if self.gesture == Gesture::Idle && (at - start).length() > slop {
+                    let p = cam.to_scene(start);
+                    let reach = self.reach();
+                    let hit = ed.layout(width).pick(p, reach);
+                    let own = matches!((hit, ed.selection), (Some(h), Selection::Note(s)) if h == s && s.pitch.is_some());
+                    self.gesture = if own { Gesture::Pitch { start, moved: 0 } } else { Gesture::Pan };
+                    self.tap = None;
+                }
+                if self.gesture == Gesture::Pan {
+                    self.pan(ui.input(|i| i.pointer.delta()));
+                }
+                None
+            }
+        }
+    }
+
+    /// How far from a note a press still counts, in staff spaces.
+    fn reach(&self) -> f32 {
+        let points = if self.touch { 20.0 } else { 6.0 };
+        (points / self.zoom).clamp(0.6, 3.0)
+    }
+
+    /// When the staff is too small to aim at with a fingertip, the target moves more slowly than
+    /// the finger, so that every line and space can still be reached.
+    fn geared(&self, start: Pt, now: Pt) -> Pt {
+        let gear = if self.touch { (self.zoom / 18.0).clamp(0.2, 1.0) } else { 1.0 };
+        engrave::pt(start.x + (now.x - start.x) * gear, start.y + (now.y - start.y) * gear)
+    }
+
+    fn select(&mut self, ed: &mut Editor, width: f32, p: Pt, extend: bool, double: bool) {
+        let reach = self.reach();
+        let layout = ed.layout(width);
+        let hit = layout.pick(p, reach);
+        let place = layout.locate(p);
+        if let Some(e) = hit {
+            ed.select(e, extend);
+        } else if let Some(place) = place.filter(|pl| (-7..=15).contains(&pl.pos)) {
+            ed.select_measure(place.staff, place.measure, extend);
+            if double {
+                ed.start_writing();
+            }
+        } else {
+            ed.selection = Selection::None;
+        }
+    }
+
+    fn bring_into_view(&mut self, ed: &mut Editor, width: f32, rect: Rect) {
+        let c = ed.cursor;
+        let zoom = self.zoom;
+        let gutter = if ed.wraps() { 0.0 } else { GUTTER / zoom };
+        let layout = ed.layout(width);
+        let (Some(x), Some(y)) = (layout.x_of(c.measure, c.at), layout.staff_top(c.staff, c.measure)) else { return };
+        let (w, h) = (rect.width() / zoom, rect.height() / zoom);
+        if x < self.offset.x + gutter + 4.0 || x > self.offset.x + w - 8.0 {
+            self.offset.x = x - gutter - (w - gutter) * 0.3;
+        }
+        if y < self.offset.y + 4.0 || y > self.offset.y + h - 9.0 {
+            self.offset.y = y - h * 0.4;
+        }
+    }
+
+    /// Selected measures, behind the notes.
+    fn underlay(&self, painter: &egui::Painter, ed: &mut Editor, width: f32, cam: Camera) {
+        let Selection::Measures { .. } = ed.selection else { return };
+        let Some((staves, measures)) = ed.block() else { return };
+        let layout = ed.layout(width);
+        let mut boxes: Vec<engrave::Rect> = Vec::new();
+        for m in measures {
+            let (Some(a), Some(b)) = (
+                staves.first().and_then(|s| layout.measure_rect(*s, m)),
+                staves.last().and_then(|s| layout.measure_rect(*s, m)),
+            ) else { continue };
+            match boxes.last_mut() {
+                Some(r) if r.min.y == a.min.y - 1.0 && (r.max.x - a.min.x).abs() < 0.01 => r.max.x = b.max.x,
+                _ => boxes.push(engrave::Rect::new(a.min.x, a.min.y - 1.0, b.max.x, b.max.y + 1.0)),
+            }
+        }
+        for r in boxes {
+            let r = Rect::from_min_max(cam.to_screen(r.min), cam.to_screen(r.max));
+            painter.rect(r, 3.0, theme::ACCENT.gamma_multiply(0.14), (1.5, theme::ACCENT), egui::StrokeKind::Inside);
+        }
+    }
+
+    fn cursor(&self, painter: &egui::Painter, ed: &mut Editor, width: f32, cam: Camera) {
+        let c = ed.cursor;
+        let layout = ed.layout(width);
+        let (Some(x), Some(y)) = (layout.x_of(c.measure, c.at), layout.staff_top(c.staff, c.measure)) else { return };
+        let color = theme::voice(c.voice);
+        let a = cam.to_screen(engrave::pt(x - 0.3, y - 1.5));
+        let b = cam.to_screen(engrave::pt(x + 1.5, y + 5.5));
+        painter.rect_filled(Rect::from_min_max(a, b), 2.0, color.gamma_multiply(0.22));
+        painter.rect_filled(Rect::from_min_max(a, pos2(a.x + 2.0, b.y)), 0.0, color);
+    }
+
+    fn ghost_scene(&self, ed: &Editor, t: Target) -> Scene {
+        engrave::ghost(t.at, t.pos, ed.dur, ed.rest, ed.accidental.map(|_| t.written.alter))
+    }
+
+    fn ghost(&mut self, painter: &egui::Painter, ed: &Editor, cam: Camera, pixel: f32, t: Target) {
+        let mut mesh = Mesh::default();
+        let color = theme::voice(ed.cursor.voice).gamma_multiply(0.8);
+        let scene = self.ghost_scene(ed, t);
+        self.painter.scene(&scene, cam, pixel, &mut mesh, |_| color);
+        painter.add(Shape::mesh(mesh));
+    }
+
+    /// A magnified view of the target above the fingertip that hides it.
+    fn loupe(&mut self, ui: &Ui, ed: &mut Editor, width: f32, rect: Rect, pixel: f32, t: Target) {
+        let Some(finger) = ui.input(|i| i.pointer.interact_pos()) else { return };
+        let size = vec2(210.0f32.min(rect.width() - 24.0), 190.0);
+        let mut center = finger - vec2(0.0, size.y * 0.5 + 64.0);
+        if center.y - size.y / 2.0 < rect.top() + 8.0 {
+            // No room above: go beside the finger instead, on the roomier side.
+            let side = if finger.x > rect.center().x { -1.0 } else { 1.0 };
+            center = pos2(finger.x + side * (size.x * 0.5 + 56.0), rect.top() + 8.0 + size.y / 2.0);
+        }
+        let half = size / 2.0 + vec2(8.0, 8.0);
+        center = center.clamp(rect.min + half, rect.max - half);
+        let frame = Rect::from_center_size(center, size);
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(frame.translate(vec2(0.0, 3.0)).expand(3.0), 18.0, Color32::from_black_alpha(50));
+        painter.rect(frame, 16.0, theme::PAPER, (2.0, theme::voice(ed.cursor.voice)), egui::StrokeKind::Outside);
+
+        let view = Rect::from_min_max(frame.min, frame.max - vec2(0.0, 34.0)).shrink(3.0);
+        let zoom = self.zoom.max(15.0);
+        let focus = vec2(t.at.x + 0.6, t.at.y);
+        let cam = Camera { origin: view.center() - focus * zoom, zoom };
+        let (layout, score) = ed.laid_out(width);
+        let scene = layout.draw(score, cam.view(view));
+        let mut mesh = Mesh::default();
+        self.painter.scene(&scene, cam, pixel, &mut mesh, |_| theme::INK);
+        let color = theme::voice(ed.cursor.voice);
+        let ghost = self.ghost_scene(ed, t);
+        self.painter.scene(&ghost, cam, pixel, &mut mesh, |_| color);
+        painter.with_clip_rect(view).add(Shape::mesh(mesh));
+
+        let what = if ed.rest { "Rest".into() } else { pitch_name(t.written) };
+        let text = format!("{what}  ·  {}", beat_name(ed.score(), t.loc));
+        let at = pos2(frame.center().x, frame.max.y - 18.0);
+        painter.text(at, Align2::CENTER_CENTER, text, FontId::proportional(16.0), theme::INK);
+    }
+
+    /// Instrument names stay in sight while an endless score scrolls sideways.
+    fn gutter(&self, painter: &egui::Painter, ed: &mut Editor, width: f32, cam: Camera, rect: Rect) {
+        if ed.paper != Paper::Scroll || ed.wraps() {
+            return;
+        }
+        let staves = ed.layout(width).staves().to_vec();
+        let tops = ed.layout(width).staff_tops().to_vec();
+        let names_end = ed.layout(width).measure_rect(staves[0], 0).map_or(0.0, |r| r.min.x);
+        if cam.to_screen(engrave::pt(names_end, 0.0)).x > rect.left() + GUTTER * 0.5 {
+            return;
+        }
+        let strip = Rect::from_min_size(rect.min, vec2(GUTTER, rect.height()));
+        painter.rect_filled(strip, 0.0, theme::PAPER);
+        painter.vline(strip.right(), strip.y_range(), (1.0, theme::RULE));
+        let size = (self.zoom * 1.9).clamp(8.0, 13.0);
+        for (i, (id, y)) in staves.iter().zip(&tops).enumerate() {
+            if id.staff > 0 {
+                continue;
+            }
+            let last = staves[i..].iter().take_while(|s| s.part == id.part).count() - 1;
+            let mid = (y + tops[i + last]) / 2.0 + 2.0;
+            let at = pos2(strip.right() - 7.0, cam.to_screen(engrave::pt(0.0, mid)).y);
+            let name = &ed.score().parts[id.part].instrument.short;
+            painter.text(at, Align2::RIGHT_CENTER, name, FontId::proportional(size), theme::INK);
+        }
+    }
+
+    /// Whether the user is in the middle of a drag, so shortcuts should wait.
+    pub fn busy(&self) -> bool {
+        self.gesture != Gesture::Idle
+    }
+}
+
+fn target(ed: &mut Editor, width: f32, p: Pt) -> Option<Target> {
+    let (voice, dur) = (ed.cursor.voice, ed.dur);
+    let (layout, score) = ed.laid_out(width);
+    let place = layout.locate(p).filter(|pl| (-16..=24).contains(&pl.pos))?;
+    let loc = place.snap(layout, score, voice, dur)?;
+    let at = engrave::pt(layout.x_of(loc.measure, loc.at)?, layout.staff_top(loc.staff, loc.measure)? + place.pos as f32 / 2.0);
+    let step = place.written_diatonic(score);
+    let written = ed.written_at(loc, step);
+    Some(Target { loc, written, at, pos: place.pos })
+}
+
+fn ink(elem: Option<Elem>, selected: Selection) -> Color32 {
+    let Some(e) = elem else { return theme::INK };
+    let on = match selected {
+        Selection::Note(s) => s == e,
+        Selection::Span { from, to } => {
+            let key = |l: Loc| (l.measure, l.at);
+            e.loc.staff == from.staff && e.loc.voice == from.voice && (key(from)..=key(to)).contains(&key(e.loc))
+        }
+        _ => false,
+    };
+    if on { theme::voice(e.loc.voice) } else { theme::INK }
+}
+
+pub fn pitch_name(p: Pitch) -> String {
+    let acc = ["𝄫", "♭", "", "♯", "×"][(p.alter.clamp(-2, 2) + 2) as usize];
+    format!("{}{acc}{}", p.step.letter(), p.octave)
+}
+
+/// "beat 2½": beats as counted from the time signature's lower number.
+pub fn beat_name(score: &Score, loc: Loc) -> String {
+    let unit = Frac::new(1, score.measures[loc.measure].time.unit.into());
+    let beats = loc.at / unit;
+    let whole = beats.num() / beats.den();
+    let part = match (beats.num() % beats.den(), beats.den()) {
+        (0, _) => String::new(),
+        (1, 2) => "½".into(),
+        (1, 4) => "¼".into(),
+        (3, 4) => "¾".into(),
+        (1, 3) => "⅓".into(),
+        (2, 3) => "⅔".into(),
+        (n, d) => format!(" {n}/{d}"),
+    };
+    format!("beat {}{part}", whole + 1)
+}
+
+/// Keyboard shortcuts, following MuseScore where it has one.
+pub fn shortcuts(ui: &Ui, ed: &mut Editor, canvas: &mut Canvas) {
+    use egui::Modifiers as M;
+    let hit = |m: M, k: Key| ui.input_mut(|i| i.consume_key(m, k));
+    if hit(M::COMMAND | M::SHIFT, Key::Z) || hit(M::COMMAND, Key::Y) {
+        ed.redo();
+    }
+    if hit(M::COMMAND, Key::Z) {
+        ed.undo();
+    }
+    let events = ui.input(|i| i.events.clone());
+    for e in events {
+        match e {
+            egui::Event::Copy => ed.copy(),
+            egui::Event::Cut => {
+                ed.copy();
+                ed.delete();
+            }
+            egui::Event::Paste(_) => ed.paste(),
+            _ => {}
+        }
+    }
+    if hit(M::COMMAND, Key::A) {
+        ed.select_all();
+    }
+    if hit(M::NONE, Key::N) {
+        if ed.writing { ed.stop_writing() } else { ed.start_writing() }
+        canvas.reveal = ed.writing;
+    }
+    if hit(M::NONE, Key::Escape) {
+        if ed.writing { ed.stop_writing() } else { ed.selection = Selection::None }
+    }
+    for (k, b) in [
+        (Key::Num1, Base::N64), (Key::Num2, Base::N32), (Key::Num3, Base::N16), (Key::Num4, Base::Eighth),
+        (Key::Num5, Base::Quarter), (Key::Num6, Base::Half), (Key::Num7, Base::Whole),
+    ] {
+        if hit(M::NONE, k) {
+            ed.set_base(b);
+        }
+    }
+    if hit(M::NONE, Key::Period) {
+        ed.toggle_dot();
+    }
+    if hit(M::NONE, Key::T) {
+        ed.tie();
+    }
+    if hit(M::NONE, Key::S) {
+        ed.slur();
+    }
+    if hit(M::NONE, Key::Plus) || hit(M::NONE, Key::Equals) {
+        ed.accidental(1);
+    }
+    if hit(M::NONE, Key::Minus) {
+        ed.accidental(-1);
+    }
+    let vertical = |m| i32::from(hit(m, Key::ArrowUp)) - i32::from(hit(m, Key::ArrowDown));
+    let octaves = vertical(M::COMMAND);
+    let staves = vertical(M::ALT);
+    let semitones = vertical(M::NONE);
+    if octaves != 0 {
+        ed.octave(octaves);
+    }
+    if semitones != 0 {
+        ed.semitone(semitones);
+    }
+    if staves != 0 {
+        ed.move_staff(-staves);
+        canvas.reveal = true;
+    }
+    let sideways = i32::from(hit(M::NONE, Key::ArrowRight)) - i32::from(hit(M::NONE, Key::ArrowLeft));
+    if sideways != 0 {
+        if ed.writing { ed.move_cursor(sideways) } else { ed.select_beside(sideways) }
+        canvas.reveal = true;
+    }
+    if ed.writing {
+        for (k, s) in [
+            (Key::A, score::Step::A), (Key::B, score::Step::B), (Key::C, score::Step::C), (Key::D, score::Step::D),
+            (Key::E, score::Step::E), (Key::F, score::Step::F), (Key::G, score::Step::G),
+        ] {
+            let stacked = hit(M::SHIFT, k);
+            if stacked || hit(M::NONE, k) {
+                let chord = ed.chord;
+                ed.chord |= stacked;
+                ed.type_step(s);
+                ed.chord = chord;
+                canvas.reveal = true;
+            }
+        }
+        if hit(M::NONE, Key::Num0) {
+            ed.type_rest();
+            canvas.reveal = true;
+        }
+        if hit(M::NONE, Key::Backspace) {
+            ed.backspace();
+            canvas.reveal = true;
+        }
+    } else if hit(M::NONE, Key::Backspace) {
+        ed.delete();
+    }
+    if hit(M::NONE, Key::Delete) {
+        ed.delete();
+    }
+}

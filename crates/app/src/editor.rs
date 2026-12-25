@@ -1,0 +1,801 @@
+//! Editing state and commands, independent of any widget.
+
+use engrave::{Elem, Engraver, Flow, Layout, View, slots};
+use score::*;
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Selection {
+    #[default]
+    None,
+    /// One note of a chord, or a rest.
+    Note(Elem),
+    /// Consecutive events in one voice.
+    Span { from: Loc, to: Loc },
+    /// Whole measures over a block of staves. Corners in any order.
+    Measures { from: (StaffId, usize), to: (StaffId, usize) },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Paper {
+    /// For editing: endless, or wrapped to the window for a single part.
+    Scroll,
+    /// As it will print.
+    Pages,
+}
+
+pub struct Editor {
+    pub doc: Document,
+    pub view: View,
+    pub paper: Paper,
+    pub writing: bool,
+    pub selection: Selection,
+    /// Where the next note goes when writing without pointing.
+    pub cursor: Loc,
+    pub dur: Dur,
+    pub rest: bool,
+    pub chord: bool,
+    /// The next selection extends the current one, as if shift were held.
+    pub extend: bool,
+    /// Accidental for the next note only.
+    pub accidental: Option<i8>,
+    pub notice: Option<String>,
+    clip: Option<Clip>,
+    last: Option<Pitch>,
+    engraver: Engraver,
+    layout: Option<(LayoutKey, Layout)>,
+    space_mm: f32,
+}
+
+#[derive(Clone, PartialEq)]
+struct LayoutKey {
+    version: u64,
+    view: View,
+    paper: Paper,
+    width: f32,
+}
+
+const FIRST: StaffId = StaffId { part: 0, staff: 0 };
+
+impl Editor {
+    pub fn new(score: Score) -> Self {
+        let view = View::full(&score, false);
+        Editor {
+            doc: Document::new(score),
+            view,
+            paper: Paper::Scroll,
+            writing: false,
+            selection: Selection::None,
+            cursor: Loc { staff: FIRST, measure: 0, voice: 0, at: Frac::ZERO },
+            dur: Dur::new(Base::Quarter),
+            rest: false,
+            chord: false,
+            extend: false,
+            accidental: None,
+            notice: None,
+            clip: None,
+            last: None,
+            engraver: Engraver::default(),
+            layout: None,
+            space_mm: 1.75,
+        }
+    }
+
+    pub fn score(&self) -> &Score {
+        self.doc.score()
+    }
+
+    /// Whether systems wrap to the window, making its width part of the layout.
+    pub fn wraps(&self) -> bool {
+        self.paper == Paper::Scroll && self.view.parts.len() == 1
+    }
+
+    /// The current layout, brought up to date. `width` is the window's, in staff spaces.
+    pub fn layout(&mut self, width: f32) -> &Layout {
+        self.laid_out(width).0
+    }
+
+    /// The layout along with the score it shows.
+    pub fn laid_out(&mut self, width: f32) -> (&Layout, &Score) {
+        let width = if self.wraps() { width.max(24.0) } else { 0.0 };
+        let key = LayoutKey { version: self.doc.version(), view: self.view.clone(), paper: self.paper, width };
+        if self.layout.as_ref().is_none_or(|(k, _)| *k != key) {
+            let layout = match self.paper {
+                Paper::Scroll if self.wraps() => self.engraver.layout(&self.doc, &self.view, Flow::Wrapped { width }),
+                Paper::Scroll => self.engraver.layout(&self.doc, &self.view, Flow::Continuous),
+                Paper::Pages => self.paged(),
+            };
+            self.layout = Some((key, layout));
+        }
+        (&self.layout.as_ref().expect("just laid out").1, self.doc.score())
+    }
+
+    /// Pages sized for the music: A4, or A3 once there are too many staves to read on A4.
+    fn paged(&mut self) -> Layout {
+        let staves = self.view.staves(self.doc.score()).len();
+        let (w, h) = if staves > 14 { (297.0, 420.0) } else { (210.0, 297.0) };
+        let margin = 14.0;
+        let tall = self.engraver.layout(&self.doc, &self.view, Flow::Continuous).size().y + 14.0;
+        self.space_mm = ((h - 2.0 * margin) / tall).clamp(0.6, 1.75);
+        let k = 1.0 / self.space_mm;
+        self.engraver.layout(&self.doc, &self.view, Flow::Pages { width: w * k, height: h * k, margin: margin * k })
+    }
+
+    pub fn pdf(&mut self) -> Vec<u8> {
+        let layout = self.paged();
+        engrave::pdf(&layout, self.doc.score(), self.space_mm)
+    }
+
+    /// Drops references to anything that no longer exists, after undo or structural edits.
+    pub fn repair(&mut self) {
+        let s = self.doc.score();
+        self.view.parts.retain(|p| *p < s.parts.len());
+        if self.view.parts.is_empty() {
+            self.view = View::full(s, self.view.concert);
+        }
+        let staves = self.view.staves(s);
+        let staff_ok = |id: StaffId| staves.contains(&id);
+        let loc_ok = |l: Loc| staff_ok(l.staff) && l.measure < s.measures.len() && s.event(l).is_some();
+        let keep = match self.selection {
+            Selection::None => true,
+            Selection::Note(e) => {
+                loc_ok(e.loc)
+                    && s.event(e.loc).is_some_and(|ev| match e.pitch {
+                        Some(p) => ev.notes.iter().any(|n| n.pitch == p),
+                        None => ev.is_rest(),
+                    })
+            }
+            Selection::Span { from, to } => loc_ok(from) && loc_ok(to),
+            Selection::Measures { from, to } => {
+                staff_ok(from.0) && staff_ok(to.0) && from.1.max(to.1) < s.measures.len()
+            }
+        };
+        if !keep {
+            self.selection = Selection::None;
+        }
+        if !staff_ok(self.cursor.staff) {
+            self.cursor.staff = staves.first().copied().unwrap_or(FIRST);
+        }
+        let last = s.measures.len() - 1;
+        if self.cursor.measure > last {
+            self.cursor = Loc { measure: last, at: Frac::ZERO, ..self.cursor };
+        }
+        if self.cursor.at > s.measures[self.cursor.measure].len() {
+            self.cursor.at = Frac::ZERO;
+        }
+    }
+
+    pub fn undo(&mut self) {
+        self.doc.undo();
+        self.repair();
+    }
+    pub fn redo(&mut self) {
+        self.doc.redo();
+        self.repair();
+    }
+
+    /// Runs an edit, then makes sure selection and cursor still mean something.
+    pub fn edit<R>(&mut self, f: impl FnOnce(&mut Tx) -> R) -> R {
+        let r = self.doc.edit(f);
+        self.repair();
+        r
+    }
+
+    pub fn show_part(&mut self, part: Option<usize>) {
+        self.view.parts = match part {
+            Some(p) => vec![p],
+            None => (0..self.score().parts.len()).collect(),
+        };
+        self.repair();
+    }
+
+    // Writing.
+
+    /// The written pitch a tap at this staff step would give, accidental included.
+    pub fn written_at(&self, loc: Loc, diatonic: i32) -> Pitch {
+        let implied = || self.score().implied_alter(loc, diatonic, self.view.concert);
+        Pitch::from_diatonic(diatonic, self.accidental.unwrap_or_else(implied))
+    }
+
+    fn to_sounding(&self, loc: Loc, written: Pitch) -> Pitch {
+        let (_, to_written) = self.score().written_key(loc.staff.part, loc.measure, self.view.concert);
+        written.transpose(to_written.inverse())
+    }
+
+    /// Writes a note at a place on the staff, as the reader sees it.
+    pub fn write(&mut self, loc: Loc, written: Pitch) {
+        let pitch = self.to_sounding(loc, written);
+        if !(0..=127).contains(&pitch.midi()) {
+            return;
+        }
+        let onto = self.chord.then(|| self.score().event(loc)).flatten().filter(|e| !e.is_rest());
+        if let Some(e) = onto {
+            let len = e.dur.len();
+            self.edit(|t| t.toggle_pitch(loc, pitch));
+            self.cursor = self.after(loc, len);
+        } else {
+            let (dur, pitches) = (self.dur, if self.rest { vec![] } else { vec![pitch] });
+            match self.edit(|t| t.enter(loc, dur, &pitches)) {
+                Some(next) => self.cursor = next,
+                None => {
+                    self.notice = Some("That length doesn't fit there.".into());
+                    return;
+                }
+            }
+        }
+        self.accidental = None;
+        if !self.rest {
+            self.last = Some(written);
+        }
+        self.selection = match self.score().event(loc) {
+            Some(e) if e.is_rest() => Selection::Note(Elem { loc, pitch: None }),
+            Some(e) if e.notes.iter().any(|n| n.pitch == pitch) => Selection::Note(Elem { loc, pitch: Some(pitch) }),
+            _ => Selection::None,
+        };
+    }
+
+    fn after(&self, loc: Loc, len: Frac) -> Loc {
+        let at = loc.at + len;
+        if at >= self.score().measures[loc.measure].len() && loc.measure + 1 < self.score().measures.len() {
+            Loc { measure: loc.measure + 1, at: Frac::ZERO, ..loc }
+        } else {
+            Loc { at, ..loc }
+        }
+    }
+
+    /// Where typed notes go. Past the last measure, that is a new one.
+    fn typing_place(&mut self) -> Loc {
+        if let (true, Selection::Note(e)) = (self.chord, self.selection) {
+            return e.loc;
+        }
+        let end = self.score().measures.len() - 1;
+        if self.cursor.at >= self.score().measures[self.cursor.measure].len() {
+            if self.cursor.measure == end {
+                self.edit(|t| t.append_measures(1));
+            }
+            self.cursor = Loc { measure: self.cursor.measure + 1, at: Frac::ZERO, ..self.cursor };
+        }
+        self.cursor
+    }
+
+    /// Writes a note by letter, in the octave nearest the previous note.
+    pub fn type_step(&mut self, step: Step) {
+        let loc = self.typing_place();
+        let near = self.last.map_or_else(
+            || self.score().clef_at(loc.staff, loc.measure).top_line() - 4,
+            Pitch::diatonic,
+        );
+        let up = (step as i32 - near).rem_euclid(7);
+        let d = near + if up > 3 { up - 7 } else { up };
+        self.write(loc, self.written_at(loc, d));
+    }
+
+    /// Writes a note from a piano key.
+    pub fn type_key(&mut self, midi: i32) {
+        let loc = self.typing_place();
+        let (key, _) = self.score().written_key(loc.staff.part, loc.measure, self.view.concert);
+        self.write(loc, Pitch::from_midi(midi, key));
+    }
+
+    pub fn type_rest(&mut self) {
+        let loc = self.typing_place();
+        let dur = self.dur;
+        match self.edit(|t| t.enter(loc, dur, &[])) {
+            Some(next) => {
+                self.cursor = next;
+                self.selection = Selection::None;
+            }
+            None => self.notice = Some("That length doesn't fit there.".into()),
+        }
+    }
+
+    /// Goes back one event and silences it.
+    pub fn backspace(&mut self) {
+        self.move_cursor(-1);
+        let loc = self.cursor;
+        self.edit(|t| t.delete(loc));
+        self.selection = Selection::None;
+    }
+
+    pub fn start_writing(&mut self) {
+        self.writing = true;
+        if let Selection::Note(Elem { loc, .. }) | Selection::Span { from: loc, .. } = self.selection {
+            self.cursor = loc;
+        } else if let Selection::Measures { from, to } = self.selection {
+            let staff = from.0.min(to.0);
+            self.cursor = Loc { staff, measure: from.1.min(to.1), at: Frac::ZERO, voice: self.cursor.voice };
+        }
+        self.extend = false;
+        self.repair();
+    }
+
+    pub fn stop_writing(&mut self) {
+        self.writing = false;
+        self.accidental = None;
+        self.chord = false;
+        self.rest = false;
+    }
+
+    pub fn move_cursor(&mut self, by: i32) {
+        let c = self.cursor;
+        let here = slots(self.score(), c.staff, c.measure, c.voice, self.dur);
+        if by > 0 {
+            match here.iter().find(|a| **a > c.at) {
+                Some(at) => self.cursor.at = *at,
+                None if c.measure + 1 < self.score().measures.len() => {
+                    self.cursor = Loc { measure: c.measure + 1, at: Frac::ZERO, ..c };
+                }
+                None => {}
+            }
+        } else {
+            match here.iter().rev().find(|a| **a < c.at) {
+                Some(at) => self.cursor.at = *at,
+                None if c.measure > 0 => {
+                    let measure = c.measure - 1;
+                    let at = slots(self.score(), c.staff, measure, c.voice, self.dur).pop().unwrap_or_default();
+                    self.cursor = Loc { measure, at, ..c };
+                }
+                None => {}
+            }
+        }
+    }
+
+    pub fn move_staff(&mut self, by: i32) {
+        let staves = self.view.staves(self.score());
+        if let Some(i) = staves.iter().position(|s| *s == self.cursor.staff) {
+            let j = (i as i32 + by).clamp(0, staves.len() as i32 - 1) as usize;
+            self.cursor.staff = staves[j];
+            self.last = None;
+        }
+    }
+
+    pub fn set_voice(&mut self, voice: usize) {
+        self.cursor.voice = voice;
+    }
+
+    /// Picks a note value; outside writing it also changes the selected note.
+    pub fn set_dur(&mut self, dur: Dur) {
+        self.dur = dur;
+        if self.writing {
+            return;
+        }
+        if let Selection::Note(e) = self.selection
+            && !self.edit(|t| t.retime(e.loc, dur))
+            && self.score().event(e.loc).is_some_and(|ev| ev.dur != dur)
+        {
+            self.notice = Some("That length doesn't fit there.".into());
+        }
+    }
+    pub fn set_base(&mut self, base: Base) {
+        // Dots on the shortest value would need shorter ones still.
+        let dots = if base == Base::N64 { 0 } else { self.dur.dots };
+        self.set_dur(Dur { base, dots, ..self.dur });
+    }
+    pub fn toggle_dot(&mut self) {
+        if self.dur.base != Base::N64 {
+            self.set_dur(Dur { dots: u8::from(self.dur.dots == 0), ..self.dur });
+        }
+    }
+    pub fn toggle_triplet(&mut self) {
+        let tuplet = if self.dur.tuplet.is_some() { None } else { Some(Tuplet::TRIPLET) };
+        self.dur = Dur { tuplet, dots: 0, ..self.dur };
+    }
+
+    // Selecting.
+
+    pub fn select(&mut self, e: Elem, extend: bool) {
+        let extend = extend || std::mem::take(&mut self.extend);
+        let start = match self.selection {
+            Selection::Note(s) => Some(s.loc),
+            Selection::Span { from, .. } => Some(from),
+            _ => None,
+        };
+        self.selection = match start {
+            Some(s) if extend && s.staff == e.loc.staff && s.voice == e.loc.voice && s != e.loc => {
+                let (from, to) = if (s.measure, s.at) < (e.loc.measure, e.loc.at) { (s, e.loc) } else { (e.loc, s) };
+                Selection::Span { from, to }
+            }
+            Some(s) if extend => {
+                Selection::Measures { from: (s.staff, s.measure), to: (e.loc.staff, e.loc.measure) }
+            }
+            _ => {
+                if let Some(ev) = self.score().event(e.loc) {
+                    self.dur = ev.dur;
+                }
+                Selection::Note(e)
+            }
+        };
+        self.cursor = e.loc;
+    }
+
+    pub fn select_measure(&mut self, staff: StaffId, measure: usize, extend: bool) {
+        let extend = extend || std::mem::take(&mut self.extend);
+        let to = (staff, measure);
+        let from = match self.selection {
+            Selection::Measures { from, .. } if extend => from,
+            Selection::Note(Elem { loc, .. }) | Selection::Span { from: loc, .. } if extend => (loc.staff, loc.measure),
+            _ => to,
+        };
+        self.selection = Selection::Measures { from, to };
+        self.cursor = Loc { staff, measure, at: Frac::ZERO, voice: self.cursor.voice };
+    }
+
+    /// Selects the next or previous event in the same voice.
+    pub fn select_beside(&mut self, by: i32) {
+        let Selection::Note(e) = self.selection else { return };
+        let s = self.score();
+        let next = if by > 0 {
+            s.next_event(e.loc).map(|n| n.0)
+        } else {
+            let before = |m: usize, end: Frac| {
+                with_onsets(s.voice(e.loc.staff, m, e.loc.voice)).map(|x| x.0).filter(|at| *at < end).last()
+            };
+            let here = before(e.loc.measure, e.loc.at).map(|at| Loc { at, ..e.loc });
+            here.or_else(|| {
+                let measure = e.loc.measure.checked_sub(1)?;
+                Some(Loc { measure, at: before(measure, s.measures[measure].len())?, ..e.loc })
+            })
+        };
+        if let Some(loc) = next {
+            let pitch = s.event(loc).and_then(|e| e.notes.last()).map(|n| n.pitch);
+            self.select(Elem { loc, pitch }, false);
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        let staves = self.view.staves(self.score());
+        if let (Some(a), Some(b)) = (staves.first(), staves.last()) {
+            self.selection = Selection::Measures { from: (*a, 0), to: (*b, self.score().measures.len() - 1) };
+        }
+    }
+
+    /// The block of staves and measures selected, or those the selected notes are in.
+    pub fn block(&self) -> Option<(Vec<StaffId>, std::ops::Range<usize>)> {
+        let (from, to) = match self.selection {
+            Selection::None => return None,
+            Selection::Note(e) => ((e.loc.staff, e.loc.measure), (e.loc.staff, e.loc.measure)),
+            Selection::Span { from, to } => ((from.staff, from.measure), (to.staff, to.measure)),
+            Selection::Measures { from, to } => (from, to),
+        };
+        let (a, b) = (from.0.min(to.0), from.0.max(to.0));
+        let staves = self.view.staves(self.score()).into_iter().filter(|s| (a..=b).contains(s)).collect();
+        Some((staves, from.1.min(to.1)..from.1.max(to.1) + 1))
+    }
+
+    /// Every selected event.
+    fn events(&self) -> Vec<Loc> {
+        let s = self.score();
+        match self.selection {
+            Selection::None => vec![],
+            Selection::Note(e) => vec![e.loc],
+            Selection::Span { from, to } => {
+                let mut out = vec![from];
+                let mut at = from;
+                while at != to
+                    && let Some((next, _)) = s.next_event(at)
+                {
+                    out.push(next);
+                    at = next;
+                }
+                out
+            }
+            Selection::Measures { .. } => {
+                let Some((staves, measures)) = self.block() else { return vec![] };
+                let mut out = Vec::new();
+                for staff in staves {
+                    for measure in measures.clone() {
+                        for voice in 0..VOICES {
+                            let v = with_onsets(s.voice(staff, measure, voice));
+                            out.extend(v.map(|(at, _)| Loc { staff, measure, voice, at }));
+                        }
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    /// Selected notes as (place, pitch): one of a chord, or every note of every event.
+    fn notes(&self) -> Vec<(Loc, Pitch)> {
+        if let Selection::Note(e) = self.selection {
+            return e.pitch.map(|p| (e.loc, p)).into_iter().collect();
+        }
+        let pitches = |l: Loc| self.score().event(l).map_or(&[][..], |e| &e.notes).iter().map(move |n| (l, n.pitch));
+        self.events().into_iter().flat_map(pitches).collect()
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selection != Selection::None
+    }
+
+    // Changing what is selected.
+
+    pub fn delete(&mut self) {
+        match self.selection {
+            Selection::Measures { .. } => {
+                if let Some((staves, measures)) = self.block() {
+                    self.edit(|t| t.clear(&staves, measures));
+                }
+            }
+            Selection::Note(Elem { loc, pitch: Some(p) }) => {
+                self.edit(|t| t.toggle_pitch(loc, p));
+            }
+            _ => {
+                let locs = self.events();
+                self.edit(|t| locs.iter().for_each(|l| { t.delete(*l); }));
+            }
+        }
+    }
+
+    /// Applies a pitch change to every selected note, as one step.
+    fn repitch(&mut self, f: impl Fn(&Editor, Loc, Pitch) -> Pitch) {
+        let mut changes: Vec<(Loc, Pitch, Pitch)> =
+            self.notes().into_iter().map(|(l, p)| (l, p, f(self, l, p))).filter(|c| (0..=127).contains(&c.2.midi())).collect();
+        // Within a chord, move the leading note first so that none collide. Across time, go
+        // forwards: moving the start of a tie takes the rest with it.
+        if changes.iter().any(|c| c.2.midi() > c.1.midi()) {
+            changes.chunk_by_mut(|a, b| a.0 == b.0).for_each(<[_]>::reverse);
+        }
+        let follow = match (self.selection, changes.first()) {
+            (Selection::Note(e), Some(c)) => Some(Elem { loc: e.loc, pitch: Some(c.2) }),
+            _ => None,
+        };
+        let done = self.doc.edit(|t| {
+            let mut any = false;
+            for &(l, from, to) in &changes {
+                // A tied note may have moved already, along with the one before it.
+                any |= from != to && t.repitch(l, from, to);
+            }
+            any
+        });
+        if let (true, Some(e)) = (done, follow) {
+            self.selection = Selection::Note(e);
+            self.last = e.pitch.map(|p| {
+                let (_, w) = self.score().written_key(e.loc.staff.part, e.loc.measure, self.view.concert);
+                p.transpose(w)
+            });
+        }
+        self.repair();
+    }
+
+    /// Moves notes along the staff, staying in the key.
+    pub fn step(&mut self, by: i32) {
+        self.repitch(|e, l, p| {
+            let (key, w) = e.score().written_key(l.staff.part, l.measure, e.view.concert);
+            let d = p.transpose(w).diatonic() + by;
+            let natural = Pitch::from_diatonic(d, 0);
+            Pitch::from_diatonic(d, key.alter(natural.step)).transpose(w.inverse())
+        });
+    }
+    pub fn semitone(&mut self, by: i32) {
+        self.repitch(|e, l, p| {
+            let (key, w) = e.score().written_key(l.staff.part, l.measure, e.view.concert);
+            Pitch::from_midi(p.transpose(w).midi() + by, key).transpose(w.inverse())
+        });
+    }
+    pub fn octave(&mut self, by: i32) {
+        self.repitch(|_, _, p| Pitch { octave: p.octave + by as i8, ..p });
+    }
+
+    /// Sets the accidental of the next note when writing, else of the selected notes.
+    pub fn accidental(&mut self, alter: i8) {
+        if self.writing {
+            self.accidental = if self.accidental == Some(alter) { None } else { Some(alter) };
+        } else {
+            self.repitch(|e, l, p| {
+                let (_, w) = e.score().written_key(l.staff.part, l.measure, e.view.concert);
+                Pitch { alter, ..p.transpose(w) }.transpose(w.inverse())
+            });
+        }
+    }
+
+    pub fn articulation(&mut self, a: Articulation) {
+        let locs = self.events();
+        // One press gives a mixed selection the mark everywhere; the next takes it off.
+        let has = |s: &Score, l: Loc| s.event(l).is_none_or(|e| e.is_rest() || e.artics.contains(&a));
+        let on = !locs.iter().all(|l| has(self.score(), *l));
+        self.edit(|t| {
+            for l in locs {
+                if !on || !has(t.score(), l) {
+                    t.toggle_articulation(l, a);
+                }
+            }
+        });
+    }
+
+    pub fn dynamic(&mut self, d: Option<Dynamic>) {
+        // On a block of measures, mark the first note of each voice.
+        let mut seen = Vec::new();
+        let mut locs = self.events();
+        if d.is_some() {
+            locs.retain(|l| {
+                let voice = (l.staff, l.voice);
+                let first = !seen.contains(&voice) && self.score().event(*l).is_some_and(|e| !e.is_rest());
+                if first {
+                    seen.push(voice);
+                }
+                first
+            });
+        }
+        self.edit(|t| locs.iter().for_each(|l| { t.set_dynamic(*l, d); }));
+    }
+
+    pub fn tie(&mut self) {
+        let notes = self.notes();
+        self.edit(|t| notes.iter().for_each(|(l, p)| { t.toggle_tie(*l, *p); }));
+    }
+
+    pub fn slur(&mut self) {
+        let (from, to) = match self.selection {
+            Selection::Span { from, to } => (from, to),
+            Selection::Note(e) => match self.score().next_event(e.loc) {
+                Some((next, _)) => (e.loc, next),
+                None => return,
+            },
+            _ => {
+                self.notice = Some("Select two notes in one voice to slur them.".into());
+                return;
+            }
+        };
+        if !self.edit(|t| t.toggle_slur(from, to)) {
+            self.notice = Some("A slur needs a note at each end.".into());
+        }
+    }
+
+    pub fn copy(&mut self) {
+        if let Some((staves, measures)) = self.block() {
+            let n = measures.len();
+            self.clip = Some(self.score().copy(&staves, measures));
+            let plural = |n: usize, w: &str| if n == 1 { format!("1 {w}") } else { format!("{n} {w}s") };
+            self.notice = Some(format!("Copied {} on {}.", plural(n, "measure"), if staves.len() == 1 { "1 staff".into() } else { format!("{} staves", staves.len()) }));
+        }
+    }
+    pub fn can_paste(&self) -> bool {
+        self.clip.is_some()
+    }
+    pub fn paste(&mut self) {
+        let (Some(clip), Some((staves, measures))) = (self.clip.clone(), self.block()) else { return };
+        if self.edit(|t| t.paste(&clip, staves[0], measures.start)) == 0 {
+            self.notice = Some("Nothing pasted: those measures have a different length.".into());
+        }
+    }
+
+    /// The measure that measure-level commands act on.
+    pub fn current_measure(&self) -> usize {
+        self.block().map_or(self.cursor.measure, |b| b.1.start)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> Editor {
+        let i = ["violin", "clarinet-bb", "harp"].iter().filter_map(|i| instrument(i)).collect();
+        Editor::new(Score::new("", i, 2, TimeSig::new(4, 4), Key::new(0)))
+    }
+    fn staff(part: usize) -> StaffId {
+        StaffId { part, staff: 0 }
+    }
+    fn pitches(e: &Editor, part: usize, measure: usize) -> Vec<String> {
+        let v = e.score().voice(staff(part), measure, e.cursor.voice);
+        v.iter().map(|e| e.notes.iter().map(|n| n.pitch.to_string()).collect::<Vec<_>>().join("+")).collect()
+    }
+
+    #[test]
+    fn typing_letters_follows_the_melody() {
+        let mut e = editor();
+        e.start_writing();
+        for s in [Step::C, Step::E, Step::G, Step::C, Step::B] {
+            e.type_step(s);
+        }
+        assert_eq!(pitches(&e, 0, 0), ["C5", "E5", "G5", "C6"]);
+        assert_eq!(e.score().voice(staff(0), 1, 0)[0].notes[0].pitch.to_string(), "B5");
+    }
+
+    #[test]
+    fn typing_past_the_end_grows_the_score() {
+        let mut e = editor();
+        e.start_writing();
+        e.set_base(Base::Whole);
+        (0..3).for_each(|_| e.type_step(Step::A));
+        assert_eq!(e.score().measures.len(), 3);
+        e.score().check().unwrap();
+    }
+
+    #[test]
+    fn a_clarinettist_types_what_they_read() {
+        let mut e = editor();
+        e.cursor.staff = staff(1);
+        e.start_writing();
+        // C major sounding is D major to them, so F means F sharp, which sounds E.
+        e.type_step(Step::D);
+        e.type_step(Step::F);
+        assert_eq!(pitches(&e, 1, 0)[..2], ["C5", "E5"]);
+        e.view.concert = true;
+        e.type_step(Step::F);
+        assert_eq!(pitches(&e, 1, 0)[2], "F5");
+    }
+
+    #[test]
+    fn chords_stack_on_the_note_just_written() {
+        let mut e = editor();
+        e.start_writing();
+        e.type_step(Step::C);
+        e.chord = true;
+        e.type_step(Step::E);
+        e.type_step(Step::G);
+        assert_eq!(pitches(&e, 0, 0)[0], "C5+E5+G5");
+    }
+
+    #[test]
+    fn an_accidental_applies_to_one_note_and_then_the_bar_remembers() {
+        let mut e = editor();
+        e.start_writing();
+        e.accidental(1);
+        e.type_step(Step::F);
+        assert_eq!(e.accidental, None);
+        e.type_step(Step::F);
+        assert_eq!(pitches(&e, 0, 0)[..2], ["F#4", "F#4"]);
+    }
+
+    #[test]
+    fn stepping_and_marking_a_selection_is_one_undo_each() {
+        let mut e = editor();
+        e.start_writing();
+        for s in [Step::C, Step::D, Step::E, Step::F] {
+            e.type_step(s);
+        }
+        e.stop_writing();
+        e.select_measure(staff(0), 0, false);
+        e.step(1);
+        e.articulation(Articulation::Accent);
+        assert_eq!(pitches(&e, 0, 0), ["D5", "E5", "F5", "G5"]);
+        assert!(e.score().voice(staff(0), 0, 0).iter().all(|e| e.artics.len() == 1));
+        e.undo();
+        e.undo();
+        assert_eq!(pitches(&e, 0, 0), ["C5", "D5", "E5", "F5"]);
+    }
+
+    #[test]
+    fn transposing_a_selection_keeps_its_ties_and_chords() {
+        let mut e = editor();
+        e.start_writing();
+        e.set_base(Base::Half);
+        e.toggle_dot();
+        e.type_step(Step::C);
+        e.type_step(Step::D);
+        e.stop_writing();
+        e.select_all();
+        e.step(1);
+        assert_eq!(pitches(&e, 0, 0), ["D5", "E5"]);
+        assert_eq!(pitches(&e, 0, 1)[0], "E5");
+        assert!(e.score().voice(staff(0), 0, 0)[1].notes[0].tie);
+    }
+
+    #[test]
+    fn removing_the_viewed_part_falls_back_to_the_score() {
+        let mut e = editor();
+        e.show_part(Some(2));
+        e.select_measure(staff(2), 0, false);
+        e.edit(|t| t.remove_part(2));
+        assert_eq!(e.view.parts, [0, 1]);
+        assert_eq!(e.selection, Selection::None);
+        assert!(e.score().parts.get(e.cursor.staff.part).is_some());
+    }
+
+    #[test]
+    fn undoing_everything_leaves_a_usable_editor() {
+        let mut e = editor();
+        e.start_writing();
+        e.set_base(Base::Half);
+        for i in 0..20 {
+            e.type_step(Step::ALL[i % 7]);
+        }
+        while e.doc.can_undo() {
+            e.undo();
+            e.layout(80.0);
+        }
+        e.type_step(Step::C);
+        e.score().check().unwrap();
+    }
+}

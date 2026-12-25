@@ -320,6 +320,20 @@ impl Tx<'_> {
         changed
     }
 
+    /// Gives an event a new length, keeping its notes and marks.
+    pub fn retime(&mut self, loc: Loc, dur: Dur) -> bool {
+        let Some(old) = self.score.event(loc).cloned() else { return false };
+        if old.dur == dur || self.enter(loc, dur, &old.notes.iter().map(|n| n.pitch).collect::<Vec<_>>()).is_none() {
+            return false;
+        }
+        self.modify(loc, |e| {
+            e.artics = old.artics;
+            e.dynamic = old.dynamic;
+            e.slur_start = old.slur_start;
+            e.slur_end = old.slur_end;
+        })
+    }
+
     /// Turns an event into a rest of the same length.
     pub fn delete(&mut self, loc: Loc) -> bool {
         self.modify(loc, |e| {

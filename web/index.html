@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fullscore</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Fullscore">
+<meta name="theme-color" content="#22262d">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #22262d; overscroll-behavior: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; outline: none; }
+  #status { position: fixed; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center;
+            color: #eceff3; font: 17px/1.5 system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<canvas id="score" aria-label="Fullscore score editor"></canvas>
+<p id="status" role="status">Opening the score…</p>
+<script type="module">
+  // The app hands over finished files here. Returns a message to show, or nothing.
+  window.fullscoreSave = async (name, bytes) => {
+    const type = name.endsWith(".pdf") ? "application/pdf" : "application/json";
+    const blob = new Blob([bytes], { type });
+    // Inside claude.ai, downloads go through the host page.
+    const host = await window.claude?.use?.("downloads");
+    if (host) {
+      await host.save({ filename: name, data: blob });
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  };
+  const status = document.getElementById("status");
+  try {
+    const { default: init } = await import("./fullscore_app.js");
+    await init({ module_or_path: new URL("./fullscore_app_bg.wasm", import.meta.url) });
+    status.remove();
+  } catch (e) {
+    status.textContent = "The editor could not start in this browser. It needs WebAssembly and WebGL 2. " + e;
+  }
+</script>
+</body>
+</html>
