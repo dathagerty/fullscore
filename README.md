@@ -18,7 +18,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
   note or between two.
 - Continuous score, wrapped parts for small screens, and pages as they will print.
 - Playback with sampled orchestral sounds, following dynamics, hairpins, articulations, slurs, tremolos, tempo marks,
-  fermatas, and words such as *pizz.*, *arco* and *con sord.* It starts from the selection, at any speed, for everyone or
+  fermatas, *pizz.* and *arco*, and mutes on trumpets. It starts from the selection, at any speed, for everyone or
   the part shown. Touch the score while it plays to go there. Any SoundFont file can replace the sounds.
 - PDF export of the score or any part, and MusicXML import and export. Import lists whatever it had to leave out.
 - Undo for everything, and automatic saving of the open score.
@@ -26,6 +26,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 ## What doesn't, yet
 
 - MIDI export and input, a mixer, hearing notes as they are written
+- Muted sounds for strings, horns and trombones: they play unmuted
 - Lyrics, grace notes, trills and other ornaments, repeats
 - Unpitched percussion, tuplets other than triplets (imported ones are shown), more than two voices
 - Hiding empty staves, warning signatures at line ends, manual layout adjustment
