@@ -258,3 +258,58 @@ fn a_hairpin_does_not_run_on_after_a_repeat() {
     assert!(at(7.9) > 65.0);
     assert!(at(16.5) > at(15.0), "the second time it goes all the way");
 }
+
+fn graces(doc: &mut Document, l: Loc, after: bool, slash: bool, dur: &str, pitches: &[&str]) {
+    let dur: Dur = dur.parse().unwrap();
+    let notes = pitches.iter().map(|p| Grace { dur, pitches: vec![p.parse().unwrap()] }).collect();
+    assert!(doc.edit(|t| t.set_graces(l, after, |g| *g = Graces { notes, slash, slur: false })));
+}
+
+#[test]
+fn quick_graces_come_before_the_beat_and_an_appoggiatura_falls_on_it() {
+    let mut doc = blank(&["flute"], 1);
+    write(&mut doc, 0, &[("C5", "1/4"), ("D5", "1/4"), ("E5", "1/4"), ("F5", "1/4")]);
+    graces(&mut doc, loc(0, 0, f(1, 4)), false, true, "1/8", &["B4"]);
+    graces(&mut doc, loc(0, 0, f(1, 2)), false, false, "1/8", &["F5"]);
+    graces(&mut doc, loc(0, 0, f(3, 4)), false, false, "1/16", &["D5", "E5"]);
+    graces(&mut doc, loc(0, 0, f(3, 4)), true, false, "1/16", &["E5", "F5"]);
+    let p = Performance::new(doc.score());
+    assert_eq!(starts(&p), [0.0, 0.91, 1.0, 2.0, 2.5, 2.82, 2.91, 3.0, 3.82, 3.91]);
+    let keys: Vec<u8> = p.notes.iter().map(|n| n.key).collect();
+    assert_eq!(keys, [72, 71, 74, 77, 76, 74, 76, 77, 76, 77]);
+    // Each lets go in time for the next, and the beats have not moved.
+    assert!(p.notes.windows(2).all(|w| w[0].end <= w[1].start + 1e-9), "{:?}", p.notes);
+    assert!(close(p.clock.length(), 4.0));
+}
+
+#[test]
+fn graces_find_time_wherever_they_are() {
+    // At the very start they take it from their note, and never more than half.
+    let mut doc = blank(&["flute"], 3);
+    write(&mut doc, 0, &[("C5", "1/16"), ("D5", "1/16")]);
+    graces(&mut doc, loc(0, 0, Frac::ZERO), false, false, "1/16", &["A4", "B4"]);
+    graces(&mut doc, loc(0, 0, f(1, 16)), false, false, "1/16", &["A4", "B4"]);
+    let p = Performance::new(doc.score());
+    assert_eq!(starts(&p), [0.0, 0.063, 0.125, 0.188, 0.219, 0.25]);
+
+    // After an empty measure they come before the barline.
+    let mut doc = blank(&["flute"], 2);
+    doc.edit(|t| t.enter(loc(0, 1, Frac::ZERO), "1/1".parse().unwrap(), &["C5".parse().unwrap()]));
+    graces(&mut doc, loc(0, 1, Frac::ZERO), false, true, "1/8", &["B4"]);
+    assert_eq!(starts(&Performance::new(doc.score())), [3.91, 4.0]);
+}
+
+#[test]
+fn a_grace_is_as_loud_as_the_note_it_leads_to() {
+    let mut doc = blank(&["flute"], 1);
+    write(&mut doc, 0, &[("C5", "1/2"), ("D5", "1/2")]);
+    doc.edit(|t| {
+        t.set_dynamic(loc(0, 0, Frac::ZERO), Some(Dynamic::Pp));
+        t.set_dynamic(loc(0, 0, f(1, 2)), Some(Dynamic::Ff));
+    });
+    graces(&mut doc, loc(0, 0, f(1, 2)), false, true, "1/8", &["C5"]);
+    let p = Performance::new(doc.score());
+    let loud = |n: &Note| p.tracks[n.track].level.at(n.start) + n.accent;
+    assert!((loud(&p.notes[1]) - loud(&p.notes[2])).abs() < 0.01);
+    assert!(loud(&p.notes[1]) > loud(&p.notes[0]) + 40.0);
+}

@@ -14,7 +14,11 @@ fn sounding_events(s: &Score, staves: &[StaffId]) -> Vec<Elem> {
             for voice in 0..VOICES {
                 for (at, e) in with_onsets(s.voice(staff, measure, voice)) {
                     let loc = Loc { staff, measure, voice, at };
-                    out.extend(e.all_notes().map(|n| Elem { loc, pitch: Some(n.pitch) }));
+                    out.extend(e.all_notes().map(|n| Elem::new(loc, Some(n.pitch))));
+                    let small = |(id, g): (GraceId, &Grace)| {
+                        g.pitches.iter().map(|p| Elem { loc, grace: Some(id), pitch: Some(*p) }).collect::<Vec<_>>()
+                    };
+                    out.extend(e.all_graces().flat_map(small));
                 }
             }
         }
@@ -377,4 +381,89 @@ fn a_rest_of_many_measures_never_hides_a_sign() {
     assert_eq!(rests(|m| m.fine = true), 2);
     assert_eq!(rests(|m| m.coda = true), 2);
     assert_eq!(rests(|m| m.ending = vec![1]), 3);
+}
+
+/// Two voices with graces on both sides of every note, some with accidentals and chords.
+fn graces() -> Document {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 3, TimeSig::new(4, 4), Key::new(0)));
+    doc.edit(|t| {
+        for (voice, note, small) in [(0, "E5", ["F#5", "D#5", "Bb5"]), (1, "Ab4", ["G4", "A#4", "F4"])] {
+            for measure in 0..3 {
+                for quarters in 0..4 {
+                    let loc = Loc { staff: StaffId { part: 0, staff: 0 }, measure, voice, at: Frac::new(quarters, 4) };
+                    // The middle measure has them in one voice only.
+                    if measure == 1 && voice == 1 {
+                        continue;
+                    }
+                    t.enter(loc, Dur::new(Base::Quarter), &[note.parse().unwrap()]);
+                    for after in [false, true] {
+                        let count = (quarters as usize + usize::from(after)) % 4;
+                        let dur = Dur::new([Base::Eighth, Base::N16, Base::N32][count % 3]);
+                        t.set_graces(loc, after, |g| {
+                            g.notes = small[..count].iter().map(|p| Grace { dur, pitches: vec![p.parse().unwrap()] }).collect();
+                            (g.slash, g.slur) = (count == 1, true);
+                        });
+                    }
+                }
+            }
+        }
+    });
+    doc
+}
+
+#[test]
+fn grace_notes_touch_nothing_and_can_be_touched() {
+    let doc = graces();
+    let view = full(&doc);
+    for flow in [Flow::Continuous, Flow::Wrapped { width: 60.0 }] {
+        let layout = Engraver::default().layout(&doc, &view, flow);
+        let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+        // Heads and accidentals, shrunk a little for corners that are only empty box.
+        let boxes: Vec<Rect> = scene
+            .items
+            .iter()
+            .filter(|i| matches!(i.shape, Shape::Glyph { ch: '\u{E0A0}'..='\u{E0A4}' | '\u{E260}'..='\u{E264}', .. }))
+            .map(bounds)
+            .map(|b| Rect::new(b.min.x + 0.1, b.min.y + 0.1, b.max.x - 0.1, b.max.y - 0.1))
+            .collect();
+        assert!(boxes.len() > 60, "{}", boxes.len());
+        for (i, a) in boxes.iter().enumerate() {
+            for b in &boxes[..i] {
+                assert!(!a.intersects(b), "{a:?} and {b:?}");
+            }
+        }
+        for e in sounding_events(doc.score(), layout.staves()) {
+            assert_eq!(layout.pick(layout.position(e).unwrap(), 0.2), Some(e));
+        }
+    }
+}
+
+#[test]
+fn grace_notes_are_small_and_keep_their_accidentals_in_order() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 1, TimeSig::new(4, 4), Key::new(0)));
+    let loc = Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::ZERO };
+    let accidentals = |doc: &Document| -> Vec<(char, bool)> {
+        let layout = Engraver::default().layout(doc, &full(doc), Flow::Continuous);
+        let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+        let mut found: Vec<(f32, char, bool)> = scene
+            .items
+            .iter()
+            .filter_map(|i| match i.shape {
+                Shape::Glyph { ch: ch @ '\u{E260}'..='\u{E264}', at, size, .. } => Some((at.x, ch, size < 4.0)),
+                _ => None,
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.into_iter().map(|f| (f.1, f.2)).collect()
+    };
+    let grace = |p: &str| Grace { dur: Dur::new(Base::N16), pitches: vec![p.parse().unwrap()] };
+    doc.edit(|t| {
+        t.enter(loc, Dur::new(Base::Half), &["F#5".parse().unwrap()]);
+        t.set_graces(loc, false, |g| g.notes = vec![grace("F#5"), grace("G5")]);
+        t.set_graces(loc, true, |g| g.notes = vec![grace("F#5"), grace("F5")]);
+    });
+    // The first grace has the sharp, the note and the next do not repeat it, and the last cancels it.
+    assert_eq!(accidentals(&doc), [('\u{E262}', true), ('\u{E261}', true)]);
+    doc.edit(|t| t.set_graces(loc, false, |g| g.notes.clear()));
+    assert_eq!(accidentals(&doc), [('\u{E262}', false), ('\u{E261}', true)]);
 }

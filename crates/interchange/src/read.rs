@@ -117,6 +117,30 @@ struct Raw {
     pair: Option<bool>,
 }
 
+/// A grace note as the file gives it, before it is known which note it belongs to.
+struct Loose {
+    spot: Spot,
+    /// Said to take its time from the note before.
+    trailing: bool,
+    dur: Option<Dur>,
+    pitches: Vec<Pitch>,
+    slash: bool,
+}
+
+/// One end of a slur: a note, or a grace by its place in [`Slurs::graces`].
+struct End {
+    spot: Spot,
+    grace: Option<usize>,
+}
+
+/// Grace notes and slurs found on a part, before either are attached to notes.
+#[derive(Default)]
+struct Slurs {
+    graces: Vec<Loose>,
+    open: BTreeMap<String, End>,
+    done: Vec<(End, End)>,
+}
+
 /// Marks found on a part, before its measures are filled.
 #[derive(Default)]
 struct Marks {
@@ -294,8 +318,7 @@ impl<'a> Reader<'a> {
         let mut st = PartState { divisions: 1, ..Default::default() };
         let mut bars: Vec<BTreeMap<(usize, String), Vec<Raw>>> = Vec::with_capacity(nodes.len());
         let mut marks = Marks::default();
-        let mut open: BTreeMap<String, Spot> = BTreeMap::new();
-        let mut slurs: Vec<(Spot, Spot)> = Vec::new();
+        let mut slurs = Slurs::default();
         let mut clefs = st.clefs.clone();
 
         for (m, node) in nodes.iter().enumerate() {
@@ -332,7 +355,7 @@ impl<'a> Reader<'a> {
                     "note" => {
                         let chord = child(n, "chord").is_some();
                         let start = if chord { last } else { at };
-                        self.note(n, start, &st, (part, m, staves), score, &mut bar, &mut open, &mut slurs, &mut marks);
+                        self.note(n, start, &st, (part, m, staves), score, &mut bar, &mut slurs, &mut marks);
                         last = start;
                     }
                     "direction" => self.direction(n, at, &st, (part, m, staves), score, &mut marks),
@@ -349,6 +372,7 @@ impl<'a> Reader<'a> {
             }
             bars.push(bar);
         }
+        let slurs = self.attach_graces(slurs, &mut bars);
         self.keep_slurs(slurs, &mut bars);
         marks.wedges.iter().for_each(|_| self.lose("hairpins without an end"));
         self.voices(part, bars, marks.dynamics, score);
@@ -364,23 +388,23 @@ impl<'a> Reader<'a> {
         (part, m, staves): (usize, usize, usize),
         score: &Score,
         bar: &mut BTreeMap<(usize, String), Vec<Raw>>,
-        open: &mut BTreeMap<String, Spot>,
-        slurs: &mut Vec<(Spot, Spot)>,
+        slurs: &mut Slurs,
         marks: &mut Marks,
     ) {
-        if child(n, "grace").is_some() {
-            return self.lose("grace notes");
-        }
         if child(n, "cue").is_some() {
             return self.lose("cue notes");
         }
         all(n, "lyric").for_each(|_| self.lose("syllables of lyrics"));
+        let staff = number(n, "staff").map_or(0, |s| (s as usize).clamp(1, staves) - 1);
+        let voice = text(n, "voice").unwrap_or_else(|| "1".into());
+        if let Some(g) = child(n, "grace") {
+            let pitch = self.pitch(n, st, part, m, score);
+            return self.grace(n, g, pitch, (m, at, staff, voice), slurs);
+        }
         let len = length(n, st);
         if len <= Frac::ZERO {
             return;
         }
-        let staff = number(n, "staff").map_or(0, |s| (s as usize).clamp(1, staves) - 1);
-        let voice = text(n, "voice").unwrap_or_else(|| "1".into());
         let pitch = self.pitch(n, st, part, m, score);
         let tie = all(n, "tie").any(|t| t.attribute("type") == Some("start"));
         let dur = duration(n).filter(|d| d.len() == len);
@@ -403,17 +427,7 @@ impl<'a> Reader<'a> {
         let spot: Spot = (m, at, staff, voice.clone());
         for notation in all(n, "notations").flat_map(|x| x.children()).filter(Node::is_element) {
             match notation.tag_name().name() {
-                "slur" => {
-                    let key = notation.attribute("number").unwrap_or("1").to_string();
-                    match notation.attribute("type") {
-                        Some("start") => drop(open.insert(key, spot.clone())),
-                        Some("stop") => match open.remove(&key) {
-                            Some(from) if (from.0, from.1) < (m, at) => slurs.push((from, spot.clone())),
-                            _ => self.lose("slurs"),
-                        },
-                        _ => {}
-                    }
-                }
+                "slur" => self.slur(notation, End { spot: spot.clone(), grace: None }, slurs),
                 "fermata" => add_mark(&mut list[i].event, Articulation::Fermata),
                 "articulations" => {
                     for a in notation.children().filter(Node::is_element) {
@@ -463,6 +477,121 @@ impl<'a> Reader<'a> {
                 _ => {}
             }
         }
+    }
+
+    fn slur(&mut self, n: Node, here: End, slurs: &mut Slurs) {
+        let key = n.attribute("number").unwrap_or("1").to_string();
+        match n.attribute("type") {
+            Some("start") => drop(slurs.open.insert(key, here)),
+            Some("stop") => match slurs.open.remove(&key) {
+                Some(from) => {
+                    let when = |e: &End| (e.spot.0, e.spot.1);
+                    let graced = from.grace.is_some() || here.grace.is_some();
+                    if when(&from) < when(&here) || graced && when(&from) == when(&here) && from.grace != here.grace {
+                        slurs.done.push((from, here));
+                    } else {
+                        self.lose("slurs");
+                    }
+                }
+                None => self.lose("slurs"),
+            },
+            _ => {}
+        }
+    }
+
+    /// Reads a grace note, or adds to the chord the last one started.
+    fn grace(&mut self, n: Node, g: Node, pitch: Option<Pitch>, spot: Spot, slurs: &mut Slurs) {
+        let Some(pitch) = pitch else { return self.lose("rests among grace notes") };
+        if all(n, "tie").next().is_some() {
+            self.lose("ties on grace notes");
+        }
+        match slurs.graces.last_mut().filter(|l| child(n, "chord").is_some() && l.spot == spot) {
+            Some(l) => l.pitches.push(pitch),
+            None => {
+                let trailing = g.attribute("steal-time-previous").is_some();
+                let slash = g.attribute("slash") == Some("yes");
+                slurs.graces.push(Loose { spot: spot.clone(), trailing, dur: value(n), pitches: vec![pitch], slash });
+            }
+        }
+        let last = slurs.graces.len() - 1;
+        for mark in all(n, "notations").flat_map(|x| x.children()).filter(Node::is_element) {
+            match mark.tag_name().name() {
+                "slur" => self.slur(mark, End { spot: spot.clone(), grace: Some(last) }, slurs),
+                "tied" | "tuplet" => {}
+                "ornaments" => self.lose("trills and other ornaments"),
+                _ => self.lose("marks on grace notes"),
+            }
+        }
+    }
+
+    /// Gives each run of grace notes to the note it leads to or away from. Returns the slurs that
+    /// are left, between notes.
+    fn attach_graces(&mut self, slurs: Slurs, bars: &mut [BTreeMap<(usize, String), Vec<Raw>>]) -> Vec<(Spot, Spot)> {
+        /// The note at or just before a place, preferring the same voice.
+        fn find<'a>(
+            bars: &'a mut [BTreeMap<(usize, String), Vec<Raw>>],
+            (m, at, staff, voice): &Spot,
+            after: bool,
+        ) -> Option<(Spot, &'a mut Raw)> {
+            let fits = |r: &Raw| !r.event.is_rest() && if after { r.at + r.len == *at } else { r.at == *at };
+            let bar = bars.get_mut(*m)?;
+            let own = (*staff, voice.clone());
+            let other = bar.iter().find(|(k, l)| k.0 == *staff && l.iter().any(fits)).map(|(k, _)| k.clone());
+            let key = if bar.get(&own).is_some_and(|l| l.iter().any(fits)) { own } else { other? };
+            let r = bar.get_mut(&key)?.iter_mut().find(|r| fits(r))?;
+            Some(((*m, r.at, key.0, key.1), r))
+        }
+        // Where each grace ended up: its note, and whether it comes after it.
+        let mut homes: Vec<Option<(Spot, bool)>> = Vec::with_capacity(slurs.graces.len());
+        let mut start = 0;
+        for run in slurs.graces.chunk_by(|a, b| a.spot == b.spot && a.trailing == b.trailing) {
+            let mine = start..start + run.len();
+            start = mine.end;
+            let first = &run[0];
+            // A slur into the run from outside shows that it belongs to what came before.
+            let within = |e: &End| e.grace.is_some_and(|g| mine.contains(&g));
+            let after = first.trailing || slurs.done.iter().any(|(a, b)| within(b) && !within(a));
+            // Where no value is given, the usual one.
+            let usual = Dur::new(if run.len() == 1 { Base::Eighth } else { Base::N16 });
+            let mut home = None;
+            for after in [after, !after] {
+                if home.is_none() && let Some((spot, r)) = find(bars, &first.spot, after) {
+                    let g = if after { &mut r.event.after } else { &mut r.event.before };
+                    if g.notes.is_empty() && run.len() <= MAX_GRACES {
+                        g.notes = run.iter().map(|l| Grace { dur: l.dur.unwrap_or(usual), pitches: l.pitches.clone() }).collect();
+                        g.notes.iter_mut().for_each(|n| n.pitches.sort_by_key(|p| (p.diatonic(), p.alter)));
+                        g.slash = run.iter().any(|l| l.slash);
+                        home = Some((spot, after));
+                    }
+                }
+            }
+            if home.is_none() {
+                run.iter().for_each(|_| self.lose("grace notes beside rests"));
+            }
+            homes.extend(run.iter().map(|_| home.clone()));
+        }
+        let mut out = Vec::new();
+        for (from, to) in slurs.done {
+            let home = |e: &End| match e.grace {
+                Some(g) => homes[g].clone().map(|(spot, after)| (spot, Some(after))),
+                None => Some((e.spot.clone(), None)),
+            };
+            let (Some((a, from_side)), Some((b, to_side))) = (home(&from), home(&to)) else {
+                self.lose("slurs");
+                continue;
+            };
+            // Graces under a slur are joined to their note, which is where a longer one then ends.
+            for (spot, side) in [(&a, from_side), (&b, to_side)] {
+                let raw = bars[spot.0].get_mut(&(spot.2, spot.3.clone())).and_then(|l| l.iter_mut().find(|r| r.at == spot.1));
+                if let (Some(after), Some(r)) = (side, raw) {
+                    if after { r.event.after.slur = true } else { r.event.before.slur = true }
+                }
+            }
+            if a != b {
+                out.push((a, b));
+            }
+        }
+        out
     }
 
     fn pitch(&mut self, n: Node, st: &PartState, part: usize, m: usize, score: &Score) -> Option<Pitch> {
@@ -647,6 +776,9 @@ impl<'a> Reader<'a> {
                     a.event.alternate = std::mem::take(&mut r.event.notes);
                     a.event.notes.iter_mut().chain(&mut a.event.alternate).for_each(|n| n.tie = false);
                     a.event.slur_end |= r.event.slur_end;
+                    let between = [std::mem::take(&mut a.event.after), std::mem::take(&mut r.event.before)];
+                    between.iter().flat_map(|g| &g.notes).for_each(|_| self.lose("grace notes inside tremolos"));
+                    a.event.after = std::mem::take(&mut r.event.after);
                     a.pair = None;
                 }
                 (pair, last) => {
@@ -816,6 +948,10 @@ impl<'a> Reader<'a> {
                     e.artics = r.event.artics.clone();
                     e.slur_start = r.event.slur_start;
                     e.slur_end = r.event.slur_end;
+                    e.before = r.event.before.clone();
+                }
+                if i + 1 == n {
+                    e.after = r.event.after.clone();
                 }
                 out.push(e);
             }
@@ -888,11 +1024,16 @@ fn advance(n: Node, at: Frac, st: &PartState) -> Frac {
     }
 }
 
-fn duration(n: Node) -> Option<Dur> {
+/// The value a note is written with, out of any tuplet.
+fn value(n: Node) -> Option<Dur> {
     let names = ["breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th"];
     let kind = text(n, "type")?;
     let base = Base::ALL[names.iter().position(|x| *x == kind)?];
-    let dots = all(n, "dot").count();
+    let dots = u8::try_from(all(n, "dot").count()).ok()?;
+    Some(Dur { base, dots, tuplet: None }).filter(|d| d.is_valid())
+}
+
+fn duration(n: Node) -> Option<Dur> {
     let tuplet = match child(n, "time-modification") {
         None => None,
         Some(t) => {
@@ -900,7 +1041,7 @@ fn duration(n: Node) -> Option<Dur> {
             Some(Tuplet { actual: get("actual-notes")?, normal: get("normal-notes")? }).filter(|t| t.actual != t.normal)
         }
     };
-    Some(Dur { base, dots: u8::try_from(dots).ok()?, tuplet }).filter(|d| d.is_valid())
+    Some(Dur { tuplet, ..value(n)? }).filter(|d| d.is_valid())
 }
 
 fn attributes(n: Node, st: &mut PartState) {

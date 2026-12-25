@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 3,
+  "version": 4,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -33,7 +33,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 Fields at their default (empty, false, none) may be left out. Readers must refuse a `version` higher than they know.
 
 Version 2 added `directions`, `tremolo` and `alternate`. Version 3 added repeats, endings and jumps to
-`measures`. Older files are valid version 3 files without them.
+`measures`. Version 4 added `before` and `after` to events. Older files are valid version 4 files without them.
 
 ## Rules
 
@@ -82,9 +82,21 @@ and lasts until the next.
 | `slur_start`, `slur_end` | A slur starts or ends here. |
 | `tremolo` | Strokes through the stem, 1 to 5. |
 | `alternate` | Pitches that `notes` alternates with, in a tremolo between two notes. `dur` is then the length of the whole tremolo, and both sides are written with that value. Needs a `tremolo`. |
+| `before`, `after` | Grace notes leading to this note, and leading away from it, as at the end of a trill. Rests have none. |
 
 A note's `pitch` is a letter, `bb`, `b`, `#` or `##` if altered, and an octave from -1 to 10, where `C4` is middle C. `tie` joins it to
 the same pitch in the next event of its voice.
+
+Grace notes take no time in the measure. `before` and `after` each have:
+
+| Field | Meaning |
+| --- | --- |
+| `notes` | The grace notes in order, at most 64. Each has a `dur`, which says how it is written and may have dots but no tuplet, and its `pitches`, lowest first, such as `{ "dur": "1/8", "pitches": ["D5"] }`. |
+| `slash` | There is a stroke through the first stem. |
+| `slur` | They are slurred to the note. |
+
+One alone before a note, without a `slash`, is an appoggiatura: it is played on the beat and takes its time from the note. All others
+are played quickly, just before the next beat.
 
 `directions` are the marks that belong to a staff rather than to a note, in order of `at`, the time since the start of the measure as a
 fraction of a whole note. Each has one of:

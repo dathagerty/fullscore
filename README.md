@@ -16,6 +16,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Keyboard and on-screen piano entry. Two voices per staff, chords, ties, slurs, triplets, dynamics, articulations.
 - Hairpins, playing instructions and expression text over any selection, on every selected staff that plays; tremolos on one
   note or between two.
+- Grace notes before and after a note, singly, in groups or in chords, with or without a stroke and a slur.
 - Repeats, first and second endings, segno, coda, *Fine*, and every kind of *D.C.* and *D.S.* Playback and MIDI follow them.
 - Continuous score, wrapped parts for small screens, and pages as they will print.
 - Playback with sampled orchestral sounds, following dynamics, hairpins, articulations, slurs, tremolos, tempo marks,
@@ -29,7 +30,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 
 - MIDI input, a mixer, hearing notes as they are written
 - Muted sounds for strings, horns and trombones: they play unmuted
-- Lyrics, grace notes, trills and other ornaments
+- Lyrics, trills and other ornaments
 - Unpitched percussion, tuplets other than triplets (imported ones are shown), more than two voices
 - Hiding empty staves, warning signatures at line ends, manual layout adjustment
 - iPhone and iPad as a native app: use the web build there for now
@@ -59,6 +60,7 @@ Web, into `dist/`, which any static file server can host:
 | `A`–`G` | Write a note; with Shift, add it to the chord |
 | `0` | Rest |
 | `.` | Dot |
+| `/` | Add a grace note to the selected note; while writing, make the notes that follow grace notes of the last one |
 | `+` `-` | Sharp, flat |
 | `T` / `S` | Tie, slur |
 | `<` `>` | Crescendo, diminuendo; again to remove |

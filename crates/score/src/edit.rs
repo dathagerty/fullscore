@@ -51,8 +51,8 @@ fn rests(at: Frac, len: Frac, time: TimeSig, tuplet: Option<Tuplet>) -> Vec<Even
     decompose(at, len, time, tuplet).into_iter().map(Event::rest).collect()
 }
 
-/// Writes one sounding length as tied events, keeping attack marks on the first and the slur end
-/// on the last.
+/// Writes one sounding length as tied events. Attack marks and the graces before stay on the first,
+/// the slur end and the graces after on the last.
 fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
     let n = durs.len();
     durs.into_iter()
@@ -66,6 +66,10 @@ fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
             if !first {
                 p.artics.clear();
                 p.dynamic = None;
+                p.before = Graces::default();
+            }
+            if !last {
+                p.after = Graces::default();
             }
             if !last && p.alternate.is_empty() {
                 p.notes.iter_mut().for_each(|n| n.tie = true);
@@ -354,8 +358,9 @@ impl Tx<'_> {
         let pitches: Vec<Pitch> = old.notes.iter().map(|n| n.pitch).collect();
         let Some(end) = self.enter(loc, dur, &pitches) else { return false };
         // A tremolo goes on through every note it is now written with.
+        let within = |l: &Loc| (l.measure, l.at) < (end.measure, end.at);
         let mut at = (old.tremolo > 0).then_some(loc);
-        while let Some(l) = at.filter(|l| (l.measure, l.at) < (end.measure, end.at)) {
+        while let Some(l) = at.filter(within) {
             self.modify(l, |e| {
                 e.tremolo = old.tremolo;
                 e.alternate = old.alternate.clone();
@@ -365,7 +370,13 @@ impl Tx<'_> {
             });
             at = self.score.next_event(l).map(|n| n.0);
         }
+        let mut last = loc;
+        while let Some((next, _)) = self.score.next_event(last).filter(|n| within(&n.0)) {
+            last = next;
+        }
+        self.modify(last, |e| e.after = old.after);
         self.modify(loc, |e| {
+            e.before = old.before;
             e.artics = old.artics;
             e.dynamic = old.dynamic;
             e.slur_start = old.slur_start;
@@ -378,6 +389,39 @@ impl Tx<'_> {
         self.modify(loc, |e| {
             e.notes.clear();
             strip(e);
+        })
+    }
+
+    /// Changes the graces on one side of a note. Those left without pitches go. Refuses for rests.
+    pub fn set_graces(&mut self, loc: Loc, after: bool, f: impl FnOnce(&mut Graces)) -> bool {
+        if self.score.event(loc).is_none_or(Event::is_rest) {
+            return false;
+        }
+        self.modify(loc, |e| {
+            let g = if after { &mut e.after } else { &mut e.before };
+            f(g);
+            for n in &mut g.notes {
+                n.dur.tuplet = None;
+                n.pitches.retain(|p| p.is_valid());
+                n.pitches.sort_by_key(|p| (p.diatonic(), p.alter));
+                n.pitches.dedup();
+            }
+            g.notes.retain(|n| !n.pitches.is_empty());
+            g.notes.truncate(MAX_GRACES);
+            if g.notes.is_empty() {
+                *g = Graces::default();
+            }
+        })
+    }
+
+    /// Changes one pitch of a grace note. Refuses if the grace has the new one already.
+    pub fn repitch_grace(&mut self, loc: Loc, id: GraceId, from: Pitch, to: Pitch) -> bool {
+        let there = |p: Pitch| self.score.event(loc).and_then(|e| e.grace(id)).is_some_and(|g| g.pitches.contains(&p));
+        if !to.is_valid() || !there(from) || there(to) {
+            return false;
+        }
+        self.set_graces(loc, id.after, |g| {
+            g.notes[id.index].pitches.iter_mut().filter(|p| **p == from).for_each(|p| *p = to);
         })
     }
 
@@ -436,7 +480,8 @@ impl Tx<'_> {
         let Some(a) = self.score.event(loc).cloned() else { return false };
         let Some((next, b)) = self.score.next_event(loc).map(|(l, e)| (l, e.clone())) else { return false };
         let shared = a.notes.iter().any(|n| b.notes.iter().any(|m| m.pitch == n.pitch));
-        let plain = !a.is_rest() && !b.is_rest() && a.alternate.is_empty() && b.alternate.is_empty();
+        let between = !a.after.notes.is_empty() || !b.before.notes.is_empty();
+        let plain = !a.is_rest() && !b.is_rest() && a.alternate.is_empty() && b.alternate.is_empty() && !between;
         if next.measure != loc.measure || a.dur.len() != b.dur.len() || shared || !plain {
             return false;
         }
@@ -445,7 +490,7 @@ impl Tx<'_> {
         if a.dur.tuplet.is_some() || decompose(loc.at, whole, time, None).is_empty() {
             return false;
         }
-        let mut e = Event { dur, tremolo: strokes.clamp(1, MAX_STROKES), slur_end: a.slur_end || b.slur_end, ..a };
+        let mut e = Event { dur, tremolo: strokes.clamp(1, MAX_STROKES), slur_end: a.slur_end || b.slur_end, after: b.after, ..a };
         e.notes.iter_mut().for_each(|n| n.tie = false);
         e.alternate = b.notes.iter().map(|n| Note::new(n.pitch)).collect();
         self.splice(loc, whole, vec![e])
@@ -456,8 +501,8 @@ impl Tx<'_> {
         let Some(e) = self.score.event(loc).cloned().filter(|e| !e.alternate.is_empty()) else { return false };
         let len = e.dur.len();
         let Some(dur) = Dur::exactly(len / Frac::new(2, 1), None) else { return false };
-        let second = Event { slur_end: e.slur_end, ..Event::chord(dur, e.alternate.clone()) };
-        let first = Event { dur, tremolo: 0, alternate: vec![], slur_end: false, ..e };
+        let second = Event { slur_end: e.slur_end, after: e.after.clone(), ..Event::chord(dur, e.alternate.clone()) };
+        let first = Event { dur, tremolo: 0, alternate: vec![], slur_end: false, after: Graces::default(), ..e };
         self.splice(loc, len, vec![first, second])
     }
 
@@ -540,8 +585,8 @@ impl Tx<'_> {
             for m in measures.clone() {
                 for v in 0..VOICES {
                     let mut events = self.score.voice(s, m, v).to_vec();
-                    for n in events.iter_mut().flat_map(|e| e.notes.iter_mut().chain(&mut e.alternate)) {
-                        n.pitch = Some(n.pitch.transpose(by)).filter(|p| p.is_valid()).unwrap_or(n.pitch);
+                    for p in events.iter_mut().flat_map(Event::pitches_mut) {
+                        *p = Some(p.transpose(by)).filter(|p| p.is_valid()).unwrap_or(*p);
                     }
                     self.apply(Op::Voice { staff: s, measure: m, voice: v, events });
                 }
@@ -800,6 +845,8 @@ fn strip(e: &mut Event) {
     e.slur_end = false;
     e.tremolo = 0;
     e.alternate.clear();
+    e.before = Graces::default();
+    e.after = Graces::default();
 }
 
 /// Cuts a stream of events into measures of `time`.

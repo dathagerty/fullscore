@@ -79,6 +79,10 @@ pub struct Performance {
     pub order: Vec<usize>,
 }
 
+/// How long slurred notes go on into the next, in seconds.
+const SLUR: f64 = 0.03;
+/// Longest a quick grace note takes, in seconds.
+const GRACE: f64 = 0.09;
 /// Shortest time between the strokes of a tremolo, in seconds.
 const FASTEST: f64 = 0.055;
 
@@ -109,8 +113,9 @@ impl Performance {
             let desk = score.parts[..staff.part].iter().filter(|p| p.instrument.id == i.id).count();
             let track = tracks.len();
             let manners = Manners::new(unfolded, staff, sections);
+            let level = Curve::new(unfolded, staff, &clock);
             for voice in 0..VOICES {
-                play(score, &clock, staff, voice, track, &manners, &mut notes);
+                play(score, &clock, staff, voice, track, &manners, &level, &mut notes);
             }
             tracks.push(Track {
                 staff,
@@ -118,7 +123,7 @@ impl Performance {
                 program: i.program,
                 family: i.family,
                 desk,
-                level: Curve::new(unfolded, staff, &clock),
+                level,
             });
         }
         notes.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -145,8 +150,92 @@ impl Performance {
     }
 }
 
+/// A grace note with the time it is given, in seconds.
+struct Quick<'a> {
+    grace: &'a Grace,
+    /// The event it belongs to.
+    of: usize,
+    start: f64,
+    end: f64,
+    slurred: bool,
+}
+
+/// Finds time for grace notes, and says when each event then begins and ends. An appoggiatura,
+/// alone and without a stroke, falls on the beat and takes the time it is written with from its
+/// note, up to half. Any others are quick, and come out of the end of the note or rest before.
+fn grace_times<'a>(clock: &Clock, line: &[Placed<'a>]) -> (Vec<(f64, f64)>, Vec<Quick<'a>>) {
+    let mut times: Vec<(f64, f64)> =
+        line.iter().map(|p| (seconds_of(clock, p.at), seconds_of(clock, p.at + p.e.dur.len()))).collect();
+    let written = |g: &Grace, of: usize| {
+        let whole = (times[of].1 - times[of].0) / line[of].e.dur.len().to_f64();
+        g.dur.written().to_f64() * whole
+    };
+    // Those on the beat: the event, and what they take.
+    let mut on_beat: Vec<(usize, f64)> = Vec::new();
+    // Those that are quick, by the event whose end they take.
+    let mut quick: Vec<Vec<(usize, &'a Grace, bool, f64)>> = line.iter().map(|_| Vec::new()).collect();
+    let mut out = Vec::new();
+    for (i, p) in line.iter().enumerate() {
+        let short = |g: &'a Graces| g.notes.iter().map(move |n| (i, n, g.slur, written(n, i).min(GRACE)));
+        let before = &p.e.before;
+        let leaning = before.notes.len() == 1 && !before.slash;
+        let silence = times[i].0 - if i > 0 { times[i - 1].1 } else { 0.0 };
+        if leaning {
+            on_beat.push((i, written(&before.notes[0], i)));
+        } else if silence > 1e-6 {
+            // An empty measure is before it.
+            let wanted: f64 = short(before).map(|s| s.3).sum();
+            let scale = (silence / wanted.max(1e-9)).min(1.0);
+            let mut start = times[i].0 - wanted * scale;
+            for (of, grace, slurred, len) in short(before) {
+                out.push(Quick { grace, of, start, end: start + len * scale, slurred });
+                start += len * scale;
+            }
+        } else if i > 0 {
+            quick[i - 1].extend(short(before));
+        } else if !before.notes.is_empty() {
+            // With nothing before it, it can only fall on the beat.
+            on_beat.push((i, short(before).map(|s| s.3).sum()));
+        }
+        quick[i].extend(short(&p.e.after));
+    }
+    for (i, wanted) in on_beat {
+        let g = &line[i].e.before;
+        let wanted = wanted.min((times[i].1 - times[i].0) / 2.0);
+        let each = wanted / g.notes.len() as f64;
+        let start = times[i].0;
+        out.extend(g.notes.iter().enumerate().map(|(n, grace)| {
+            let start = start + each * n as f64;
+            Quick { grace, of: i, start, end: start + each, slurred: g.slur }
+        }));
+        times[i].0 += wanted;
+    }
+    for (i, list) in quick.into_iter().enumerate() {
+        let wanted: f64 = list.iter().map(|q| q.3).sum();
+        let scale = ((times[i].1 - times[i].0) / 2.0 / wanted.max(1e-9)).min(1.0);
+        let mut start = times[i].1 - wanted * scale;
+        times[i].1 = start;
+        for (of, grace, slurred, len) in list {
+            let end = start + len * scale;
+            out.push(Quick { grace, of, start, end, slurred });
+            start = end;
+        }
+    }
+    (times, out)
+}
+
 /// Plays one voice of one staff.
-fn play(score: &Score, clock: &Clock, staff: StaffId, voice: usize, track: usize, manners: &Manners, out: &mut Vec<Note>) {
+#[allow(clippy::too_many_arguments)]
+fn play(
+    score: &Score,
+    clock: &Clock,
+    staff: StaffId,
+    voice: usize,
+    track: usize,
+    manners: &Manners,
+    level: &Curve,
+    out: &mut Vec<Note>,
+) {
     let mut line: Vec<Placed> = Vec::new();
     let mut start = Frac::ZERO;
     for (m, info) in score.measures.iter().enumerate() {
@@ -155,6 +244,15 @@ fn play(score: &Score, clock: &Clock, staff: StaffId, voice: usize, track: usize
     }
     let ends = |p: &Placed| p.at + p.e.dur.len();
     let slurred = slurred(&line);
+    let (times, graces) = grace_times(clock, &line);
+    for q in graces {
+        let p = &line[q.of];
+        // As loud as the note it belongs to, though that may be a moment later.
+        let accent = level.at(seconds_of(clock, p.at)) - level.at(q.start);
+        let end = q.end + if q.slurred || slurred[q.of] { SLUR } else { 0.0 };
+        let manner = manners.at(p.at);
+        out.extend(q.grace.pitches.iter().map(|x| Note { track, key: key(*x), start: q.start, end, accent, manner }));
+    }
     for (i, p) in line.iter().enumerate() {
         let e = p.e;
         if e.is_rest() {
@@ -163,15 +261,15 @@ fn play(score: &Score, clock: &Clock, staff: StaffId, voice: usize, track: usize
         let manner = manners.at(p.at);
         let accent = accent(e);
         if e.tremolo > 0
-            && let Some(strokes) = strokes(e, manner, seconds_of(clock, p.at), seconds_of(clock, ends(p)))
+            && let Some(strokes) = strokes(e, manner, times[i].0, times[i].1)
         {
-            let (t0, t1) = (seconds_of(clock, p.at), seconds_of(clock, ends(p)));
+            let (t0, t1) = times[i];
             let each = (t1 - t0) / strokes as f64;
             for n in 0..strokes {
                 let side = if n % 2 == 1 && !e.alternate.is_empty() { &e.alternate } else { &e.notes };
                 let at = t0 + each * n as f64;
                 let accent = if n == 0 { accent } else { 0.0 };
-                out.extend(side.iter().map(|x| Note { track, key: key(x), start: at, end: at + each, accent, manner }));
+                out.extend(side.iter().map(|x| Note { track, key: key(x.pitch), start: at, end: at + each, accent, manner }));
             }
             continue;
         }
@@ -190,10 +288,10 @@ fn play(score: &Score, clock: &Clock, staff: StaffId, voice: usize, track: usize
                 held = same;
                 last += 1;
             }
-            let t0 = seconds_of(clock, p.at);
-            let full = seconds_of(clock, ends(&line[last])) - t0;
+            let t0 = times[i].0;
+            let full = times[last].1 - t0;
             let len = held_for(full, line[last].e, slurred[last], manners.short(p.at));
-            out.push(Note { track, key: key(n), start: t0, end: t0 + len, accent, manner });
+            out.push(Note { track, key: key(n.pitch), start: t0, end: t0 + len, accent, manner });
         }
     }
 }
@@ -226,8 +324,8 @@ fn slurred(line: &[Placed]) -> Vec<bool> {
     out
 }
 
-fn key(n: &score::Note) -> u8 {
-    n.pitch.midi().clamp(0, 127) as u8
+fn key(p: Pitch) -> u8 {
+    p.midi().clamp(0, 127) as u8
 }
 
 fn accent(e: &Event) -> f32 {
@@ -243,7 +341,7 @@ fn held_for(full: f64, e: &Event, slurred: bool, short: bool) -> f64 {
         (full * 0.5).max(full.min(0.07))
     } else if slurred {
         // Lets the next note begin before this one has gone.
-        full + 0.03
+        full + SLUR
     } else if has(Articulation::Tenuto) || has(Articulation::Fermata) {
         full
     } else if has(Articulation::Marcato) {

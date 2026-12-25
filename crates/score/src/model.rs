@@ -320,6 +320,41 @@ impl Note {
     }
 }
 
+/// Small notes played in passing on one side of a note. They take no time in the measure.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct Graces {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Grace>,
+    /// A stroke through the first stem: as quick as can be.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub slash: bool,
+    /// Slurred to the note they belong to.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub slur: bool,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Grace {
+    /// Only how it is written. Never in a tuplet.
+    pub dur: Dur,
+    /// Lowest first.
+    pub pitches: Vec<Pitch>,
+}
+
+/// Most grace notes in a row.
+pub const MAX_GRACES: usize = 64;
+
+/// Names one of the graces of an event.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct GraceId {
+    /// After the note rather than before it.
+    pub after: bool,
+    pub index: usize,
+}
+
+/// Orders everything read in one measure, graces included, for accidentals.
+pub type Moment = (Frac, u8, usize);
+
 /// A chord, a single note, or a rest when `notes` is empty.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Event {
@@ -342,6 +377,12 @@ pub struct Event {
     /// the event's whole value.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternate: Vec<Note>,
+    /// Grace notes leading to this note. Rests have none.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub before: Graces,
+    /// Grace notes leading away from it, as at the end of a trill.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub after: Graces,
 }
 
 impl Event {
@@ -359,6 +400,33 @@ impl Event {
             slur_end: false,
             tremolo: 0,
             alternate: vec![],
+            before: Graces::default(),
+            after: Graces::default(),
+        }
+    }
+    pub fn graces(&self, after: bool) -> &Graces {
+        if after { &self.after } else { &self.before }
+    }
+    pub fn grace(&self, id: GraceId) -> Option<&Grace> {
+        self.graces(id.after).notes.get(id.index)
+    }
+    /// Every grace note, in the order they are played.
+    pub fn all_graces(&self) -> impl Iterator<Item = (GraceId, &Grace)> {
+        [false, true].into_iter().flat_map(|after| {
+            self.graces(after).notes.iter().enumerate().map(move |(index, g)| (GraceId { after, index }, g))
+        })
+    }
+    pub(crate) fn pitches_mut(&mut self) -> impl Iterator<Item = &mut Pitch> {
+        let graces = self.before.notes.iter_mut().chain(&mut self.after.notes);
+        let notes = self.notes.iter_mut().chain(&mut self.alternate);
+        notes.map(|n| &mut n.pitch).chain(graces.flat_map(|g| &mut g.pitches))
+    }
+    /// When this event, starting at `at`, or one of its graces is read.
+    pub fn moment(&self, at: Frac, grace: Option<GraceId>) -> Moment {
+        match grace {
+            None => (at, 2, 0),
+            Some(g) if g.after => (at + self.dur.len(), 0, g.index),
+            Some(g) => (at, 1, g.index),
         }
     }
     /// Every note, both sides of a two-note tremolo included.
@@ -481,16 +549,19 @@ impl Score {
         (key, octaves)
     }
     /// The alteration a bare note would have at this written staff step: from the key, or from an
-    /// earlier accidental in the measure.
-    pub fn implied_alter(&self, loc: Loc, written_diatonic: i32, concert: bool) -> i8 {
+    /// earlier accidental in the measure. The note may be a grace of the one at `loc`.
+    pub fn implied_alter(&self, loc: Loc, grace: Option<GraceId>, written_diatonic: i32, concert: bool) -> i8 {
         let (key, to_written) = self.written_key(loc.staff.part, loc.measure, concert);
-        let mut best: Option<(Frac, i8)> = None;
+        let here = self.event(loc).map_or((loc.at, 2, 0), |e| e.moment(loc.at, grace));
+        let mut best: Option<(Moment, i8)> = None;
         for voice in 0..VOICES {
             for (at, e) in with_onsets(self.voice(loc.staff, loc.measure, voice)) {
-                for n in e.all_notes() {
-                    let p = n.pitch.transpose(to_written);
-                    if at < loc.at && p.diatonic() == written_diatonic && best.is_none_or(|(b, _)| at >= b) {
-                        best = Some((at, p.alter));
+                let notes = e.all_notes().map(|n| (e.moment(at, None), n.pitch));
+                let graces = e.all_graces().flat_map(|(id, g)| g.pitches.iter().map(move |p| (e.moment(at, Some(id)), *p)));
+                for (when, pitch) in notes.chain(graces) {
+                    let p = pitch.transpose(to_written);
+                    if when < here && p.diatonic() == written_diatonic && best.is_none_or(|(b, _)| when >= b) {
+                        best = Some((when, p.alter));
                     }
                 }
             }

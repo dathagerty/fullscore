@@ -410,7 +410,8 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         staff.iter().for_each(|n| x.text("staff", n));
         x.close("direction");
     }
-    let kind = ["breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th"][e.dur.base as usize];
+    graces(e, false, to_written, voice, staff, x);
+    let kind = kind(e.dur.base);
     let before = if loc.at > Frac::ZERO {
         with_onsets(s.voice(loc.staff, loc.measure, loc.voice)).take_while(|(at, _)| *at < loc.at).last().map(|p| p.1)
     } else {
@@ -436,13 +437,7 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             None => x.line("<rest/>"),
             Some(n) => {
                 let p = n.pitch.transpose(to_written);
-                x.open("pitch");
-                x.text("step", p.step.letter());
-                if p.alter != 0 {
-                    x.text("alter", p.alter);
-                }
-                x.text("octave", p.octave);
-                x.close("pitch");
+                pitch(p, x);
             }
         }
         x.text("duration", len);
@@ -474,7 +469,9 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             ..Event::rest(e.dur)
         };
         let edge = Edge { start: edge.start && !second, stop: edge.stop && second == pair };
-        let marked = first
+        // A slur from the graces before ends on the first note, and one to those after starts on the last.
+        let graced = first && (e.before.slur && !second || e.after.slur && second == pair);
+        let marked = graced || first
             && (!shown.artics.is_empty() || shown.slur_start || shown.slur_end || edge.start || edge.stop || e.tremolo > 0);
         if stop || start || marked {
             x.open("notations");
@@ -483,6 +480,12 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             }
             if start {
                 x.line("<tied type=\"start\"/>");
+            }
+            if graced && e.before.slur && !second {
+                x.line(&format!("<slur type=\"stop\" number=\"{}\"/>", voice_slur(loc.voice)));
+            }
+            if graced && e.after.slur && second == pair {
+                x.line(&format!("<slur type=\"start\" number=\"{}\"/>", voice_slur(loc.voice)));
             }
             if first {
                 notations(&shown, loc.voice, &edge, x);
@@ -494,6 +497,55 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             x.close("notations");
         }
         x.close("note");
+    }
+    graces(e, true, to_written, voice, staff, x);
+}
+
+fn kind(b: Base) -> &'static str {
+    ["breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th"][b as usize]
+}
+
+fn pitch(p: Pitch, x: &mut Xml) {
+    x.open("pitch");
+    x.text("step", p.step.letter());
+    if p.alter != 0 {
+        x.text("alter", p.alter);
+    }
+    x.text("octave", p.octave);
+    x.close("pitch");
+}
+
+/// Number of the slur between a note and its graces, apart from longer ones.
+fn voice_slur(voice: usize) -> usize {
+    VOICES + voice + 1
+}
+
+/// The grace notes on one side of a note.
+fn graces(e: &Event, after: bool, to_written: Interval, voice: usize, staff: Option<usize>, x: &mut Xml) {
+    let all = e.graces(after);
+    for (i, g) in all.notes.iter().enumerate() {
+        for (n, p) in g.pitches.iter().enumerate() {
+            x.open("note");
+            let slash = if all.slash { " slash=\"yes\"" } else { "" };
+            let steal = if after { " steal-time-previous=\"20\"" } else { "" };
+            x.line(&format!("<grace{steal}{slash}/>"));
+            if n > 0 {
+                x.line("<chord/>");
+            }
+            pitch(p.transpose(to_written), x);
+            x.text("voice", voice);
+            x.text("type", kind(g.dur.base));
+            (0..g.dur.dots).for_each(|_| x.line("<dot/>"));
+            staff.iter().for_each(|n| x.text("staff", n));
+            // The slur runs between the note and the grace farthest from it.
+            let far = if after { i + 1 == all.notes.len() } else { i == 0 };
+            if all.slur && far && n == 0 {
+                let end = if after { "stop" } else { "start" };
+                let number = voice_slur((voice - 1) % VOICES);
+                x.line(&format!("<notations><slur type=\"{end}\" number=\"{number}\"/></notations>"));
+            }
+            x.close("note");
+        }
     }
 }
 

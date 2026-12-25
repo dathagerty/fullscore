@@ -1,12 +1,12 @@
 //! The score on screen: panning, zooming, selecting, and writing by touch.
 
-use crate::editor::{Editor, Paper, Selection};
+use crate::editor::{Editor, GracePlace, Paper, Selection};
 use crate::paint::{Camera, Painter};
 use crate::playback::Playhead;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Ui, pos2, vec2};
 use engrave::{Layout, Pt, Scene};
-use score::{Base, Frac, Loc, Pitch, Score};
+use score::{Base, Dur, Frac, Loc, Pitch, Score};
 use std::sync::Arc;
 
 /// Width of the frozen instrument names, in points.
@@ -61,6 +61,7 @@ struct Target {
     /// Left edge and height of the note head, in the scene.
     at: Pt,
     pos: i32,
+    grace: Option<GracePlace>,
 }
 
 impl Default for Canvas {
@@ -271,8 +272,10 @@ impl Canvas {
                 if released {
                     self.gesture = Gesture::Idle;
                     self.tap = None;
-                    if let Some(t) = aim.filter(|_| rect.contains(at)) {
-                        ed.write(t.loc, t.written);
+                    match aim.filter(|_| rect.contains(at)) {
+                        Some(Target { grace: Some(g), written, .. }) => ed.write_grace(g, written),
+                        Some(t) => ed.write(t.loc, t.written),
+                        None => {}
                     }
                     return None;
                 }
@@ -425,7 +428,10 @@ impl Canvas {
     }
 
     fn ghost_scene(&self, ed: &Editor, t: Target) -> Scene {
-        engrave::ghost(t.at, t.pos, ed.dur, ed.rest, ed.accidental.map(|_| t.written.alter))
+        let small = t.grace.is_some();
+        // Without its stroke, but as long as it will be.
+        let dur = if small { Dur::new(Base::Eighth) } else { ed.dur };
+        engrave::ghost(t.at, t.pos, dur, ed.rest && !small, ed.accidental.map(|_| t.written.alter), small)
     }
 
     fn ghost(&mut self, painter: &egui::Painter, ed: &Editor, cam: Camera, pixel: f32, t: Target) {
@@ -467,7 +473,12 @@ impl Canvas {
         painter.with_clip_rect(view).add(Shape::mesh(mesh));
 
         let what = if ed.rest { "Rest".into() } else { pitch_name(t.written) };
-        let text = format!("{what}  ·  {}", beat_name(ed.score(), t.loc));
+        let place = match t.grace {
+            Some(g) if g.id.after => "grace note after".into(),
+            Some(_) => "grace note".into(),
+            None => beat_name(ed.score(), t.loc),
+        };
+        let text = format!("{what}  ·  {place}");
         let at = pos2(frame.center().x, frame.max.y - 18.0);
         painter.text(at, Align2::CENTER_CENTER, text, FontId::proportional(16.0), theme::INK);
     }
@@ -506,14 +517,22 @@ impl Canvas {
 }
 
 fn target(ed: &mut Editor, width: f32, p: Pt) -> Option<Target> {
-    let (voice, dur) = (ed.cursor.voice, ed.dur);
+    let (voice, dur, grace) = (ed.cursor.voice, ed.dur, ed.grace);
     let (layout, score) = ed.laid_out(width);
     let place = layout.locate(p).filter(|pl| (-16..=24).contains(&pl.pos))?;
+    if grace {
+        let (g, x) = ed.grace_place(width, place.staff, place.measure, p.x)?;
+        let (layout, score) = ed.laid_out(width);
+        let at = engrave::pt(x - 0.4, layout.staff_top(place.staff, place.measure)? + place.pos as f32 / 2.0);
+        let step = place.written_diatonic(score);
+        let written = ed.written_at(g.loc, Some(g.id), step);
+        return Some(Target { loc: g.loc, written, at, pos: place.pos, grace: Some(g) });
+    }
     let loc = place.snap(layout, score, voice, dur)?;
     let at = engrave::pt(layout.x_of(loc.measure, loc.at)?, layout.staff_top(loc.staff, loc.measure)? + place.pos as f32 / 2.0);
     let step = place.written_diatonic(score);
-    let written = ed.written_at(loc, step);
-    Some(Target { loc, written, at, pos: place.pos })
+    let written = ed.written_at(loc, None, step);
+    Some(Target { loc, written, at, pos: place.pos, grace: None })
 }
 
 fn ink(item: &engrave::Item, selected: Selection) -> Color32 {
@@ -602,6 +621,9 @@ pub fn shortcuts(ui: &Ui, ed: &mut Editor, canvas: &mut Canvas) {
         if hit(M::NONE, k) {
             ed.set_base(b);
         }
+    }
+    if hit(M::NONE, Key::Slash) {
+        if ed.writing { ed.toggle_grace() } else { ed.add_grace(false) }
     }
     if hit(M::NONE, Key::Period) {
         ed.toggle_dot();

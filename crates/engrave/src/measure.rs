@@ -57,6 +57,17 @@ pub struct Chord {
     pub slur_end: bool,
     pub left: f32,
     pub right: f32,
+    /// Set when this is a grace, and then its size and how far it stands from its column, which
+    /// is that of its note or, when it comes after, of whatever comes next.
+    pub grace: Option<GraceId>,
+    pub scale: f32,
+    pub dx: f32,
+    pub graces: Vec<Chord>,
+    /// Beams over `graces`.
+    pub grace_beams: Vec<Beam>,
+    /// Which of the graces before and after have a stroke, and which a slur.
+    pub slashed: [bool; 2],
+    pub grace_slurs: [bool; 2],
 }
 
 /// Room along a stem taken by flags or beams.
@@ -71,6 +82,31 @@ impl Chord {
     /// This chord and, in a two-note tremolo, the other.
     pub fn sides(&self) -> impl Iterator<Item = &Chord> {
         std::iter::once(self).chain(self.other.as_deref())
+    }
+    /// Those, and its graces.
+    pub fn all(&self) -> impl Iterator<Item = &Chord> {
+        self.sides().chain(&self.graces)
+    }
+    /// Makes this a grace, its stem no longer than it needs.
+    fn shrink(&mut self, id: GraceId) {
+        let k = smufl::GRACE;
+        self.grace = Some(id);
+        self.scale = k;
+        self.heads.iter_mut().for_each(|h| h.dx *= k);
+        self.accidentals.iter_mut().for_each(|a| a.1 *= k);
+        self.dots.iter_mut().for_each(|d| d.0 *= k);
+        self.ledgers.iter_mut().for_each(|l| (l.0, l.1) = (l.0 * k, l.1 * k));
+        (self.left, self.right) = (self.left * k, self.right * k);
+        let far = if self.up { self.heads.first() } else { self.heads.last() }.map_or(4, |h| h.pos) as f32 / 2.0;
+        let near = if self.up { self.heads.last() } else { self.heads.first() }.map_or(4, |h| h.pos) as f32 / 2.0;
+        let extra = self.dur.base.flags().saturating_sub(2) as f32 * 0.75;
+        if let Some(s) = &mut self.stem {
+            let out = if s.up { -1.0 } else { 1.0 };
+            *s = Stem { dx: s.dx * k, base: near + (s.base - near) * k, tip: far + out * (3.5 + extra) * k, up: s.up };
+        }
+        if let (Some(f), Some(s)) = (self.flag, &self.stem) {
+            self.right = self.right.max(s.dx + music_bounds(f).max.x * k * 0.8);
+        }
     }
     /// Shortest stem, from the head nearest its tip, that has room for tremolo strokes.
     fn stem_for_strokes(&self) -> f32 {
@@ -98,7 +134,7 @@ impl Chord {
     }
     pub fn top(&self) -> f32 {
         let mut y = f32::MAX;
-        self.heads.iter().for_each(|h| y = y.min(h.pos as f32 / 2.0 - 0.5));
+        self.heads.iter().for_each(|h| y = y.min(h.pos as f32 / 2.0 - 0.5 * self.scale));
         self.stem.iter().for_each(|s| y = y.min(s.tip));
         self.marks.iter().for_each(|m| y = y.min(m.2 + music_bounds(m.0).min.y));
         self.rest.iter().for_each(|r| y = y.min(r.1 + music_bounds(r.0).min.y));
@@ -107,7 +143,7 @@ impl Chord {
     }
     pub fn bottom(&self) -> f32 {
         let mut y = f32::MIN;
-        self.heads.iter().for_each(|h| y = y.max(h.pos as f32 / 2.0 + 0.5));
+        self.heads.iter().for_each(|h| y = y.max(h.pos as f32 / 2.0 + 0.5 * self.scale));
         self.stem.iter().for_each(|s| y = y.max(s.tip));
         self.marks.iter().for_each(|m| y = y.max(m.2 + music_bounds(m.0).max.y));
         self.rest.iter().for_each(|r| y = y.max(r.1 + music_bounds(r.0).max.y));
@@ -243,6 +279,10 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
             c.col = ats.binary_search(&c.at).unwrap_or(0);
             let col = ats.binary_search(&half(c)).unwrap_or(0);
             c.other.iter_mut().for_each(|o| o.col = col);
+            let next = ats.binary_search(&(c.at + c.dur.len())).unwrap_or(ats.len());
+            for g in &mut c.graces {
+                g.col = if g.grace.is_some_and(|g| g.after) { next } else { c.col };
+            }
         }
     }
     let n = ats.len();
@@ -269,7 +309,11 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
 
     // Rods: nothing on a staff may touch its neighbour. Places are as at natural width, which
     // stays valid because justification only ever widens gaps.
-    let first_left = out.iter().flat_map(|e| &e.chords).filter(|c| c.col == 0).map(|c| c.left);
+    let left_at = |e: &StaffEng, col: usize| {
+        let here = e.chords.iter().flat_map(Chord::all).filter(|c| c.col == col);
+        here.map(|c| c.left - c.dx).reduce(f32::max)
+    };
+    let first_left = out.iter().filter_map(|e| left_at(e, 0));
     lead += first_left.fold(0.0, f32::max);
     let mut edge = vec![f32::MIN; out.len()];
     let mut x = 0.0;
@@ -277,20 +321,14 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
     for (i, col) in cols.iter_mut().enumerate() {
         starts.push(x);
         for (e, edge) in out.iter().zip(&mut edge) {
-            for c in e.chords.iter().flat_map(Chord::sides).filter(|c| c.col == i) {
-                *edge = edge.max(x + c.right);
+            for c in e.chords.iter().flat_map(Chord::all).filter(|c| c.col == i) {
+                *edge = edge.max(x + c.dx + c.right);
             }
         }
         let need = if i + 1 == n {
-            edge.iter().copied().fold(f32::MIN, f32::max) + PAD
+            out.iter().zip(&edge).map(|(e, edge)| edge + left_at(e, n).unwrap_or(0.0) + PAD).fold(f32::MIN, f32::max)
         } else {
-            out.iter()
-                .zip(&edge)
-                .filter_map(|(e, edge)| {
-                    let left = e.chords.iter().flat_map(Chord::sides).filter(|c| c.col == i + 1).map(|c| c.left);
-                    left.reduce(f32::max).map(|l| edge + l + PAD)
-                })
-                .fold(f32::MIN, f32::max)
+            out.iter().zip(&edge).filter_map(|(e, edge)| Some(edge + left_at(e, i + 1)? + PAD)).fold(f32::MIN, f32::max)
         };
         // Hairpins too short to read get more room.
         let next = ats.get(i + 1).copied().unwrap_or(info.len());
@@ -429,45 +467,51 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
     }
 
     // Accidentals depend on order of sounding across voices.
-    let mut order: Vec<(Frac, usize, usize, bool)> = Vec::new();
+    let mut order: Vec<(Moment, usize, usize, Side)> = Vec::new();
     for (v, events) in content.voices.iter().enumerate() {
         for (i, (at, e)) in with_onsets(events).enumerate() {
-            order.push((at, v, i, false));
+            order.push((e.moment(at, None), v, i, Side::First));
             if !e.alternate.is_empty() {
-                order.push((at + e.dur.len() / Frac::new(2, 1), v, i, true));
+                order.push((e.moment(at + e.dur.len() / Frac::new(2, 1), None), v, i, Side::Second));
             }
+            order.extend(e.all_graces().map(|(id, _)| (e.moment(at, Some(id)), v, i, Side::Grace(id))));
         }
     }
     order.sort();
     let mut state: HashMap<i32, i8> = HashMap::new();
-    let mut shown: HashMap<(usize, usize, bool), Vec<Pitch>> = HashMap::new();
+    let mut shown: HashMap<(usize, usize, Side), Vec<Pitch>> = HashMap::new();
     let tied_before = |v: usize| -> Vec<Pitch> {
         m.checked_sub(1)
             .and_then(|p| s.voice(id, p, v).last())
             .map(|e| e.notes.iter().filter(|n| n.tie).map(|n| n.pitch).collect())
             .unwrap_or_default()
     };
-    for &(_, v, i, second) in &order {
+    for &(_, v, i, side) in &order {
         let e = &content.voices[v][i];
-        let tied_in: Vec<Pitch> = if i == 0 && !second { tied_before(v) } else { vec![] };
-        for n in if second { &e.alternate } else { &e.notes } {
-            let p = n.pitch.transpose(r.to_written);
+        let tied_in: Vec<Pitch> = if i == 0 && side == Side::First { tied_before(v) } else { vec![] };
+        let pitches: Vec<Pitch> = match side {
+            Side::First => e.notes.iter().map(|n| n.pitch).collect(),
+            Side::Second => e.alternate.iter().map(|n| n.pitch).collect(),
+            Side::Grace(id) => e.grace(id).map(|g| g.pitches.clone()).unwrap_or_default(),
+        };
+        for pitch in pitches {
+            let p = pitch.transpose(r.to_written);
             let d = p.diatonic();
             let current = state.get(&d).copied().unwrap_or_else(|| r.key.alter(p.step));
-            let from_tie = tied_in.contains(&n.pitch);
+            let from_tie = tied_in.contains(&pitch);
             if from_tie {
                 out.tied_in.push((top_line - d, v == 0 && both));
             } else if p.alter != current {
                 state.insert(d, p.alter);
-                shown.entry((v, i, second)).or_default().push(p);
+                shown.entry((v, i, side)).or_default().push(p);
             }
         }
     }
 
     for (v, events) in content.voices.iter().enumerate() {
         for (i, (at, e)) in with_onsets(events).enumerate() {
-            let mut show = |second| shown.remove(&(v, i, second)).unwrap_or_default();
-            let (first, other) = (show(false), show(true));
+            let mut show = |side| shown.remove(&(v, i, side)).unwrap_or_default();
+            let (first, other) = (show(Side::First), show(Side::Second));
             let place = (id, v, at);
             let mut c = chord(e, place, &r, both, None, &first);
             if !e.alternate.is_empty() {
@@ -481,15 +525,74 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
                 c.other.iter_mut().for_each(|o| o.flag = None);
                 c.right += if c.stem.is_some() { 1.4 } else { 2.6 };
             }
+            for (id, g) in e.all_graces() {
+                // Stems go up, except in a lower voice.
+                let up = Some(!both || v == 0);
+                let notes = g.pitches.iter().map(|p| Note::new(*p)).collect();
+                let mut small = chord(&Event::chord(g.dur, notes), place, &r, false, up, &show(Side::Grace(id)));
+                small.shrink(id);
+                if id.index == 0 && e.graces(id.after).slash {
+                    small.left = small.left.max(0.7 - small.stem.as_ref().map_or(0.0, |s| s.dx));
+                }
+                c.graces.push(small);
+            }
+            c.slashed = [e.before.slash, e.after.slash];
+            c.grace_slurs = [e.before.slur, e.after.slur];
             out.chords.push(c);
         }
     }
     if both {
         separate_voices(&mut out.chords);
     }
+    place_graces(&mut out.chords);
     group_beams(&mut out, s.measures[m].time);
     group_tuplets(&mut out, content);
     out
+}
+
+/// The notes of an event that share a stem.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Side {
+    First,
+    /// Of a two-note tremolo.
+    Second,
+    Grace(GraceId),
+}
+
+/// Lines up graces to the left of their note, or of what follows it, and beams them.
+fn place_graces(chords: &mut [Chord]) {
+    const GAP: f32 = 0.3;
+    // The room each instant needs to its left, before any graces after the previous note.
+    let mut lefts: HashMap<Frac, f32> = HashMap::new();
+    for c in chords.iter() {
+        let l = lefts.entry(c.at).or_default();
+        *l = l.max(c.left);
+    }
+    for after in [false, true] {
+        for c in chords.iter_mut() {
+            let at = if after { c.at + c.dur.len() } else { c.at };
+            let mut x = -lefts.get(&at).map_or(0.0, |l| if after { l + GAP } else { *l });
+            let mine: Vec<usize> =
+                (0..c.graces.len()).filter(|i| c.graces[*i].grace.is_some_and(|g| g.after == after)).collect();
+            for i in mine.iter().rev() {
+                let g = &mut c.graces[*i];
+                x -= g.right + GAP;
+                g.dx = x;
+                x -= g.left;
+            }
+            if !mine.is_empty() {
+                let l = lefts.entry(at).or_default();
+                *l = l.max(-x);
+            }
+            let flags: Vec<usize> = mine.iter().map(|i| c.graces[*i].dur.base.flags()).collect();
+            if mine.len() > 1 && !flags.contains(&0) {
+                mine.iter().for_each(|i| c.graces[*i].flag = None);
+                let mut b = Beam { chords: mine, up: c.graces[0].up, y: (0.0, 0.0), runs: beam_runs(&flags) };
+                set_beam(&mut c.graces, &mut b, |g| g.dx);
+                c.grace_beams.push(b);
+            }
+        }
+    }
 }
 
 /// Engraves one chord or rest, its stem pointing `up` or down if that is settled already.
@@ -524,6 +627,13 @@ fn chord(
         slur_end: e.slur_end,
         left: 0.0,
         right: HEAD,
+        grace: None,
+        scale: 1.0,
+        dx: 0.0,
+        graces: vec![],
+        grace_beams: vec![],
+        slashed: [false; 2],
+        grace_slurs: [false; 2],
     };
     if e.is_rest() {
         let (glyph, y) = smufl::rest(e.dur.base);
@@ -767,21 +877,7 @@ fn group_beams(e: &mut StaffEng, time: TimeSig) {
         let lo = g.iter().filter_map(|i| e.chords[*i].heads.last()).map(|h| h.pos).max().unwrap_or(4);
         let up = if both { e.chords[g[0]].voice == 0 } else { lo - 4 > 4 - hi };
         let flags: Vec<usize> = g.iter().map(|i| e.chords[*i].dur.base.flags()).collect();
-        let mut runs = Vec::new();
-        for level in 0..flags.iter().copied().max().unwrap_or(0) {
-            let mut i = 0;
-            while i < g.len() {
-                if flags[i] <= level {
-                    i += 1;
-                    continue;
-                }
-                let start = i;
-                while i < g.len() && flags[i] > level {
-                    i += 1;
-                }
-                runs.push((level, start..i, start == 0));
-            }
-        }
+        let runs = beam_runs(&flags);
         for &i in &g {
             let c = &mut e.chords[i];
             c.flag = None;
@@ -791,6 +887,26 @@ fn group_beams(e: &mut StaffEng, time: TimeSig) {
         }
         e.beams.push(Beam { chords: g, up, y: (0.0, 0.0), runs });
     }
+}
+
+/// Runs of beam at each level, for notes with these many flags.
+fn beam_runs(flags: &[usize]) -> Vec<(usize, Range<usize>, bool)> {
+    let mut runs = Vec::new();
+    for level in 0..flags.iter().copied().max().unwrap_or(0) {
+        let mut i = 0;
+        while i < flags.len() {
+            if flags[i] <= level {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < flags.len() && flags[i] > level {
+                i += 1;
+            }
+            runs.push((level, start..i, start == 0));
+        }
+    }
+    runs
 }
 
 /// Points a chord's stem the other way.
@@ -856,47 +972,55 @@ fn group_tuplets(e: &mut StaffEng, content: &StaffMeasure) {
     }
 }
 
+/// Slopes a beam and brings the stems under it to meet it. `x` gives the place of a chord.
+fn set_beam(chords: &mut [Chord], b: &mut Beam, x: impl Fn(&Chord) -> f32) {
+    let stem_x = |c: &Chord| x(c) + c.stem.as_ref().map_or(0.0, |s| s.dx);
+    let first = &chords[b.chords[0]];
+    let last = &chords[b.chords[b.chords.len() - 1]];
+    let k = first.scale;
+    let (x0, x1) = (stem_x(first), stem_x(last));
+    let sign = if b.up { 1.0 } else { -1.0 };
+    // The head nearest the beam, as distance towards the beam.
+    let near = |c: &Chord| {
+        let pos = if b.up { c.heads.first() } else { c.heads.last() }.map_or(4, |h| h.pos);
+        pos as f32 / 2.0
+    };
+    let (a, z) = (near(first), near(last));
+    let inner = b.chords[1..b.chords.len() - 1].iter().map(|i| near(&chords[*i]) * sign);
+    let blocked = inner.fold(f32::MAX, f32::min) < (a * sign).min(z * sign);
+    let reach = ((x1 - x0) * 0.25).min(1.25);
+    let slope = if blocked { 0.0 } else { ((z - a) * 0.5).clamp(-reach, reach) };
+    let levels = b.runs.iter().map(|r| r.0).max().unwrap_or(0) as f32;
+    // Move the beam out until every stem is long enough and, but for graces, it reaches the
+    // middle line.
+    let least = if first.grace.is_some() { f32::MAX } else { 2.0 * sign };
+    let mut y0 = f32::MAX;
+    for i in &b.chords {
+        let c = &chords[*i];
+        let t = (stem_x(c) - x0) / (x1 - x0).max(0.01);
+        let clear = (3.0 + levels * 0.6).max(c.stem_for_strokes()) * k;
+        let want = (near(c) - sign * clear) * sign;
+        y0 = y0.min(want.min(least) - slope * t * sign);
+    }
+    let y0 = y0 * sign;
+    b.y = (y0, y0 + slope);
+    for i in b.chords.clone() {
+        let t = (stem_x(&chords[i]) - x0) / (x1 - x0).max(0.01);
+        let c = &mut chords[i];
+        let heads = near(c);
+        if let Some(s) = &mut c.stem {
+            // Marks beyond the stem travel with its tip.
+            let moved = y0 + slope * t - s.tip;
+            s.tip += moved;
+            c.marks.iter_mut().filter(|m| (m.2 - heads) * sign < -1.0).for_each(|m| m.2 += moved);
+        }
+    }
+}
+
 /// Everything that needs horizontal places: beam slopes, then what stacks outside them.
 fn finish_staff(e: &mut StaffEng, xs: &[f32]) {
     for b in &mut e.beams {
-        let stem_x = |c: &Chord| xs[c.col] + c.stem.as_ref().map_or(0.0, |s| s.dx);
-        let first = &e.chords[b.chords[0]];
-        let last = &e.chords[b.chords[b.chords.len() - 1]];
-        let (x0, x1) = (stem_x(first), stem_x(last));
-        let sign = if b.up { 1.0 } else { -1.0 };
-        // The head nearest the beam, as distance towards the beam.
-        let near = |c: &Chord| {
-            let pos = if b.up { c.heads.first() } else { c.heads.last() }.map_or(4, |h| h.pos);
-            pos as f32 / 2.0
-        };
-        let (a, z) = (near(first), near(last));
-        let inner = b.chords[1..b.chords.len() - 1].iter().map(|i| near(&e.chords[*i]) * sign);
-        let blocked = inner.fold(f32::MAX, f32::min) < (a * sign).min(z * sign);
-        let reach = ((x1 - x0) * 0.25).min(1.25);
-        let slope = if blocked { 0.0 } else { ((z - a) * 0.5).clamp(-reach, reach) };
-        let levels = b.runs.iter().map(|r| r.0).max().unwrap_or(0) as f32;
-        // Move the beam out until every stem is long enough and it reaches the middle line.
-        let mut y0 = f32::MAX;
-        for i in &b.chords {
-            let c = &e.chords[*i];
-            let t = (stem_x(c) - x0) / (x1 - x0).max(0.01);
-            let clear = (3.0 + levels * 0.6).max(c.stem_for_strokes());
-            let want = (near(c) - sign * clear) * sign;
-            y0 = y0.min(want.min(2.0 * sign) - slope * t * sign);
-        }
-        let y0 = y0 * sign;
-        b.y = (y0, y0 + slope);
-        for i in b.chords.clone() {
-            let t = (stem_x(&e.chords[i]) - x0) / (x1 - x0).max(0.01);
-            let c = &mut e.chords[i];
-            let heads = near(c);
-            if let Some(s) = &mut c.stem {
-                // Marks beyond the stem travel with its tip.
-                let moved = y0 + slope * t - s.tip;
-                s.tip += moved;
-                c.marks.iter_mut().filter(|m| (m.2 - heads) * sign < -1.0).for_each(|m| m.2 += moved);
-            }
-        }
+        set_beam(&mut e.chords, b, |c| xs[c.col]);
     }
 
     // Stems of a two-note tremolo end on one line, as if beamed.
@@ -918,17 +1042,17 @@ fn finish_staff(e: &mut StaffEng, xs: &[f32]) {
         }
     }
 
-    for c in e.chords.iter().flat_map(Chord::sides) {
+    for c in e.chords.iter().flat_map(Chord::all) {
         e.top = e.top.min(c.top());
         e.bottom = e.bottom.max(c.bottom());
     }
     for t in &mut e.tuplets {
         let cs = &e.chords[t.chords.clone()];
         if t.above {
-            t.y = cs.iter().map(Chord::top).fold(-0.3, f32::min) - 0.7;
+            t.y = cs.iter().flat_map(Chord::all).map(Chord::top).fold(-0.3, f32::min) - 0.7;
             e.top = e.top.min(t.y - 1.2);
         } else {
-            t.y = cs.iter().map(Chord::bottom).fold(4.3, f32::max) + 0.7;
+            t.y = cs.iter().flat_map(Chord::all).map(Chord::bottom).fold(4.3, f32::max) + 0.7;
             e.bottom = e.bottom.max(t.y + 1.2);
         }
     }

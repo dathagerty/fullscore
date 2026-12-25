@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 const FORMAT: &str = "fullscore";
-/// 2 added directions and tremolos; 3 added repeats, endings and jumps.
-const VERSION: u32 = 3;
+/// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
+/// notes.
+const VERSION: u32 = 4;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -127,6 +128,13 @@ impl Score {
                             }
                             if e.tremolo > MAX_STROKES || !e.alternate.is_empty() && (e.notes.is_empty() || e.tremolo == 0) {
                                 return Err(format!("{name}, measure {}: an impossible tremolo", i + 1));
+                            }
+                            let graces = [&e.before, &e.after];
+                            let fine = |g: &Grace| {
+                                g.dur.is_valid() && g.dur.tuplet.is_none() && !g.pitches.is_empty() && g.pitches.iter().all(|p| p.is_valid())
+                            };
+                            if graces.iter().any(|g| g.notes.len() > MAX_GRACES || !g.notes.iter().all(fine) || e.is_rest() && !g.notes.is_empty()) {
+                                return Err(format!("{name}, measure {}: impossible grace notes", i + 1));
                             }
                             len += e.dur.len();
                             // Checked as we go so that sums from a hostile file stay small.

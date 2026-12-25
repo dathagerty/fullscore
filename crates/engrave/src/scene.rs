@@ -1,5 +1,5 @@
 use crate::font::{self, Face};
-use score::{DirectionId, Loc, Pitch};
+use score::{DirectionId, GraceId, Loc, Pitch};
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Pt {
@@ -32,7 +32,16 @@ impl Rect {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Elem {
     pub loc: Loc,
+    /// Set for a grace of the note at `loc`.
+    pub grace: Option<GraceId>,
     pub pitch: Option<Pitch>,
+}
+
+impl Elem {
+    /// A note of the event itself, or a rest.
+    pub fn new(loc: Loc, pitch: Option<Pitch>) -> Elem {
+        Elem { loc, grace: None, pitch }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -63,6 +72,17 @@ pub struct Scene {
 pub const MUSIC: f32 = 4.0;
 
 impl Scene {
+    /// Everything shrunk towards a point.
+    pub(crate) fn shrink(&mut self, to: Pt, k: f32) {
+        let near = |p: Pt| pt(to.x + (p.x - to.x) * k, to.y + (p.y - to.y) * k);
+        for i in &mut self.items {
+            match &mut i.shape {
+                Shape::Glyph { at, size, .. } => (*at, *size) = (near(*at), *size * k),
+                Shape::Quad(p) => *p = p.map(near),
+                Shape::Curve { p, thickness } => (*p, *thickness) = (p.map(near), *thickness * k),
+            }
+        }
+    }
     pub(crate) fn push(&mut self, shape: Shape, elem: Option<Elem>) {
         self.items.push(Item { shape, elem, direction: None });
     }

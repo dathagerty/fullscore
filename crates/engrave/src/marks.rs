@@ -311,15 +311,16 @@ impl Line<'_> {
         for u in self.unit_at(x0)..=self.unit_at(x1) {
             let e = &self.units[u].eng.staves[row];
             let at = |col: usize| self.x[u] + xs[u][col];
+            let place = |c: &Chord| at(c.col) + c.dx;
             for f in &e.lead {
                 let b = music_bounds(f.glyph);
                 cover(self.x[u] + f.x, self.x[u] + f.x + b.max.x, f.y + b.min.y, f.y + b.max.y);
             }
-            for c in e.chords.iter().flat_map(Chord::sides) {
-                cover(at(c.col) - c.left, at(c.col) + c.right, c.top(), c.bottom());
+            for c in e.chords.iter().flat_map(Chord::all) {
+                cover(place(c) - c.left, place(c) + c.right, c.top(), c.bottom());
                 for a in &c.accidentals {
                     let y = a.2 as f32 / 2.0;
-                    cover(at(c.col) + a.1, at(c.col), y - 1.4, y + 0.8);
+                    cover(place(c) + a.1, place(c), y - 1.4, y + 0.8);
                 }
             }
             for t in &e.tuplets {
@@ -466,6 +467,9 @@ impl Line<'_> {
         let mut continued = true;
         for (u, unit) in self.units.iter().enumerate() {
             for (i, c) in unit.eng.staves[row].chords.iter().enumerate().filter(|(_, c)| c.voice == voice) {
+                for (side, _) in c.grace_slurs.iter().enumerate().filter(|s| *s.1) {
+                    out.extend(self.grace_slur(row, (u, c), side == 1, xs));
+                }
                 if c.slur_end {
                     // An end with no start on this system came from the one before.
                     if open.is_some() || continued {
@@ -485,6 +489,41 @@ impl Line<'_> {
         }
     }
 
+    /// A slur between a note and the farthest of its graces on one side, on the side of the heads.
+    fn grace_slur(&self, row: usize, (u, c): (usize, &Chord), after: bool, xs: &[Vec<f32>]) -> Option<Slur> {
+        let mut graces = c.graces.iter().filter(|g| g.grace.is_some_and(|g| g.after == after));
+        let g = if after { graces.next_back() } else { graces.next() }?;
+        let over = !g.up;
+        let sign = if over { -1.0 } else { 1.0 };
+        let head = |c: &Chord| if over { c.heads.first() } else { c.heads.last() }.map(|h| h.pos as f32 / 2.0);
+        let x = |c: &Chord| self.x[u] + xs[u][c.col] + c.dx;
+        let small = pt(x(g) + HEAD * g.scale / 2.0, head(g)? + sign * 0.65);
+        // Beside the stem of the note, where it is in the way, rather than beyond the head.
+        let note = c.sides().last().filter(|_| after).unwrap_or(c);
+        let blocked = note.stem.is_some() && note.up == over;
+        let along = if !blocked { HEAD / 2.0 } else if after == over { HEAD + 0.2 } else { -0.2 };
+        let along = if blocked && after { HEAD * 0.75 } else { along };
+        let large = pt(x(note) + along, head(note)? + sign * if blocked { 0.6 } else { 0.8 });
+        let (start, end) = if after { (large, small) } else { (small, large) };
+        let w = end.x - start.x;
+        if !after && (end.y - start.y).abs() > w * 1.3 {
+            // Too steep for an arch: leave or arrive level with the outer head.
+            let drop = (end.y - start.y) * sign > 0.0;
+            let curve = if drop {
+                let end = pt(x(note) - 0.25, head(note)? + sign * 0.2);
+                let d = end.y - start.y;
+                [start, pt(start.x, start.y + d * 0.5), pt(start.x + (end.x - start.x) * 0.4, end.y), end]
+            } else {
+                let end = pt(x(note) - if blocked { 0.2 } else { -0.3 }, end.y);
+                let d = end.y - start.y;
+                [start, pt(start.x + (end.x - start.x) * 0.6, start.y + sign * 0.3), pt(end.x, start.y + d * 0.4), end]
+            };
+            return Some(Slur { row, curve });
+        }
+        let h = sign * (0.5 + w * 0.08).min(2.5);
+        Some(Slur { row, curve: [start, pt(start.x + w * 0.25, start.y + h), pt(end.x - w * 0.25, end.y + h), end] })
+    }
+
     fn slur(
         &self,
         row: usize,
@@ -495,10 +534,13 @@ impl Line<'_> {
     ) -> Option<Slur> {
         let (a, b) = (from.unwrap_or((0, 0)), to.unwrap_or((self.units.len() - 1, usize::MAX)));
         let mut under: Vec<(f32, &Chord)> = Vec::new();
+        let mut small: Vec<(f32, &Chord)> = Vec::new();
         for u in a.0..=b.0 {
             for (i, c) in self.units[u].eng.staves[row].chords.iter().enumerate() {
                 if (u, i) >= a && (u, i) <= b && c.voice == voice && !c.heads.is_empty() {
-                    under.extend(c.sides().map(|c| (self.x[u] + xs[u][c.col] + HEAD / 2.0, c)));
+                    let place = |c: &'_ Chord| self.x[u] + xs[u][c.col] + c.dx + HEAD * c.scale / 2.0;
+                    under.extend(c.sides().map(|c| (place(c), c)));
+                    small.extend(c.graces.iter().map(|c| (place(c), c)));
                 }
             }
         }
@@ -517,7 +559,7 @@ impl Line<'_> {
         // Raise the arch until it clears every note beneath it.
         while h < 12.0 {
             let p = curve(h);
-            let hits = under.iter().any(|(x, c)| {
+            let hits = under.iter().chain(&small).any(|(x, c)| {
                 let t = ((x - start.x) / w.max(0.1)).clamp(0.0, 1.0);
                 t > 0.02 && t < 0.98 && (bezier(&p, t).y - edge(c)) * sign < 0.0
             });
@@ -535,7 +577,7 @@ pub fn number_height(unit: &Unit, first: bool) -> f32 {
     if first {
         return 2.6;
     }
-    let notes = unit.eng.staves[0].chords.iter().filter(|c| c.col == 0).map(Chord::top);
+    let notes = unit.eng.staves[0].chords.iter().flat_map(Chord::all).filter(|c| c.col == 0).map(Chord::top);
     notes.fold(-0.4, f32::min).abs() + 0.4
 }
 

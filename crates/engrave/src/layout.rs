@@ -427,17 +427,17 @@ impl Layout {
                 let eng = &s.units[u].eng;
                 let xs = eng.xs(s.stretch);
                 for (staff, y) in eng.staves.iter().zip(&s.staff_y) {
-                    for c in staff.chords.iter().flat_map(Chord::sides) {
-                        let x = s.x[u] + xs[c.col];
+                    for c in staff.chords.iter().flat_map(Chord::all) {
+                        let x = s.x[u] + xs[c.col] + c.dx;
                         for h in &c.heads {
-                            let centre = pt(x + h.dx + HEAD / 2.0, y + h.pos as f32 / 2.0);
+                            let centre = pt(x + h.dx + HEAD * c.scale / 2.0, y + h.pos as f32 / 2.0);
                             // Vertical distance matters more: neighbours are half a space apart.
                             let d = ((centre.x - p.x) * 0.8).hypot(centre.y - p.y);
-                            offer(d, Elem { loc: c.loc(s.units[u].measure), pitch: Some(h.pitch) });
+                            offer(d, Elem { loc: c.loc(s.units[u].measure), grace: c.grace, pitch: Some(h.pitch) });
                         }
                         if let Some((_, ry)) = c.rest {
                             let d = (x + HEAD / 2.0 - p.x).hypot((y + ry - p.y).abs() * 0.7);
-                            offer(d, Elem { loc: c.loc(s.units[u].measure), pitch: None });
+                            offer(d, Elem::new(c.loc(s.units[u].measure), None));
                         }
                     }
                 }
@@ -484,11 +484,13 @@ impl Layout {
         let c = self.chords(row, e.loc.measure).iter().find(|c| c.voice == e.loc.voice && c.at == e.loc.at)?;
         let y = self.staff_top(e.loc.staff, e.loc.measure)?;
         let (s, u) = self.find(e.loc.measure)?;
-        let found = c.sides().find_map(|c| Some((c, c.heads.iter().find(|h| Some(h.pitch) == e.pitch)?)));
-        let x = s.x[u] + s.units[u].eng.xs(s.stretch)[found.map_or(c, |f| f.0).col];
+        let mine = c.all().filter(|c| c.grace == e.grace);
+        let found = { mine }.find_map(|c| Some((c, c.heads.iter().find(|h| Some(h.pitch) == e.pitch)?)));
+        let c = found.map_or(c, |f| f.0);
+        let x = s.x[u] + s.units[u].eng.xs(s.stretch)[c.col] + c.dx;
         let head = found.map(|f| f.1);
         let (dx, dy) = head.map_or((0.0, 2.0), |h| (h.dx, h.pos as f32 / 2.0));
-        Some(pt(x + dx + HEAD / 2.0, y + dy))
+        Some(pt(x + dx + HEAD * c.scale / 2.0, y + dy))
     }
 }
 

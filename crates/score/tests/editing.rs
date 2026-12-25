@@ -198,8 +198,8 @@ fn accidentals_carry_through_the_measure() {
     let mut doc = doc(1, (4, 4));
     doc.edit(|t| t.enter(at(0, 0, 1), d("1/4"), &[p("F#5")]));
     let line = p("F5").diatonic();
-    assert_eq!(doc.score().implied_alter(at(0, 1, 4), line, true), 1);
-    assert_eq!(doc.score().implied_alter(at(0, 0, 1), line, true), 0);
+    assert_eq!(doc.score().implied_alter(at(0, 1, 4), None, line, true), 1);
+    assert_eq!(doc.score().implied_alter(at(0, 0, 1), None, line, true), 0);
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":3"#, r#""version":4"#),
+        (r#""version":4"#, r#""version":5"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -378,8 +378,8 @@ fn a_tremolo_goes_on_over_the_barline_and_ends_with_the_note() {
 fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
-    for version in [r#""version":1"#, r#""version":2"#] {
-        let old = new.replacen(r#""version":3"#, version, 1);
+    for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#] {
+        let old = new.replacen(r#""version":4"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -400,6 +400,115 @@ fn impossible_marks_in_a_file_are_refused() {
         (r#""at":"1/2""#, r#""at":"-1/2""#),
         (r#""len":"3/4""#, r#""len":"0/1""#),
         (r#""tremolo":3"#, r#""tremolo":9"#),
+    ] {
+        assert!(good.contains(from), "{from}: {good}");
+        assert!(from_json(&good.replacen(from, to, 1)).is_err(), "{to}");
+    }
+}
+
+fn grace(dur: &str, pitches: &[&str]) -> Grace {
+    Grace { dur: d(dur), pitches: pitches.iter().map(|x| p(x)).collect() }
+}
+/// Pitches of the graces on one side of the event at a place.
+fn graces(doc: &Document, loc: Loc, after: bool) -> Vec<String> {
+    let name = |g: &Grace| g.pitches.iter().map(Pitch::to_string).collect::<Vec<_>>().join("+");
+    doc.score().event(loc).unwrap().graces(after).notes.iter().map(name).collect()
+}
+
+#[test]
+fn grace_notes_take_no_time_and_stay_with_their_note() {
+    let mut doc = doc(2, (4, 4));
+    doc.edit(|t| {
+        t.enter(at(0, 1, 2), d("1/4"), &[p("C5")]);
+        assert!(t.set_graces(at(0, 1, 2), false, |g| {
+            g.notes = vec![grace("1/16", &["B4"]), grace("1/16", &["E5", "D5", "D5"])];
+            g.slur = true;
+        }));
+        assert!(t.set_graces(at(0, 1, 2), true, |g| g.notes = vec![grace("1/16", &["B4"])]));
+        // A rest has nothing to lead to.
+        assert!(!t.set_graces(at(0, 0, 1), false, |g| g.notes = vec![grace("1/8", &["B4"])]));
+    });
+    assert_eq!(show(&doc, V1, 0), "r 1/2, C5 1/4, r 1/4 | -");
+    assert_eq!(graces(&doc, at(0, 1, 2), false), ["B4", "D5+E5"]);
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+
+    // Made longer than the measure, the note is led to at its start and left at its end.
+    doc.edit(|t| t.retime(at(0, 1, 2), d("1/1")));
+    assert_eq!(show(&doc, V1, 0), "r 1/2, C5~ 1/2 | C5 1/2, r 1/2");
+    assert_eq!((graces(&doc, at(0, 1, 2), false).len(), graces(&doc, at(0, 1, 2), true).len()), (2, 0));
+    assert_eq!((graces(&doc, at(1, 0, 1), false).len(), graces(&doc, at(1, 0, 1), true).len()), (0, 1));
+    doc.edit(|t| t.set_time(0, TimeSig::new(3, 4)));
+    assert_eq!(show(&doc, V1, 0), "r 1/2, C5~ 1/4 | C5~ 1/4, C5 1/2 | -");
+    assert_eq!((graces(&doc, at(0, 1, 2), false).len(), graces(&doc, at(1, 1, 4), true).len()), (2, 1));
+
+    // Copies and transposition take them along; silence takes them away.
+    let clip = doc.score().copy(&[V1], 0..1);
+    doc.edit(|t| t.paste(&clip, StaffId { part: 1, staff: 0 }, 1));
+    doc.edit(|t| t.transpose(&[V1], 0..2, Interval::new(1, 2)));
+    assert_eq!(graces(&doc, at(0, 1, 2), false), ["C#5", "E5+F#5"]);
+    assert_eq!(graces(&doc, Loc { staff: StaffId { part: 1, staff: 0 }, ..at(1, 1, 2) }, false), ["B4", "D5+E5"]);
+    doc.edit(|t| {
+        t.enter(at(0, 0, 1), d("1/4"), &[p("G4")]);
+        t.delete(at(0, 1, 2));
+    });
+    assert!(graces(&doc, at(0, 1, 2), false).is_empty());
+    doc.score().check().unwrap();
+}
+
+#[test]
+fn grace_notes_can_be_changed_one_at_a_time() {
+    let mut doc = doc(1, (4, 4));
+    let first = GraceId { after: false, index: 0 };
+    doc.edit(|t| {
+        t.enter(at(0, 0, 1), d("1/4"), &[p("C5")]);
+        t.set_graces(at(0, 0, 1), false, |g| {
+            g.slash = true;
+            g.notes = vec![grace("1/8", &["B4", "D5"])];
+        });
+        assert!(t.repitch_grace(at(0, 0, 1), first, p("D5"), p("A4")));
+        assert!(!t.repitch_grace(at(0, 0, 1), first, p("A4"), p("B4")), "it has that already");
+        assert!(!t.repitch_grace(at(0, 0, 1), GraceId { index: 1, ..first }, p("A4"), p("G4")));
+    });
+    assert_eq!(graces(&doc, at(0, 0, 1), false), ["A4+B4"]);
+    // Taking the last one away leaves nothing of the group's marks.
+    doc.edit(|t| t.set_graces(at(0, 0, 1), false, |g| g.notes[0].pitches.clear()));
+    assert_eq!(doc.score().event(at(0, 0, 1)).unwrap().before, Graces::default());
+    doc.undo();
+    assert_eq!(graces(&doc, at(0, 0, 1), false), ["A4+B4"]);
+}
+
+#[test]
+fn grace_notes_share_accidentals_with_the_measure() {
+    let mut doc = doc(1, (4, 4));
+    doc.edit(|t| {
+        t.enter(at(0, 0, 1), d("1/4"), &[p("G5")]);
+        t.enter(at(0, 1, 4), d("1/4"), &[p("G5")]);
+        t.set_graces(at(0, 0, 1), true, |g| g.notes = vec![grace("1/16", &["F#5"])]);
+        t.set_graces(at(0, 1, 4), false, |g| g.notes = vec![grace("1/16", &["F5"]), grace("1/16", &["A5"])]);
+    });
+    let implied = |loc, grace: Option<(bool, usize)>| {
+        let id = grace.map(|(after, index)| GraceId { after, index });
+        doc.score().implied_alter(loc, id, p("F5").diatonic(), true)
+    };
+    assert_eq!(implied(at(0, 0, 1), None), 0);
+    assert_eq!(implied(at(0, 0, 1), Some((true, 1))), 1);
+    assert_eq!(implied(at(0, 1, 4), Some((false, 0))), 1);
+    assert_eq!(implied(at(0, 1, 4), Some((false, 1))), 0);
+    assert_eq!(implied(at(0, 1, 4), None), 0);
+}
+
+#[test]
+fn impossible_grace_notes_in_a_file_are_refused() {
+    let mut doc = doc(1, (4, 4));
+    doc.edit(|t| {
+        t.enter(at(0, 0, 1), d("1/4"), &[p("C5")]);
+        t.set_graces(at(0, 0, 1), false, |g| g.notes = vec![grace("1/8", &["B4"])]);
+    });
+    let good = to_json(doc.score());
+    for (from, to) in [
+        (r#""pitches":["B4"]"#, r#""pitches":[]"#),
+        (r#"{"dur":"1/8","pitches""#, r#"{"dur":"1/8:3/2","pitches""#),
+        (r#""notes":[{"pitch":"C5"}],"#, ""),
     ] {
         assert!(good.contains(from), "{from}: {good}");
         assert!(from_json(&good.replacen(from, to, 1)).is_err(), "{to}");

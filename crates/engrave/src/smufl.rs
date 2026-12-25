@@ -12,6 +12,8 @@ pub const HAIRPIN: f32 = 0.16;
 pub const THIN_BAR: f32 = 0.16;
 pub const THICK_BAR: f32 = 0.5;
 pub const HEAD: f32 = 1.18;
+/// Size of grace notes.
+pub const GRACE: f32 = 0.65;
 
 pub const BRACE: char = '\u{E000}';
 pub const BRACKET_TOP: char = '\u{E003}';

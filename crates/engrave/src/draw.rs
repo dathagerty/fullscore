@@ -3,7 +3,7 @@
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::{Flow, Layout, NAME_SIZE, System, Unit};
 use crate::marks::{Above, HOOK, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height};
-use crate::measure::{Chord, StaffEng};
+use crate::measure::{Beam, Chord, StaffEng};
 use crate::scene::{Elem, MUSIC, Pt, Rect, Scene, Shape, pt};
 use crate::smufl::*;
 use score::*;
@@ -309,7 +309,7 @@ impl Layout {
                 let from = s.x[u] + xs[c.col] + (h.dx + music_bounds(h.glyph).max.x).max(dots);
                 // Chords split their ties up and down; single notes curve away from the stem.
                 let over = if c.heads.len() > 1 { (n as f32) < middle || (n as f32 == middle && !c.up) } else { !c.up };
-                let elem = Some(Elem { loc: c.loc(s.units[u].measure), pitch: Some(h.pitch) });
+                let elem = Some(Elem::new(c.loc(s.units[u].measure), Some(h.pitch)));
                 arc(from + 0.05, to - 0.05, y + h.pos as f32 / 2.0, over, elem, out);
             }
         }
@@ -370,29 +370,10 @@ fn draw_staff(e: &StaffEng, unit: &Unit, (x0, x1): (f32, f32), y: f32, xs: &[f32
         if let Some(o) = &c.other {
             strokes_between(c, o, (x0 + xs[c.col], x0 + xs[o.col]), y, out);
         }
+        draw_graces(c, unit.measure, x0, y, xs, out);
     }
-
     for b in &e.beams {
-        let stem_x = |i: usize| {
-            let c = &e.chords[b.chords[i]];
-            x0 + xs[c.col] + c.stem.as_ref().map_or(0.0, |s| s.dx)
-        };
-        let (a, z) = (stem_x(0), stem_x(b.chords.len() - 1));
-        let inward = if b.up { 1.0 } else { -1.0 };
-        let at = |x: f32| y + b.y.0 + (b.y.1 - b.y.0) * (x - a) / (z - a).max(0.01);
-        for (level, run, right) in &b.runs {
-            let half = STEM / 2.0;
-            let (l, r) = if run.len() > 1 {
-                (stem_x(run.start) - half, stem_x(run.end - 1) + half)
-            } else if *right {
-                (stem_x(run.start) - half, stem_x(run.start) + 1.1)
-            } else {
-                (stem_x(run.start) - 1.1, stem_x(run.start) + half)
-            };
-            let d = *level as f32 * BEAM_STEP * inward;
-            let t = BEAM * inward;
-            out.push(Shape::Quad([pt(l, at(l) + d), pt(r, at(r) + d), pt(r, at(r) + d + t), pt(l, at(l) + d + t)]), None);
-        }
+        draw_beam(b, &e.chords, |c| x0 + xs[c.col], y, out);
     }
 
     for t in &e.tuplets {
@@ -414,36 +395,81 @@ fn draw_staff(e: &StaffEng, unit: &Unit, (x0, x1): (f32, f32), y: f32, xs: &[f32
     }
 }
 
+/// `x` gives the place of a chord.
+fn draw_beam(b: &Beam, chords: &[Chord], x: impl Fn(&Chord) -> f32, y: f32, out: &mut Scene) {
+    let stem_x = |i: usize| {
+        let c = &chords[b.chords[i]];
+        x(c) + c.stem.as_ref().map_or(0.0, |s| s.dx)
+    };
+    let k = chords[b.chords[0]].scale;
+    let (a, z) = (stem_x(0), stem_x(b.chords.len() - 1));
+    let inward = if b.up { k } else { -k };
+    let at = |x: f32| y + b.y.0 + (b.y.1 - b.y.0) * (x - a) / (z - a).max(0.01);
+    for (level, run, right) in &b.runs {
+        let (half, stub) = (STEM / 2.0 * k, 1.1 * k);
+        let (l, r) = if run.len() > 1 {
+            (stem_x(run.start) - half, stem_x(run.end - 1) + half)
+        } else if *right {
+            (stem_x(run.start) - half, stem_x(run.start) + stub)
+        } else {
+            (stem_x(run.start) - stub, stem_x(run.start) + half)
+        };
+        let d = *level as f32 * BEAM_STEP * inward;
+        let t = BEAM * inward;
+        out.push(Shape::Quad([pt(l, at(l) + d), pt(r, at(r) + d), pt(r, at(r) + d + t), pt(l, at(l) + d + t)]), None);
+    }
+}
+
+fn draw_graces(c: &Chord, measure: usize, x0: f32, y: f32, xs: &[f32], out: &mut Scene) {
+    let place = |g: &Chord| x0 + xs[g.col] + g.dx;
+    for (i, g) in c.graces.iter().enumerate() {
+        let beamed = c.grace_beams.iter().any(|b| b.chords.contains(&i));
+        draw_chord(g, measure, place(g), y, beamed, out);
+        // A stroke rises through the first stem, across its flag or beam.
+        let (Some(id), Some(s)) = (g.grace, &g.stem) else { continue };
+        if id.index == 0 && c.slashed[usize::from(id.after)] {
+            let (sx, tip) = (place(g) + s.dx, y + s.tip);
+            let inward = if s.up { 1.0 } else { -1.0 };
+            let (low, high) = if beamed { (1.0, -0.35) } else { (1.55, 0.35) };
+            out.line(pt(sx - 0.6, tip + low * inward), pt(sx + 0.75, tip + high * inward), 0.11);
+        }
+    }
+    for b in &c.grace_beams {
+        draw_beam(b, &c.graces, place, y, out);
+    }
+}
+
 fn draw_chord(c: &Chord, measure: usize, x: f32, y: f32, beamed: bool, out: &mut Scene) {
     let loc = c.loc(measure);
-    let whole = Some(Elem { loc, pitch: c.heads.first().map(|h| h.pitch) });
+    let k = c.scale;
+    let whole = Some(Elem { loc, grace: c.grace, pitch: c.heads.first().map(|h| h.pitch) });
     for (a, b, ly) in &c.ledgers {
         out.hline(x + a, x + b, y + ly, LEDGER, None);
     }
     if let Some((g, ry)) = c.rest {
-        out.music(g, x, y + ry, 1.0, Some(Elem { loc, pitch: None }));
+        out.music(g, x, y + ry, 1.0, Some(Elem::new(loc, None)));
         // Whole and half rests moved off the staff need a line of their own.
         if matches!(c.dur.base, Base::Whole | Base::Half) && !(0.0..=4.0).contains(&ry) {
             out.hline(x - 0.4, x + 1.5, y + ry, LEDGER, None);
         }
     }
     for h in &c.heads {
-        let elem = Some(Elem { loc, pitch: Some(h.pitch) });
-        out.music(h.glyph, x + h.dx, y + h.pos as f32 / 2.0, 1.0, elem);
+        let elem = Some(Elem { loc, grace: c.grace, pitch: Some(h.pitch) });
+        out.music(h.glyph, x + h.dx, y + h.pos as f32 / 2.0, k, elem);
     }
     for (g, dx, pos) in &c.accidentals {
-        out.music(*g, x + dx, y + *pos as f32 / 2.0, 1.0, None);
+        out.music(*g, x + dx, y + *pos as f32 / 2.0, k, None);
     }
     for (dx, dy) in &c.dots {
-        out.music(DOT, x + dx, y + dy, 1.0, None);
+        out.music(DOT, x + dx, y + dy, k, None);
     }
     if let Some(st) = &c.stem {
         // Stop beamed stems just inside the beam.
         let inset = if !beamed { 0.0 } else if st.up { 0.1 } else { -0.1 };
         let (a, b) = (st.base.min(st.tip + inset), st.base.max(st.tip + inset));
-        out.vline(x + st.dx, y + a, y + b, STEM, whole);
+        out.vline(x + st.dx, y + a, y + b, STEM * k, whole);
         if let Some(f) = c.flag {
-            out.music(f, x + st.dx - STEM / 2.0, y + st.tip, 1.0, whole);
+            out.music(f, x + st.dx - STEM / 2.0 * k, y + st.tip, k, whole);
         }
     }
     for (g, dx, my) in &c.marks {
@@ -485,8 +511,8 @@ fn strokes_between(c: &Chord, o: &Chord, (x0, x1): (f32, f32), y: f32, out: &mut
 }
 
 /// A note or rest about to be written, with ledger lines, for previews. `at` is the left edge of
-/// the head and `pos` its half spaces below the top line.
-pub fn ghost(at: Pt, pos: i32, dur: Dur, is_rest: bool, alter: Option<i8>) -> Scene {
+/// the head and `pos` its half spaces below the top line. Grace notes are `small`.
+pub fn ghost(at: Pt, pos: i32, dur: Dur, is_rest: bool, alter: Option<i8>, small: bool) -> Scene {
     let mut out = Scene::default();
     let top = at.y - pos as f32 / 2.0;
     if is_rest {
@@ -496,12 +522,9 @@ pub fn ghost(at: Pt, pos: i32, dur: Dur, is_rest: bool, alter: Option<i8>) -> Sc
     }
     let glyph = head(dur.base);
     let width = music_bounds(glyph).max.x;
-    for p in (pos..=-2).chain(10..=pos).filter(|p| p % 2 == 0) {
-        out.hline(at.x - LEDGER_OVERHANG, at.x + width + LEDGER_OVERHANG, top + p as f32 / 2.0, LEDGER, None);
-    }
     out.music(glyph, at.x, at.y, 1.0, None);
     if dur.base.has_stem() {
-        let up = pos > 4;
+        let up = small || pos > 4;
         let (x, y) = if up { (at.x + width - STEM / 2.0, at.y - 3.5) } else { (at.x + STEM / 2.0, at.y + 3.5) };
         out.vline(x, y.min(at.y), y.max(at.y), STEM, None);
         if let Some(f) = flag(dur.base, up) {
@@ -515,6 +538,12 @@ pub fn ghost(at: Pt, pos: i32, dur: Dur, is_rest: bool, alter: Option<i8>) -> Sc
     if let Some(a) = alter {
         let g = accidental(a);
         out.music(g, at.x - music_bounds(g).max.x - 0.2, at.y, 1.0, None);
+    }
+    let k = if small { GRACE } else { 1.0 };
+    out.shrink(at, k);
+    for p in (pos..=-2).chain(10..=pos).filter(|p| p % 2 == 0) {
+        let over = LEDGER_OVERHANG * k;
+        out.hline(at.x - over, at.x + width * k + over, top + p as f32 / 2.0, LEDGER, None);
     }
     out
 }

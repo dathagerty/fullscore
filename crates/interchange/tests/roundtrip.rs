@@ -63,11 +63,10 @@ fn text_is_escaped() {
 
 #[test]
 fn what_cannot_be_kept_is_reported() {
-    let grace = "<note><grace/><pitch><step>D</step><octave>5</octave></pitch><voice>1</voice></note>";
     let wedge = "<direction><direction-type><wedge type=\"crescendo\"/></direction-type></direction>";
-    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{wedge}{grace}{}</measure>", note("C", 8, "whole", ""))).as_bytes()).unwrap();
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{wedge}{}</measure>", note("C", 8, "whole", "<lyric><text>la</text></lyric>"))).as_bytes()).unwrap();
     assert_eq!(i.lost.len(), 2);
-    assert!(i.lost.iter().any(|l| l.contains("grace")) && i.lost.iter().any(|l| l.contains("hairpin")));
+    assert!(i.lost.iter().any(|l| l.contains("lyrics")) && i.lost.iter().any(|l| l.contains("hairpin")));
     assert_eq!(i.score.parts[0].staves[0].measures[0].voices[0].len(), 1);
 }
 
@@ -290,4 +289,76 @@ fn endings_need_not_be_tidy() {
     let i = signs(["", &format!("@{unopened}"), &second, ""]);
     assert_eq!(i.score.playing_order(), [0, 1, 0, 2, 3]);
     assert_eq!(i.lost.len(), 1);
+}
+
+#[test]
+fn grace_notes_survive() {
+    let mut doc = Document::new(Score::new("", vec![instrument("harp").unwrap(), instrument("clarinet-bb").unwrap()], 3, TimeSig::new(4, 4), Key::new(0)));
+    let grace = |dur: &str, pitches: &[&str]| Grace {
+        dur: dur.parse().unwrap(),
+        pitches: pitches.iter().map(|p| p.parse().unwrap()).collect(),
+    };
+    doc.edit(|t| {
+        for (staff, voice) in [(0, 0), (0, 1), (1, 0)] {
+            for (part, measure) in [(0, 0), (0, 2), (1, 0)] {
+                if part == 1 && (staff, voice) != (0, 0) {
+                    continue;
+                }
+                for quarters in [0, 1, 3] {
+                    let loc = Loc { staff: StaffId { part, staff }, measure, voice, at: Frac::new(quarters, 4) };
+                    t.enter(loc, "1/4".parse().unwrap(), &["C5".parse().unwrap(), "G4".parse().unwrap()]);
+                    let slur = quarters != 1;
+                    t.set_graces(loc, false, |g| *g = Graces { notes: vec![grace("1/8", &["B4"])], slash: slur, slur });
+                    // In the middle of a measure, right before a rest or another grace, and at the end.
+                    let notes = vec![grace("1/16", &["F#4", "A4"]), grace("1/32.", &["Bb4"])];
+                    t.set_graces(loc, true, |g| *g = Graces { notes, slash: false, slur });
+                }
+            }
+        }
+        let at = |quarters| Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::new(quarters, 4) };
+        t.toggle_slur(at(0), at(3));
+    });
+    let i = back(doc.score());
+    assert_eq!(i.lost, Vec::<String>::new());
+    assert_eq!(&i.score, doc.score());
+}
+
+#[test]
+fn grace_notes_are_given_to_the_note_they_belong_to() {
+    let grace = |step: &str, attributes: &str, more: &str| {
+        format!("<note><grace {attributes}/><pitch><step>{step}</step><octave>5</octave></pitch><voice>1</voice><type>16th</type>{more}</note>")
+    };
+    let slur = |kind: &str| format!("<notations><slur type=\"{kind}\"/></notations>");
+    let rest = "<note><rest/><duration>2</duration><voice>1</voice></note>";
+    let read = |inner: &str| from_musicxml(doc(&format!("<measure number=\"1\">{START}{inner}</measure>")).as_bytes()).unwrap();
+    let shape = |i: &Import| -> Vec<(usize, usize)> {
+        let v = &i.score.parts[0].staves[0].measures[0].voices[0];
+        v.iter().map(|e| (e.before.notes.len(), e.after.notes.len())).collect()
+    };
+    // Usually to the next, and at the end of a measure to the last.
+    let half = |s: &str, more: &str| note(s, 4, "half", more);
+    let i = read(&format!("{}{}{}{}", grace("D", "slash=\"yes\"", ""), half("C", ""), half("D", ""), grace("E", "", "")));
+    assert_eq!((shape(&i), i.lost.len()), (vec![(1, 0), (0, 1)], 0));
+    let first = &i.score.parts[0].staves[0].measures[0].voices[0][0];
+    assert!(first.before.slash && first.before.notes[0].dur.to_string() == "1/16");
+    // Slurred from the note before, they go with that one instead.
+    let i = read(&format!("{}{}{}{}", half("C", &slur("start")), grace("D", "", ""), grace("E", "", &slur("stop")), half("D", "")));
+    assert_eq!((shape(&i), i.lost.len()), (vec![(0, 2), (0, 0)], 0));
+    assert!(i.score.parts[0].staves[0].measures[0].voices[0][0].after.slur);
+    // Before a rest, there is only the note before; and between rests there is none.
+    let i = read(&format!("{}{}{rest}{rest}", half("C", ""), grace("D", "", "")));
+    assert_eq!((shape(&i)[0], i.lost.len()), ((0, 1), 0));
+    let i = read(&format!("{rest}{}{rest}{}", grace("D", "", ""), half("C", "")));
+    assert_eq!(i.lost.len(), 1);
+}
+
+#[test]
+fn a_phrase_from_a_grace_note_is_kept() {
+    let slur = |kind: &str| format!("<notations><slur type=\"{kind}\"/></notations>");
+    let grace = format!("<note><grace/><pitch><step>D</step><octave>5</octave></pitch><voice>1</voice><type>eighth</type>{}</note>", slur("start"));
+    let inner = format!("{grace}{}{}", note("C", 4, "half", ""), note("D", 4, "half", &slur("stop")));
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{inner}</measure>")).as_bytes()).unwrap();
+    let v = &i.score.parts[0].staves[0].measures[0].voices[0];
+    assert!(v[0].before.slur && v[0].slur_start && v[1].slur_end);
+    assert_eq!(i.lost, Vec::<String>::new());
 }

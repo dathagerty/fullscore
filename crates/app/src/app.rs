@@ -416,12 +416,12 @@ impl App {
                 (Base::N32, '\u{ECAB}', "Thirty-second note (2)"),
                 (Base::N64, '\u{ECAD}', "Sixty-fourth note (1)"),
             ] {
-                if self.glyph(ui, ch, 30.0, self.ed.dur.base == base, true, name).clicked() {
+                if self.glyph(ui, ch, 30.0, self.ed.shown_dur().base == base, true, name).clicked() {
                     self.ed.set_base(base);
                 }
             }
             ui.separator();
-            if self.glyph(ui, '\u{E1E7}', 52.0, self.ed.dur.dots > 0, self.ed.dur.base != Base::N64, "Dotted (.)").clicked() {
+            if self.glyph(ui, '\u{E1E7}', 52.0, self.ed.shown_dur().dots > 0, self.ed.shown_dur().base != Base::N64, "Dotted (.)").clicked() {
                 self.ed.toggle_dot();
             }
             if self.glyph(ui, '\u{E883}', 46.0, self.ed.dur.tuplet.is_some(), true, "Triplet").clicked() {
@@ -444,6 +444,9 @@ impl App {
             ui.separator();
             if tool(ui, "Chord", self.ed.chord, writing).on_hover_text("Add notes to the chord instead of moving on").clicked() {
                 self.ed.chord = !self.ed.chord;
+            }
+            if tool(ui, "Grace", self.ed.grace, writing).on_hover_text("Write grace notes beside the notes already there (/)").clicked() {
+                self.ed.toggle_grace();
             }
             for v in 0..VOICES {
                 let on = self.ed.cursor.voice == v;
@@ -537,6 +540,7 @@ impl App {
             ui.add_enabled_ui(any, |ui| {
                 ui.menu_button("Text ⏷", |ui| tall(ui, |ui| self.words_menu(ui)));
                 ui.menu_button("Tremolo ⏷", |ui| self.tremolo_menu(ui));
+                ui.menu_button("Grace ⏷", |ui| self.grace_menu(ui));
             });
             ui.separator();
             ui.menu_button("Measure ⏷", |ui| tall(ui, |ui| self.measure_menu(ui)));
@@ -596,6 +600,31 @@ impl App {
         }
         if ui.button("No tremolo").clicked() {
             self.ed.tremolo(0);
+            ui.close();
+        }
+    }
+
+    fn grace_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(190.0);
+        if ui.button("Add before the note  (/)").clicked() {
+            self.ed.add_grace(false);
+            ui.close();
+        }
+        if ui.button("Add after the note").clicked() {
+            self.ed.add_grace(true);
+            ui.close();
+        }
+        let Some((_, _, g)) = self.ed.selected_graces() else { return };
+        let (mut slash, mut slur) = (g.slash, g.slur);
+        ui.separator();
+        if ui.checkbox(&mut slash, "Stroke through the stem").clicked() {
+            self.ed.change_graces(|g| g.slash = slash);
+        }
+        if ui.checkbox(&mut slur, "Slurred to the note").clicked() {
+            self.ed.change_graces(|g| g.slur = slur);
+        }
+        if ui.button("Remove them").clicked() {
+            self.ed.change_graces(|g| g.notes.clear());
             ui.close();
         }
     }
