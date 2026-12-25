@@ -1,6 +1,6 @@
 use crate::bank::{Bank, Patch};
 use crate::hall::Hall;
-use crate::stage::{Seat, lift, patch, seat, sustains};
+use crate::stage::{Seat, lift, patch, seat};
 use crate::voice::{BLOCK, Voice};
 use perform::{Manner, Performance};
 use std::collections::{HashMap, HashSet};
@@ -112,7 +112,7 @@ impl Player {
         self.next = self.what.notes.partition_point(|n| n.start < now - 1e-6);
         let what = self.what.clone();
         for n in &what.notes[..self.next] {
-            if n.end > now + 0.05 && sustains(&what.tracks[n.track], n.manner) {
+            if n.end > now + 0.05 && what.tracks[n.track].sustains(n.manner) {
                 self.start(n);
             }
         }
@@ -141,7 +141,7 @@ impl Player {
         let t = &self.what.tracks[n.track];
         let level = t.level.at(n.start.max(self.now)) + n.accent;
         let patch = &self.patches[&(n.track, n.manner)];
-        let follow = sustains(t, n.manner);
+        let follow = t.sustains(n.manner);
         let from = (follow && !patch.is_expressive()).then_some(level.max(1.0));
         let Seat { detune, gain, .. } = self.seats[n.track];
         let gain = gain * lift(t, n.manner);

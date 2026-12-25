@@ -21,11 +21,12 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
   fermatas, *pizz.* and *arco*, and mutes on trumpets. It starts from the selection, at any speed, for everyone or
   the part shown. Touch the score while it plays to go there. Any SoundFont file can replace the sounds.
 - PDF export of the score or any part, and MusicXML import and export. Import lists whatever it had to leave out.
+- MIDI export, with the score's barlines kept and its tempo marks, fermatas and dynamics as played.
 - Undo for everything, and automatic saving of the open score.
 
 ## What doesn't, yet
 
-- MIDI export and input, a mixer, hearing notes as they are written
+- MIDI input, a mixer, hearing notes as they are written
 - Muted sounds for strings, horns and trombones: they play unmuted
 - Lyrics, grace notes, trills and other ornaments, repeats
 - Unpitched percussion, tuplets other than triplets (imported ones are shown), more than two voices
@@ -70,14 +71,14 @@ Web, into `dist/`, which any static file server can host:
 | --- | --- |
 | `crates/score` | The score, every edit as a reversible operation, the file format |
 | `crates/engrave` | Spacing, beams, slurs, systems and pages; drawing as plain shapes; PDF |
-| `crates/interchange` | MusicXML |
+| `crates/interchange` | MusicXML, MIDI |
 | `crates/perform` | Turns a score into notes in seconds, with their loudness and manner of playing |
 | `crates/sound` | Plays those from SoundFont files: sampler, seating, room |
 | `crates/app` | The editor, using `egui` for windows and controls |
 
 Only measures that change are laid out again, so editing stays fast in long scores.
 
-`cargo test --workspace` runs the tests. `cargo run -p interchange --example convert -- in.mxl out.musicxml` converts a file
+`cargo test --workspace` runs the tests. `cargo run -p interchange --example convert -- in.mxl out.musicxml` (or `out.mid`) converts a file
 and prints what was lost. `cargo run --release -p sound --example render -- in.mxl sounds/orchestra.sf3 out.wav` plays one into
 a WAV file.
 

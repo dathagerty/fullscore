@@ -1510,6 +1510,7 @@ dependencies = [
 name = "interchange"
 version = "0.1.0"
 dependencies = [
+ "perform",
  "roxmltree",
  "score",
  "zip",

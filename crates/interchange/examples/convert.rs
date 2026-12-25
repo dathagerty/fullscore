@@ -1,4 +1,5 @@
-//! Reads a score and writes it back as MusicXML, printing what was lost.
+//! Reads a score and writes it back as MusicXML, or as MIDI if that is what `OUT` ends in,
+//! printing what was lost.
 //!
 //! `cargo run --example convert -- in.mxl out.musicxml`; `demo` as input uses the demonstration score.
 
@@ -15,6 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Whatever can be imported must also survive being saved.
     let again = score::from_json(&score::to_json(&score))?;
     assert!(again == score, "saving changed the score");
-    std::fs::write(to, interchange::to_musicxml(&score))?;
+    let out = if to.ends_with(".mid") { interchange::to_midi(&score) } else { interchange::to_musicxml(&score).into_bytes() };
+    std::fs::write(to, out)?;
     Ok(())
 }

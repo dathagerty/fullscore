@@ -67,6 +67,9 @@ fn decode(bytes: &[u8]) -> String {
 /// Finds and unpacks the score inside a compressed file.
 fn unpack(bytes: &[u8]) -> Result<String, ImportError> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(bad)?;
+    // An ordinary archive with a score in it will do as well as a real .mxl.
+    let bare = zip.file_names().find(|n| !n.contains("__MACOSX") && (n.ends_with(".musicxml") || n.ends_with(".xml")));
+    let bare = bare.filter(|_| zip.index_for_name("META-INF/container.xml").is_none()).map(str::to_owned);
     let mut entry = |name: &str| -> Result<String, ImportError> {
         let file = zip.by_name(name).map_err(|_| bad(format!("{name} is missing")))?;
         let mut out = Vec::new();
@@ -76,6 +79,9 @@ fn unpack(bytes: &[u8]) -> Result<String, ImportError> {
         }
         Ok(decode(&out))
     };
+    if let Some(name) = bare {
+        return entry(&name);
+    }
     let container = entry("META-INF/container.xml")?;
     let options = ParsingOptions { allow_dtd: true, ..Default::default() };
     let doc = Document::parse_with_options(&container, options).map_err(bad)?;

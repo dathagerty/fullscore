@@ -17,7 +17,7 @@ pub use score::Family;
 #[derive(Clone, PartialEq, Debug)]
 pub struct Track {
     pub staff: StaffId,
-    /// Catalog id and General MIDI program of the instrument.
+    /// Catalog id of the instrument, and its General MIDI program. See also [`Track::sound`].
     pub instrument: String,
     pub program: u8,
     pub family: Family,
@@ -25,6 +25,30 @@ pub struct Track {
     pub desk: usize,
     /// Loudness over time in seconds.
     pub level: Curve,
+}
+
+impl Track {
+    /// General MIDI program, zero-based, for a manner of playing.
+    pub fn sound(&self, manner: Manner) -> u8 {
+        match manner {
+            Manner::Pizzicato => 45,
+            Manner::Tremolo => 44,
+            Manner::Section => 48,
+            Manner::Muted if self.program == 56 => 59,
+            Manner::Solo | Manner::Muted => match &self.instrument[..] {
+                "violin" => 40,
+                "viola" => 41,
+                "cello" => 42,
+                "double-bass" => 43,
+                _ => self.program,
+            },
+        }
+    }
+
+    /// Whether held notes can swell and fade.
+    pub fn sustains(&self, manner: Manner) -> bool {
+        manner != Manner::Pizzicato && !matches!(self.family, Family::Percussion | Family::Keyboard)
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]

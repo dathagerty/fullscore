@@ -54,10 +54,21 @@ impl Clock {
         self.seconds(self.measures[measure.min(self.measures.len() - 1)] + at.to_f64())
     }
 
+    /// The place being played, in whole notes from the start.
+    pub fn whole(&self, seconds: f64) -> f64 {
+        let t = self.turns[self.turns.partition_point(|t| t.1 <= seconds).saturating_sub(1)];
+        t.0 + (seconds.max(0.0) - t.1) / t.2
+    }
+
+    /// Where the speed changes, in whole notes from the start, and the seconds a whole note takes
+    /// from there on. The first is at the start.
+    pub fn speeds(&self) -> impl Iterator<Item = (f64, f64)> {
+        self.turns.iter().map(|t| (t.0, t.2))
+    }
+
     /// The measure being played, and whole notes since its start.
     pub fn place(&self, seconds: f64) -> (usize, f64) {
-        let t = self.turns[self.turns.partition_point(|t| t.1 <= seconds).saturating_sub(1)];
-        let whole = t.0 + (seconds.max(0.0) - t.1) / t.2;
+        let whole = self.whole(seconds);
         let m = self.measures.partition_point(|m| *m <= whole).saturating_sub(1).min(self.measures.len() - 2);
         (m, (whole - self.measures[m]).min(self.measures[m + 1] - self.measures[m]))
     }

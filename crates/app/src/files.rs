@@ -36,7 +36,7 @@ mod platform {
     }
 
     pub fn open(tx: Sender<Reply>, ctx: eframe::egui::Context) {
-        pick("Scores", &[EXTENSION, "musicxml", "mxl", "xml"], tx, ctx);
+        pick("Scores", &[EXTENSION, "musicxml", "mxl", "xml", "json", "zip"], tx, ctx);
     }
 
     pub fn open_sounds(tx: Sender<Reply>, ctx: eframe::egui::Context) {

@@ -18,17 +18,58 @@
 <canvas id="score" aria-label="Fullscore score editor"></canvas>
 <p id="status" role="status">Opening the score…</p>
 <script type="module">
+  // claude.ai lets pages save only kinds of file it knows. Scores are JSON, which it does; others
+  // go inside a zip.
+  const saveThrough = async (host, name, bytes) => {
+    let file = { filename: name, data: new Blob([bytes]) };
+    if (name.endsWith(".fullscore")) file.filename += ".json";
+    else if (!name.endsWith(".pdf")) file = { filename: name + ".zip", data: zipped(name, bytes) };
+    try {
+      await host.save(file);
+      return file.filename === name ? undefined : `Saved as ${file.filename}, because claude.ai doesn't allow this kind of file by itself.`;
+    } catch (e) {
+      if (e?.code === "declined") return;
+      return `Couldn't save ${file.filename}: ${e?.message || e?.code || e}`;
+    }
+  };
+  // A zip archive holding one file as it is.
+  const zipped = (name, bytes) => {
+    let crc = -1;
+    for (const b of bytes) {
+      crc ^= b;
+      for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    const title = new TextEncoder().encode(name);
+    const now = new Date();
+    const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+    const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    // Each field as its size in bytes and its value.
+    const pack = (...fields) => {
+      const view = new DataView(new ArrayBuffer(fields.reduce((n, f) => n + f[0], 0)));
+      let at = 0;
+      for (const [size, value] of fields) {
+        size === 2 ? view.setUint16(at, value, true) : view.setUint32(at, value, true);
+        at += size;
+      }
+      return view.buffer;
+    };
+    // Version, flag for UTF-8 names, no compression, time, date, checksum, sizes, length of name.
+    const about = [[2, 20], [2, 0x800], [2, 0], [2, time], [2, date], [4, ~crc >>> 0], [4, bytes.length], [4, bytes.length], [2, title.length], [2, 0]];
+    const local = pack([4, 0x04034b50], ...about);
+    const entry = pack([4, 0x02014b50], [2, 20], ...about, [2, 0], [2, 0], [2, 0], [4, 0], [4, 0]);
+    const start = local.byteLength + title.length + bytes.length;
+    const end = pack([4, 0x06054b50], [2, 0], [2, 0], [2, 1], [2, 1], [4, entry.byteLength + title.length], [4, start], [2, 0]);
+    return new Blob([local, title, bytes, entry, title, end]);
+  };
   // The app hands over finished files here. Returns a message to show, or nothing.
   window.fullscoreSave = async (name, bytes) => {
     const type = name.endsWith(".pdf") ? "application/pdf"
-      : name.endsWith(".musicxml") ? "application/vnd.recordare.musicxml+xml" : "application/json";
+      : name.endsWith(".musicxml") ? "application/vnd.recordare.musicxml+xml"
+      : name.endsWith(".mid") ? "audio/midi" : "application/json";
     const blob = new Blob([bytes], { type });
     // Inside claude.ai, downloads go through the host page.
     const host = await window.claude?.use?.("downloads");
-    if (host) {
-      await host.save({ filename: name, data: blob });
-      return;
-    }
+    if (host) return await saveThrough(host, name, bytes);
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = name;

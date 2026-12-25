@@ -353,6 +353,10 @@ impl App {
             let name = files::file_name(&s.header.title, "musicxml");
             files::save(self.tx.clone(), ctx.clone(), name, interchange::to_musicxml(s).into_bytes());
         }
+        if ui.button("Export MIDI…").on_hover_text("For sequencers such as Logic, Cubase and GarageBand").clicked() {
+            let s = self.ed.score();
+            files::save(self.tx.clone(), ctx.clone(), files::file_name(&s.header.title, "mid"), interchange::to_midi(s));
+        }
         ui.separator();
         if ui.button("Title and composer…").clicked() {
             self.dialog = Dialog::Header(self.ed.score().header.clone());

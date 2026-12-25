@@ -1,12 +1,13 @@
 [package]
 name = "interchange"
-description = "Reads and writes MusicXML"
+description = "Reads and writes MusicXML, and writes MIDI"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
 [dependencies]
+perform.workspace = true
 score.workspace = true
 roxmltree = "0.21"
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }

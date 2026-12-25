@@ -57,12 +57,6 @@ pub fn lift(t: &Track, manner: Manner) -> f32 {
     }
 }
 
-/// Whether held notes can swell and fade.
-pub fn sustains(t: &Track, manner: Manner) -> bool {
-    use perform::Family::*;
-    manner != Manner::Pizzicato && !matches!(t.family, Percussion | Keyboard)
-}
-
 /// The sound for a manner of playing: the best the file has, down to plain General MIDI, so that
 /// any SoundFont will do.
 pub fn patch(bank: &Bank, t: &Track, manner: Manner) -> Patch {
@@ -75,14 +69,6 @@ pub fn patch(bank: &Bank, t: &Track, manner: Manner) -> Patch {
         ("double-bass", _) => 50,
         _ => 0,
     };
-    let p = u16::from(t.program);
-    let solo = match &t.instrument[..] {
-        "violin" => 40,
-        "viola" => 41,
-        "cello" => 42,
-        "double-bass" => 43,
-        _ => p,
-    };
     let mut wanted = Vec::new();
     let mut want = |bank: u16, program: u16| {
         if bank > 0 {
@@ -92,15 +78,10 @@ pub fn patch(bank: &Bank, t: &Track, manner: Manner) -> Patch {
         wanted.push((17, program));
         wanted.push((0, program));
     };
-    match manner {
-        Manner::Pizzicato => want(section, 45),
-        Manner::Tremolo => want(section, 44),
-        Manner::Section => want(section, 48),
-        Manner::Muted if p == 56 => want(0, 59),
-        _ => {}
-    }
-    want(0, solo);
-    want(0, p);
+    let many = matches!(manner, Manner::Pizzicato | Manner::Tremolo | Manner::Section);
+    want(if many { section } else { 0 }, t.sound(manner).into());
+    want(0, t.sound(Manner::Solo).into());
+    want(0, t.program.into());
     wanted.push((0, 0));
     let any = || bank.presets().next().map(|x| (x.0, x.1)).into_iter().collect::<Vec<_>>();
     bank.find(&wanted).or_else(|| bank.find(&any())).unwrap_or_default()

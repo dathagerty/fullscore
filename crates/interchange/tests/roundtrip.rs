@@ -198,3 +198,15 @@ fn odd_tuplets_can_be_saved_and_opened_again() {
     assert_eq!(s.parts[0].staves[0].measures[0].voices[0].len(), 17);
     assert_eq!(from_json(&to_json(&s)).unwrap(), s);
 }
+
+#[test]
+fn a_score_in_an_ordinary_zip_opens() {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let plain = zip::write::SimpleFileOptions::default();
+    for (name, text) in [("__MACOSX/._a.musicxml", "junk".to_string()), ("a.musicxml", to_musicxml(&demo()))] {
+        zip.start_file(name, plain).unwrap();
+        std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+    }
+    let i = from_musicxml(&zip.finish().unwrap().into_inner()).expect("opens");
+    assert_eq!(i.score.header, demo().header);
+}
