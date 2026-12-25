@@ -1,0 +1,16 @@
+[package]
+name = "sound"
+description = "Plays performances with sampled instruments from SoundFont files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+perform.workspace = true
+# Decodes the compressed samples of SF3 files.
+lewton = "0.10"
+
+[dev-dependencies]
+interchange.workspace = true
+score.workspace = true

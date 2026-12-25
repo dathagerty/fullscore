@@ -7,4 +7,4 @@ profile=${1:-release}
 cargo build -p fullscore --lib --target wasm32-unknown-unknown --profile "$profile" --target-dir target/web
 mkdir -p dist
 wasm-bindgen --target web --no-typescript --out-dir dist "target/web/wasm32-unknown-unknown/$profile/fullscore_app.wasm"
-cp web/index.html dist/
+cp web/index.html sounds/orchestra.sf3 dist/

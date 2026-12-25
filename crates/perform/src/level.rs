@@ -1,0 +1,151 @@
+use crate::Clock;
+use score::*;
+
+/// Loudness before any is marked: mezzo-forte.
+const USUAL: f32 = 80.0;
+/// How far a hairpin goes when nothing says where to.
+const STEP: f32 = 20.0;
+/// The most a written "cresc." is spread over, in whole notes.
+const LONGEST: f64 = 4.0;
+
+/// Loudness as it changes, from 1 to 127: straight lines between points, in seconds.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Curve(Vec<(f64, f32)>);
+
+pub fn loudness(d: Dynamic) -> f32 {
+    match d {
+        Dynamic::Ppp => 18.0,
+        Dynamic::Pp => 34.0,
+        Dynamic::P => 50.0,
+        Dynamic::Mp => 65.0,
+        Dynamic::Mf => USUAL,
+        Dynamic::F => 96.0,
+        Dynamic::Ff => 111.0,
+        Dynamic::Fff => 125.0,
+        Dynamic::Fp | Dynamic::Sf | Dynamic::Sfz => 96.0,
+    }
+}
+
+impl Curve {
+    pub fn at(&self, seconds: f64) -> f32 {
+        let i = self.0.partition_point(|p| p.0 <= seconds);
+        let Some(&(t0, v0)) = i.checked_sub(1).and_then(|i| self.0.get(i)) else { return self.0.first().map_or(USUAL, |p| p.1) };
+        let Some(&(t1, v1)) = self.0.get(i) else { return v0 };
+        if t1 <= t0 { v1 } else { v0 + (v1 - v0) * ((seconds - t0) / (t1 - t0)) as f32 }
+    }
+
+    pub(crate) fn new(score: &Score, staff: StaffId, clock: &Clock) -> Curve {
+        // A piano's two staves share the dynamics written between them.
+        let staves = score.parts[staff.part].staves.len();
+        let mut marks = Marks::read(score, staff);
+        for other in (0..staves).filter(|s| *s != staff.staff) {
+            if marks.set.is_empty() {
+                marks = Marks::read(score, StaffId { staff: other, ..staff });
+            }
+        }
+        marks.curve(clock)
+    }
+}
+
+/// Everything about loudness on one staff, in whole notes from the start.
+#[derive(Default)]
+struct Marks {
+    set: Vec<(f64, Dynamic)>,
+    /// Start, end, louder.
+    swells: Vec<(f64, f64, bool)>,
+}
+
+impl Marks {
+    fn read(score: &Score, staff: StaffId) -> Marks {
+        let mut out = Marks::default();
+        // Words say where a change begins, not how long it goes on.
+        let mut words: Vec<(f64, bool)> = Vec::new();
+        let mut start = Frac::ZERO;
+        for (m, info) in score.measures.iter().enumerate() {
+            let here = score.staff_measure(staff, m);
+            for voice in &here.voices {
+                out.set.extend(with_onsets(voice).filter_map(|(at, e)| Some(((start + at).to_f64(), e.dynamic?))));
+            }
+            for d in &here.directions {
+                let at = (start + d.at).to_f64();
+                match &d.kind {
+                    DirectionKind::Hairpin { shape, len } => {
+                        out.swells.push((at, at + len.to_f64(), *shape == Hairpin::Crescendo));
+                    }
+                    DirectionKind::Expression(t) | DirectionKind::Technique(t) => {
+                        words.extend(gradual(t).map(|louder| (at, louder)));
+                    }
+                }
+            }
+            start += info.len();
+        }
+        let end = start.to_f64();
+        // A mark such as sf passes without changing what follows.
+        out.set.retain(|s| !matches!(s.1, Dynamic::Sf | Dynamic::Sfz));
+        out.set.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let turns: Vec<f64> = out.set.iter().map(|s| s.0).chain(out.swells.iter().map(|s| s.0)).chain(words.iter().map(|w| w.0)).collect();
+        for (at, louder) in words {
+            let next = turns.iter().copied().filter(|t| *t > at).fold(end, f64::min);
+            out.swells.push((at, next.min(at + LONGEST), louder));
+        }
+        out.swells.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out
+    }
+
+    fn curve(&self, clock: &Clock) -> Curve {
+        let mut points: Vec<(f64, f32)> = Vec::new();
+        let mut now = USUAL;
+        let (mut set, mut swells) = (self.set.iter().peekable(), self.swells.iter().peekable());
+        points.push((0.0, now));
+        loop {
+            let (a, b) = (set.peek().map(|s| s.0), swells.peek().map(|s| s.0));
+            // At one moment, the dynamic comes first and the hairpin starts from it.
+            if a.is_some() && (b.is_none() || a <= b) {
+                let Some(&(at, d)) = set.next() else { break };
+                let t = clock.seconds(at);
+                points.push((t, now));
+                points.push((t, loudness(d)));
+                now = loudness(d);
+                if d == Dynamic::Fp {
+                    now = loudness(Dynamic::P);
+                    points.push((t + 0.12, loudness(d)));
+                    points.push((t + 0.3, now));
+                }
+            } else if let Some(&(from, to, louder)) = swells.next() {
+                // The dynamic it leads to may stand on the next note rather than right at its end.
+                let next = self.set.iter().find(|s| s.0 > from);
+                let to = next.map_or(to, |s| to.min(s.0));
+                let goal = next.filter(|s| s.0 <= to + 0.25).map(|s| if s.1 == Dynamic::Fp { 96.0 } else { loudness(s.1) });
+                let goal = goal.filter(|g| if louder { *g > now } else { *g < now });
+                let goal = goal.unwrap_or(if louder { now + STEP } else { now - STEP }).clamp(12.0, 126.0);
+                points.push((clock.seconds(from), now));
+                points.push((clock.seconds(to), goal));
+                now = goal;
+            } else {
+                break;
+            }
+        }
+        // Changes that ran into each other keep time order.
+        let mut latest = 0.0f64;
+        for p in &mut points {
+            latest = latest.max(p.0);
+            p.0 = latest;
+        }
+        Curve(points)
+    }
+}
+
+/// Whether words ask to get gradually louder or softer.
+fn gradual(text: &str) -> Option<bool> {
+    let starts = |ways: &[&str]| {
+        let text = text.to_lowercase();
+        text.split_whitespace().any(|w| ways.iter().any(|x| w.starts_with(x)))
+    };
+    if starts(&["dim", "decresc", "morendo", "calando"]) {
+        Some(false)
+    } else if starts(&["cresc"]) {
+        Some(true)
+    } else {
+        None
+    }
+}

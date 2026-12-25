@@ -1,0 +1,94 @@
+use score::*;
+
+/// Speed where the score gives none, in quarter notes per minute.
+const USUAL: f32 = 120.0;
+/// How much longer a note with a fermata lasts.
+const FERMATA: f64 = 2.0;
+
+/// Converts between places in the score and seconds.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Clock {
+    /// Where each measure starts, in whole notes, and the end of the last.
+    measures: Vec<f64>,
+    /// Places where the speed changes: whole notes from the start, seconds, and seconds per whole
+    /// note from there on.
+    turns: Vec<(f64, f64, f64)>,
+}
+
+impl Clock {
+    pub fn new(score: &Score) -> Clock {
+        let mut starts = vec![Frac::ZERO];
+        for m in &score.measures {
+            starts.push(starts[starts.len() - 1] + m.len());
+        }
+        // Speeds as marked, before fermatas.
+        let mut marks: Vec<(Frac, f64)> = Vec::new();
+        for (m, info) in score.measures.iter().enumerate() {
+            let quarters = info.tempo.as_ref().map(|t| t.quarters).filter(|q| q.is_finite() && *q > 0.0);
+            if let Some(q) = quarters.or((m == 0).then_some(USUAL)) {
+                marks.push((starts[m], 240.0 / f64::from(q.clamp(5.0, 1000.0))));
+            }
+        }
+        let holds = holds(score, &starts);
+        let mut places: Vec<Frac> = marks.iter().map(|m| m.0).chain(holds.iter().flat_map(|h| [h.0, h.1])).collect();
+        places.sort();
+        places.dedup();
+        let mut turns: Vec<(f64, f64, f64)> = Vec::with_capacity(places.len());
+        for p in places {
+            let pace = marks[marks.partition_point(|m| m.0 <= p) - 1].1;
+            let held = holds.iter().any(|h| h.0 <= p && p < h.1);
+            let at = p.to_f64();
+            let secs = turns.last().map_or(0.0, |t| t.1 + (at - t.0) * t.2);
+            turns.push((at, secs, if held { pace * FERMATA } else { pace }));
+        }
+        Clock { measures: starts.into_iter().map(Frac::to_f64).collect(), turns }
+    }
+
+    /// Seconds at a place given in whole notes from the start.
+    pub fn seconds(&self, whole: f64) -> f64 {
+        let t = self.turns[self.turns.partition_point(|t| t.0 <= whole).saturating_sub(1)];
+        t.1 + (whole - t.0) * t.2
+    }
+
+    pub fn seconds_at(&self, measure: usize, at: Frac) -> f64 {
+        self.seconds(self.measures[measure.min(self.measures.len() - 1)] + at.to_f64())
+    }
+
+    /// The measure being played, and whole notes since its start.
+    pub fn place(&self, seconds: f64) -> (usize, f64) {
+        let t = self.turns[self.turns.partition_point(|t| t.1 <= seconds).saturating_sub(1)];
+        let whole = t.0 + (seconds.max(0.0) - t.1) / t.2;
+        let m = self.measures.partition_point(|m| *m <= whole).saturating_sub(1).min(self.measures.len() - 2);
+        (m, (whole - self.measures[m]).min(self.measures[m + 1] - self.measures[m]))
+    }
+
+    /// Seconds from the first barline to the last.
+    pub fn length(&self) -> f64 {
+        self.seconds(self.measures[self.measures.len() - 1])
+    }
+}
+
+/// Stretches held by a fermata in any part. Where several start together, the shortest is held.
+fn holds(score: &Score, starts: &[Frac]) -> Vec<(Frac, Frac)> {
+    let mut out: Vec<(Frac, Frac)> = Vec::new();
+    for staff in score.staff_ids() {
+        for (m, start) in starts[..score.measures.len()].iter().enumerate() {
+            for voice in 0..VOICES {
+                for (at, e) in with_onsets(score.voice(staff, m, voice)) {
+                    if e.artics.contains(&Articulation::Fermata) {
+                        out.push((*start + at, *start + at + e.dur.len()));
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    // Holding more than one note of a stretch would hold the whole of it more than once.
+    let mut kept: Vec<(Frac, Frac)> = Vec::new();
+    for h in out {
+        if kept.last().is_none_or(|k| h.0 >= k.1) {
+            kept.push(h);
+        }
+    }
+    kept
+}

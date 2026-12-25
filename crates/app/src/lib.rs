@@ -5,6 +5,7 @@ mod canvas;
 mod editor;
 mod files;
 mod paint;
+mod playback;
 mod theme;
 
 pub use app::App;

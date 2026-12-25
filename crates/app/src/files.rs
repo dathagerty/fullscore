@@ -15,6 +15,10 @@ pub fn read(bytes: &[u8]) -> Result<(Score, Vec<String>), String> {
     interchange::from_musicxml(bytes).map(|i| (i.score, i.lost)).map_err(|e| e.to_string())
 }
 
+pub fn is_soundfont(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"sfbk")
+}
+
 /// What came back from a file dialog, possibly much later.
 pub enum Reply {
     Opened { name: String, bytes: Vec<u8> },
@@ -32,9 +36,17 @@ mod platform {
     }
 
     pub fn open(tx: Sender<Reply>, ctx: eframe::egui::Context) {
+        pick("Scores", &[EXTENSION, "musicxml", "mxl", "xml"], tx, ctx);
+    }
+
+    pub fn open_sounds(tx: Sender<Reply>, ctx: eframe::egui::Context) {
+        pick("SoundFonts", &["sf2", "sf3"], tx, ctx);
+    }
+
+    fn pick(what: &'static str, extensions: &'static [&str], tx: Sender<Reply>, ctx: eframe::egui::Context) {
         // On its own thread, so that the window keeps painting behind the dialog.
         std::thread::spawn(move || {
-            let Some(path) = rfd::FileDialog::new().add_filter("Scores", &[EXTENSION, "musicxml", "mxl", "xml"]).pick_file() else { return };
+            let Some(path) = rfd::FileDialog::new().add_filter(what, extensions).pick_file() else { return };
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let _ = tx.send(match std::fs::read(&path) {
                 Ok(bytes) => Reply::Opened { name, bytes },
@@ -89,6 +101,11 @@ mod platform {
         });
     }
 
+    /// Browsers on phones hide files of kinds they don't know, so any may be picked.
+    pub fn open_sounds(tx: Sender<Reply>, ctx: eframe::egui::Context) {
+        open(tx, ctx);
+    }
+
     pub fn save(tx: Sender<Reply>, ctx: eframe::egui::Context, name: String, bytes: Vec<u8>) {
         wasm_bindgen_futures::spawn_local(async move {
             let message = match offer(&name, &bytes).await {
@@ -103,7 +120,7 @@ mod platform {
     }
 }
 
-pub use platform::{dropped, open, save};
+pub use platform::{dropped, open, open_sounds, save};
 
 fn reply(f: &DroppedFileHandle, bytes: Result<Vec<u8>, String>) -> Reply {
     let name = f.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

@@ -30,6 +30,9 @@ impl Frac {
     pub fn den(self) -> i64 {
         self.den
     }
+    pub fn to_f64(self) -> f64 {
+        self.num as f64 / self.den as f64
+    }
     pub fn to_f32(self) -> f32 {
         self.num as f32 / self.den as f32
     }

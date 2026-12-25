@@ -2,6 +2,7 @@
 
 use crate::editor::{Editor, Paper, Selection};
 use crate::paint::{Camera, Painter};
+use crate::playback::Playhead;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Ui, pos2, vec2};
 use engrave::{Layout, Pt, Scene};
@@ -34,6 +35,8 @@ pub struct Canvas {
     touch: bool,
     /// Bring the cursor into view on the next frame.
     pub reveal: bool,
+    /// Keep the playing position in view. Off once the user has moved it out.
+    pub follow: bool,
     pub painter: Painter,
     mesh: Option<(MeshKey, Arc<Mesh>)>,
 }
@@ -69,6 +72,7 @@ impl Default for Canvas {
             tap: None,
             touch: false,
             reveal: false,
+            follow: false,
             painter: Painter::default(),
             mesh: None,
         }
@@ -125,7 +129,7 @@ impl Canvas {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, ed: &mut Editor) {
+    pub fn show(&mut self, ui: &mut Ui, ed: &mut Editor, playhead: Option<Playhead>) {
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Score"));
@@ -136,6 +140,9 @@ impl Canvas {
         if self.reveal {
             self.reveal = false;
             self.bring_into_view(ed, width, rect);
+        }
+        if let Some(p) = playhead.filter(|p| p.moving) {
+            self.turn_to(ed, width, rect, p);
         }
         self.clamp(ed.layout(width), rect);
 
@@ -177,6 +184,11 @@ impl Canvas {
         if ed.writing {
             self.cursor(&painter, ed, width, cam);
         }
+        if let Some(line) = playhead.and_then(|p| ed.layout(width).line_at(p.measure, p.at)) {
+            let line = Rect::from_min_max(cam.to_screen(line.min), cam.to_screen(line.max));
+            painter.rect_filled(line.expand2(vec2(5.0, 0.0)), 5.0, theme::PLAYING.gamma_multiply(0.18));
+            painter.rect_filled(line.expand2(vec2(1.25, 0.0)), 1.0, theme::PLAYING);
+        }
         if let Some(t) = hover {
             self.ghost(&painter, ed, cam, pixel, t);
         }
@@ -216,6 +228,9 @@ impl Canvas {
     }
 
     fn pan(&mut self, by: egui::Vec2) {
+        if by != egui::Vec2::ZERO {
+            self.follow = false;
+        }
         self.offset.x -= by.x / self.zoom;
         self.offset.y -= by.y / self.zoom;
     }
@@ -349,6 +364,30 @@ impl Canvas {
         }
         if y < self.offset.y + 4.0 || y > self.offset.y + h - 9.0 {
             self.offset.y = y - h * 0.4;
+        }
+    }
+
+    /// Turns the page when playing reaches the edge of the window.
+    fn turn_to(&mut self, ed: &mut Editor, width: f32, rect: Rect, p: Playhead) {
+        let gutter = if ed.wraps() { 0.0 } else { GUTTER / self.zoom };
+        let one_system = !ed.wraps() && ed.paper == Paper::Scroll;
+        let Some(line) = ed.layout(width).line_at(p.measure, p.at) else { return };
+        let (w, h) = (rect.width() / self.zoom, rect.height() / self.zoom);
+        let x = line.min.x - self.offset.x;
+        let (top, bottom) = (line.min.y - self.offset.y, line.max.y - self.offset.y);
+        let across = (gutter..w).contains(&x);
+        // A system taller than the window is in view when it fills most of it.
+        let down = bottom.min(h) - top.max(0.0) >= (bottom - top).min(h * 0.6) - 0.01;
+        if across && (down || one_system) {
+            self.follow = true;
+        } else if !self.follow {
+            return;
+        }
+        if !ed.wraps() && (x < gutter || x > w - (w * 0.06).min(4.0)) {
+            self.offset.x = line.min.x - gutter - (w - gutter) * 0.1;
+        }
+        if !one_system && !down {
+            self.offset.y = line.min.y - 3.0;
         }
     }
 

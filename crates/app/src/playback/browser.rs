@@ -1,0 +1,261 @@
+//! Sound through Web Audio. There is no thread to work in, so sounds are unpacked and music is
+//! rendered a little at a time: on every frame, and whenever a piece has finished sounding, which
+//! keeps playing going while the page is hidden.
+
+use super::{LEAD, Start, Status};
+use eframe::egui::Context;
+use sound::{Bank, Need, Player};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{AddEventListenerOptions, AudioContext, AudioContextState, GainNode};
+
+/// Seconds rendered ahead of what is heard: enough to ride out a slow frame.
+const AHEAD: f64 = 0.4;
+/// Frames in each piece handed to the browser.
+const PIECE: usize = 4096;
+/// Seconds the browser's sound is kept running after stopping.
+const KEEP: f64 = 1.0;
+
+pub fn read_sounds(tx: Sender<Result<Bank, String>>, ctx: Context) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let read = fetch("./orchestra.sf3").await.map_err(|()| "Couldn't fetch the sounds. Check the connection and try again.".to_string());
+        let _ = tx.send(read.and_then(|b| Bank::new(b).map_err(|e| e.to_string())));
+        ctx.request_repaint();
+    });
+}
+
+async fn fetch(path: &str) -> Result<Vec<u8>, ()> {
+    let window = web_sys::window().ok_or(())?;
+    let r: web_sys::Response = JsFuture::from(window.fetch_with_str(path)).await.map_err(drop)?.dyn_into().map_err(drop)?;
+    if !r.ok() {
+        return Err(());
+    }
+    let body = JsFuture::from(r.array_buffer().map_err(drop)?).await.map_err(drop)?;
+    Ok(js_sys::Uint8Array::new(&body).to_vec())
+}
+
+fn seconds() -> f64 {
+    js_sys::Date::now() / 1000.0
+}
+
+pub struct Output(Rc<RefCell<Desk>>);
+
+#[derive(Default)]
+struct Desk {
+    audio: Option<AudioContext>,
+    playing: Option<Playing>,
+    speed: f64,
+    /// Called when a piece ends.
+    next: Option<Closure<dyn FnMut()>>,
+    idle: Option<f64>,
+}
+
+struct Playing {
+    bank: Arc<Bank>,
+    player: Player,
+    needs: VecDeque<Need>,
+    from: f64,
+    begun: bool,
+    volume: GainNode,
+    /// When everything handed over so far will have been heard, by the browser's sound clock.
+    until: f64,
+    /// When pieces start, their place in the performance, and speed.
+    marks: VecDeque<(f64, f64, f64)>,
+}
+
+impl Output {
+    pub fn new() -> Output {
+        let desk = Rc::new(RefCell::new(Desk { speed: 1.0, ..Default::default() }));
+        let weak = Rc::downgrade(&desk);
+        desk.borrow_mut().next = Some(Closure::new(move || {
+            if let Some(d) = weak.upgrade()
+                && let Ok(mut d) = d.try_borrow_mut()
+            {
+                d.work(4.0);
+            }
+        }));
+        // Browsers let sound begin only while handling a touch or key, which is long over when a
+        // frame is drawn. So it is opened with the first touch, and rests until wanted.
+        let weak = Rc::downgrade(&desk);
+        let unlock = Closure::<dyn FnMut()>::new(move || {
+            if let Some(d) = weak.upgrade()
+                && let Ok(mut d) = d.try_borrow_mut()
+            {
+                d.unlock();
+            }
+        });
+        if let Some(w) = web_sys::window() {
+            let options = AddEventListenerOptions::new();
+            options.set_capture(true);
+            options.set_passive(true);
+            for event in ["pointerup", "touchend", "keydown"] {
+                let _ = w.add_event_listener_with_callback_and_add_event_listener_options(event, unlock.as_ref().unchecked_ref(), &options);
+            }
+        }
+        unlock.forget();
+        Output(desk)
+    }
+
+    pub fn start(&mut self, s: Start) -> Result<(), String> {
+        let mut d = self.0.borrow_mut();
+        d.unlock();
+        let audio = d.audio.clone().ok_or("This browser can't play sound.")?;
+        d.idle = None;
+        session("playback");
+        let _ = audio.resume();
+        let volume = audio.create_gain().map_err(|_| "This browser can't play sound.")?;
+        let _ = volume.connect_with_audio_node(&audio.destination());
+        let mut player = Player::new(s.bank.clone(), s.what, audio.sample_rate());
+        player.hear(|t| s.heard[t]);
+        player.set_speed(s.speed);
+        d.speed = s.speed;
+        let needs = player.needs(s.from).into();
+        d.playing = Some(Playing { bank: s.bank, player, needs, from: s.from, begun: false, volume, until: 0.0, marks: VecDeque::new() });
+        Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        let mut d = self.0.borrow_mut();
+        let Some(p) = d.playing.take() else { return };
+        d.idle = Some(seconds());
+        if let Some(a) = &d.audio {
+            // Pieces already handed over go quiet, without a click.
+            let (gain, t) = (p.volume.gain(), a.current_time());
+            let _ = gain.set_value_at_time(1.0, t);
+            let _ = gain.linear_ramp_to_value_at_time(0.0, t + 0.03);
+        }
+    }
+
+    pub fn set_speed(&mut self, speed: f64) {
+        let mut d = self.0.borrow_mut();
+        d.speed = speed;
+        if let Some(p) = &mut d.playing {
+            p.player.set_speed(speed);
+        }
+    }
+
+    pub fn status(&mut self) -> Status {
+        let mut d = self.0.borrow_mut();
+        d.work(4.0);
+        let Desk { audio: Some(audio), playing: Some(p), .. } = &mut *d else { return Status::Preparing };
+        let number = |name: &str| js_sys::Reflect::get(audio, &name.into()).ok().and_then(|v| v.as_f64()).filter(|v| v.is_finite());
+        let late = number("outputLatency").filter(|v| *v > 0.0).or_else(|| number("baseLatency")).unwrap_or(0.0);
+        let t = audio.current_time() - late;
+        if p.begun && p.player.is_finished() && t > p.until {
+            return Status::Finished;
+        }
+        while p.marks.get(1).is_some_and(|m| m.0 <= t) {
+            p.marks.pop_front();
+        }
+        match p.marks.front() {
+            Some((when, at, speed)) => Status::At(at + (t - when).max(0.0) * speed),
+            None => Status::Preparing,
+        }
+    }
+
+    /// Suspends the browser's sound when it has not been needed for a while.
+    pub fn rest(&mut self, ctx: &Context) {
+        let mut d = self.0.borrow_mut();
+        let Some(since) = d.idle else { return };
+        if seconds() - since >= KEEP {
+            d.idle = None;
+            session("auto");
+            if let Some(a) = &d.audio {
+                let _ = a.suspend();
+            }
+        } else {
+            ctx.request_repaint_after_secs(KEEP as f32);
+        }
+    }
+}
+
+/// Tells an iPhone or iPad whether this is music, to be heard even with the ring switch off.
+fn session(kind: &str) {
+    let Some(w) = web_sys::window() else { return };
+    let get = |o: &JsValue, k: &str| js_sys::Reflect::get(o, &k.into()).ok().filter(|v| v.is_object());
+    if let Some(s) = get(&w, "navigator").and_then(|n| get(&n, "audioSession")) {
+        let _ = js_sys::Reflect::set(&s, &"type".into(), &kind.into());
+    }
+}
+
+impl Desk {
+    fn unlock(&mut self) {
+        match &self.audio {
+            None => {
+                let Ok(a) = AudioContext::new() else { return };
+                let _ = a.resume();
+                self.audio = Some(a);
+                self.idle = Some(seconds());
+            }
+            // A phone call or another app may have taken the sound away.
+            Some(a) if self.playing.is_some() && a.state() != AudioContextState::Running => {
+                let _ = a.resume();
+            }
+            _ => {}
+        }
+    }
+
+    /// Unpacks sounds for about this many milliseconds, or as long as it takes for those needed
+    /// at once, and renders what is due.
+    fn work(&mut self, spare: f64) {
+        let Desk { audio: Some(audio), playing: Some(p), next: Some(next), .. } = self else { return };
+        let began = js_sys::Date::now();
+        let spent = || js_sys::Date::now() - began;
+        if !p.begun {
+            while p.needs.front().is_some_and(|n| n.at <= p.from + LEAD) {
+                if spent() > 25.0 {
+                    return;
+                }
+                p.unpack();
+            }
+            p.player.seek(p.from);
+            p.begun = true;
+            p.until = audio.current_time() + 0.05;
+        }
+        let soon = p.player.now() + self.speed;
+        while p.needs.front().is_some_and(|n| n.at <= soon) {
+            p.unpack();
+        }
+        while p.until - audio.current_time() < AHEAD && !p.player.is_finished() {
+            // After falling behind, go on from now.
+            p.until = p.until.max(audio.current_time() + 0.01);
+            let at = p.player.now();
+            let Some(length) = p.hand_over(audio, next) else { return };
+            p.marks.push_back((p.until, at, self.speed));
+            p.until += length;
+        }
+        while spent() < spare && !p.needs.is_empty() {
+            p.unpack();
+        }
+    }
+}
+
+impl Playing {
+    fn unpack(&mut self) {
+        if let Some(n) = self.needs.pop_front() {
+            self.bank.unpack(n.sample);
+        }
+    }
+
+    /// Renders one piece and schedules it. Returns its length in seconds.
+    fn hand_over(&mut self, audio: &AudioContext, next: &Closure<dyn FnMut()>) -> Option<f64> {
+        let mut frames = [[0.0f32; 2]; PIECE];
+        self.player.render(&mut frames);
+        let buffer = audio.create_buffer(2, PIECE as u32, audio.sample_rate()).ok()?;
+        for side in 0..2 {
+            let one: Vec<f32> = frames.iter().map(|f| f[side]).collect();
+            buffer.copy_to_channel(&one, side as i32).ok()?;
+        }
+        let source = audio.create_buffer_source().ok()?;
+        source.set_buffer(Some(&buffer));
+        source.connect_with_audio_node(&self.volume).ok()?;
+        source.add_event_listener_with_callback("ended", next.as_ref().unchecked_ref()).ok()?;
+        source.start_with_when(self.until).ok()?;
+        Some(buffer.duration())
+    }
+}

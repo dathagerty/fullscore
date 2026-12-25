@@ -5,7 +5,7 @@ model, engraving engine and renderer.
 
 Your music stays yours: no account, no server, an [open file format](docs/file-format.md), and MusicXML in and out.
 
-**Status: early prototype.** You can write, edit, lay out and print a score. There is no playback yet.
+**Status: early prototype.** You can write, edit, lay out, print and hear a score.
 
 ## What works
 
@@ -17,12 +17,15 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Hairpins, playing instructions and expression text over any selection, on every selected staff that plays; tremolos on one
   note or between two.
 - Continuous score, wrapped parts for small screens, and pages as they will print.
+- Playback with sampled orchestral sounds, following dynamics, hairpins, articulations, slurs, tremolos, tempo marks,
+  fermatas, and words such as *pizz.*, *arco* and *con sord.* It starts from the selection, at any speed, for everyone or
+  the part shown. Touch the score while it plays to go there. Any SoundFont file can replace the sounds.
 - PDF export of the score or any part, and MusicXML import and export. Import lists whatever it had to leave out.
 - Undo for everything, and automatic saving of the open score.
 
 ## What doesn't, yet
 
-- Playback and MIDI
+- MIDI export and input, a mixer, hearing notes as they are written
 - Lyrics, grace notes, trills and other ornaments, repeats
 - Unpitched percussion, tuplets other than triplets (imported ones are shown), more than two voices
 - Hiding empty staves, warning signatures at line ends, manual layout adjustment
@@ -34,7 +37,8 @@ Desktop, with a current stable Rust:
 
     cargo run --release -p fullscore
 
-On Linux this also needs `libxkbcommon-x11` (X11 only) and a Vulkan or OpenGL driver.
+On Linux this also needs ALSA's development files (`libasound2-dev` or `alsa-lib-devel`) to build, and
+`libxkbcommon-x11` (X11 only) and a Vulkan or OpenGL driver to run.
 
 Web, into `dist/`, which any static file server can host:
 
@@ -46,6 +50,7 @@ Web, into `dist/`, which any static file server can host:
 
 | Key | Does |
 | --- | --- |
+| Space | Play, pause |
 | `N` / `Esc` | Start / stop writing |
 | `1`–`7` | 64th note to whole note |
 | `A`–`G` | Write a note; with Shift, add it to the chord |
@@ -65,18 +70,28 @@ Web, into `dist/`, which any static file server can host:
 | `crates/score` | The score, every edit as a reversible operation, the file format |
 | `crates/engrave` | Spacing, beams, slurs, systems and pages; drawing as plain shapes; PDF |
 | `crates/interchange` | MusicXML |
+| `crates/perform` | Turns a score into notes in seconds, with their loudness and manner of playing |
+| `crates/sound` | Plays those from SoundFont files: sampler, seating, room |
 | `crates/app` | The editor, using `egui` for windows and controls |
 
 Only measures that change are laid out again, so editing stays fast in long scores.
 
 `cargo test --workspace` runs the tests. `cargo run -p interchange --example convert -- in.mxl out.musicxml` converts a file
-and prints what was lost.
+and prints what was lost. `cargo run --release -p sound --example render -- in.mxl sounds/orchestra.sf3 out.wav` plays one into
+a WAV file.
 
 ## License
 
-MIT; see [LICENSE](LICENSE). The fonts have their own license, below.
+MIT; see [LICENSE](LICENSE). The fonts and sounds have their own licenses, below.
 
 ## Fonts
 
 [Bravura](https://github.com/steinbergmedia/bravura) and Old Standard, both under the SIL Open Font License; see
 `assets/fonts`.
+
+## Sounds
+
+`sounds/orchestra.sf3` is a small selection from [MuseScore_General](https://musescore.org/en/handbook/3/soundfonts-and-sfz-files)
+by S. Christian Collins, made by `tools/trim-sounds.py`. It builds on Frank Wen's Fluid R3 and on strings from Versilian
+Studios' Chamber Orchestra. MIT, with parts in the public domain; see [sounds/LICENSE](sounds/LICENSE). The full font also
+works, and sounds better still.

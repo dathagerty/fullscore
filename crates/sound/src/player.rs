@@ -1,0 +1,233 @@
+use crate::bank::{Bank, Patch};
+use crate::hall::Hall;
+use crate::stage::{Seat, lift, patch, seat, sustains};
+use crate::voice::{BLOCK, Voice};
+use perform::{Manner, Performance};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// Most samples sounding at once. A tutti with doubled strings uses about half of this.
+const VOICES: usize = 320;
+/// Overall loudness, set so that a full orchestra playing fff just reaches the limiter.
+const MASTER: f32 = 0.45 / 32768.0;
+/// How long the room rings on after the last note, in seconds.
+const TAIL: f32 = 2.0;
+
+/// Plays a performance, from anywhere, at any speed.
+pub struct Player {
+    bank: Arc<Bank>,
+    what: Arc<Performance>,
+    rate: f32,
+    /// Place in the performance, in its own seconds.
+    now: f64,
+    speed: f64,
+    /// Index of the next note to start.
+    next: usize,
+    seats: Vec<Seat>,
+    patches: HashMap<(usize, Manner), Arc<Patch>>,
+    heard: Vec<bool>,
+    master: f32,
+    voices: Vec<Sounding>,
+    hall: Hall,
+    limit: f32,
+    block: [[f32; 2]; BLOCK],
+    /// The block after that, already worked out so that loud moments are seen coming.
+    ahead: [[f32; 2]; BLOCK],
+    /// Seconds since a note could last be heard.
+    quiet: f32,
+    /// Frames of the block already given out.
+    used: usize,
+}
+
+struct Sounding {
+    voice: Voice,
+    track: usize,
+    end: f64,
+    accent: f32,
+    gain: f32,
+    /// The level it started at, for sounds that can't follow it by themselves.
+    from: Option<f32>,
+}
+
+/// A sample that will be wanted, and when.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Need {
+    pub sample: usize,
+    pub at: f64,
+}
+
+impl Player {
+    pub fn new(bank: Arc<Bank>, what: Arc<Performance>, rate: f32) -> Player {
+        let mut patches = HashMap::new();
+        for n in &what.notes {
+            patches.entry((n.track, n.manner)).or_insert_with(|| Arc::new(patch(&bank, &what.tracks[n.track], n.manner)));
+        }
+        Player {
+            seats: what.tracks.iter().map(seat).collect(),
+            heard: vec![true; what.tracks.len()],
+            master: master(what.tracks.len()),
+            patches,
+            rate,
+            now: 0.0,
+            speed: 1.0,
+            next: 0,
+            voices: Vec::new(),
+            hall: Hall::new(rate),
+            limit: 1.0,
+            block: [[0.0; 2]; BLOCK],
+            ahead: [[0.0; 2]; BLOCK],
+            quiet: 0.0,
+            used: BLOCK,
+            bank,
+            what,
+        }
+    }
+
+    /// Seconds into the performance, at its own speed.
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+    pub fn set_speed(&mut self, speed: f64) {
+        self.speed = speed.clamp(0.1, 4.0);
+    }
+    /// Chooses the tracks to play. The others stay silent.
+    pub fn hear(&mut self, which: impl Fn(usize) -> bool) {
+        self.heard = (0..self.what.tracks.len()).map(which).collect();
+        self.master = master(self.heard.iter().filter(|h| **h).count());
+    }
+    /// Whether the last note has died away.
+    pub fn is_finished(&self) -> bool {
+        self.next == self.what.notes.len() && self.quiet > TAIL
+    }
+
+    /// Goes to a place, joining notes already being held there.
+    pub fn seek(&mut self, seconds: f64) {
+        self.now = seconds.max(0.0);
+        self.voices.clear();
+        self.used = BLOCK;
+        self.quiet = 0.0;
+        self.ahead = [[0.0; 2]; BLOCK];
+        self.hall = Hall::new(self.rate);
+        let now = self.now;
+        self.next = self.what.notes.partition_point(|n| n.start < now - 1e-6);
+        let what = self.what.clone();
+        for n in &what.notes[..self.next] {
+            if n.end > now + 0.05 && sustains(&what.tracks[n.track], n.manner) {
+                self.start(n);
+            }
+        }
+    }
+
+    /// The samples needed from a place on, each once, in the order they come up.
+    pub fn needs(&self, from: f64) -> Vec<Need> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for n in self.what.notes.iter().filter(|n| n.end > from && self.heard[n.track]) {
+            let t = &self.what.tracks[n.track];
+            let velocity = velocity(t.level.at(n.start) + n.accent);
+            for r in self.patches[&(n.track, n.manner)].regions.iter().filter(|r| r.covers(n.key, velocity)) {
+                if seen.insert(r.sample) {
+                    out.push(Need { sample: r.sample, at: n.start.max(from) });
+                }
+            }
+        }
+        out
+    }
+
+    fn start(&mut self, n: &perform::Note) {
+        if !self.heard[n.track] {
+            return;
+        }
+        let t = &self.what.tracks[n.track];
+        let level = t.level.at(n.start.max(self.now)) + n.accent;
+        let patch = &self.patches[&(n.track, n.manner)];
+        let follow = sustains(t, n.manner);
+        let from = (follow && !patch.is_expressive()).then_some(level.max(1.0));
+        let Seat { detune, gain, .. } = self.seats[n.track];
+        let gain = gain * lift(t, n.manner);
+        for r in patch.regions.iter().filter(|r| r.covers(n.key, velocity(level))) {
+            if let Some(voice) = Voice::new(&self.bank, r, n.key, f32::from(velocity(level)), level, detune, self.rate) {
+                self.voices.push(Sounding { voice, track: n.track, end: n.end, accent: n.accent, gain, from });
+            }
+        }
+        while self.voices.len() > VOICES {
+            // Something dying away will be missed least.
+            let cost = |s: &Sounding| s.voice.loudness() + if s.voice.is_released() { 0.0 } else { 10.0 };
+            let quietest = (0..self.voices.len()).min_by(|a, b| cost(&self.voices[*a]).total_cmp(&cost(&self.voices[*b])));
+            self.voices.swap_remove(quietest.unwrap_or(0));
+        }
+    }
+
+    fn advance(&mut self) {
+        let step = BLOCK as f64 / f64::from(self.rate) * self.speed;
+        let what = self.what.clone();
+        while let Some(n) = what.notes.get(self.next).filter(|n| n.start < self.now + step) {
+            self.start(n);
+            self.next += 1;
+        }
+        // Accents pass in about a third of a second.
+        let fade = (-(BLOCK as f32) / self.rate / 0.15).exp();
+        let mut dry = [[0.0f32; 2]; BLOCK];
+        let mut sent = [[0.0f32; 2]; BLOCK];
+        for s in &mut self.voices {
+            if self.now >= s.end {
+                s.voice.release();
+            }
+            let level = (what.tracks[s.track].level.at(self.now) + s.accent).clamp(1.0, 127.0);
+            s.accent *= fade;
+            let seat = &self.seats[s.track];
+            // Without tone that follows the level, loudness alone has to do.
+            let scale = s.gain * s.from.map_or(1.0, |f| (level / f).powi(2));
+            let mut own = [[0.0f32; 2]; BLOCK];
+            s.voice.render(level, scale, &mut own);
+            let angle = (seat.pan * 0.5 + 0.5) * std::f32::consts::FRAC_PI_2;
+            let (l, r) = (angle.cos() * std::f32::consts::SQRT_2, angle.sin() * std::f32::consts::SQRT_2);
+            for ((d, w), x) in dry.iter_mut().zip(&mut sent).zip(&own) {
+                let y = [x[0] * l, x[1] * r];
+                d[0] += y[0];
+                d[1] += y[1];
+                w[0] += y[0] * seat.room;
+                w[1] += y[1] * seat.room;
+            }
+        }
+        self.voices.retain(|s| !s.voice.done);
+        let faint = self.voices.iter().all(|s| s.voice.is_released() && s.voice.loudness() < 0.001);
+        self.quiet = if faint { self.quiet + BLOCK as f32 / self.rate } else { 0.0 };
+        self.block = self.ahead;
+        let mut peak = 0.0f32;
+        for ((out, d), w) in self.ahead.iter_mut().zip(&dry).zip(&sent) {
+            let back = self.hall.next(*w);
+            *out = [(d[0] + back[0]) * self.master, (d[1] + back[1]) * self.master];
+            peak = peak.max(out[0].abs()).max(out[1].abs());
+        }
+        // Turns down smoothly before anything too loud, and comes back slowly.
+        let was = self.limit;
+        self.limit = (0.95 / peak.max(1e-6)).min(was + (1.0 - was) * 0.002);
+        for (i, out) in self.block.iter_mut().enumerate() {
+            let g = was + (self.limit - was) * i as f32 / BLOCK as f32;
+            *out = out.map(|x| x * g);
+        }
+        self.now += step;
+        self.used = 0;
+    }
+
+    /// Fills `out` with the frames that come next, left and right.
+    pub fn render(&mut self, out: &mut [[f32; 2]]) {
+        for frame in out {
+            if self.used == BLOCK {
+                self.advance();
+            }
+            *frame = self.block[self.used];
+            self.used += 1;
+        }
+    }
+}
+
+/// Fewer players are turned up, though not so far as to sound like an orchestra.
+fn master(tracks: usize) -> f32 {
+    MASTER * (20.0 / tracks.max(1) as f32).sqrt().clamp(1.0, 3.0)
+}
+
+fn velocity(level: f32) -> u8 {
+    level.round().clamp(1.0, 127.0) as u8
+}

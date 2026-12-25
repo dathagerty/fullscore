@@ -1,0 +1,250 @@
+use perform::Performance;
+use score::*;
+use sound::{Bank, Player, single};
+use std::sync::{Arc, LazyLock};
+
+static ORCHESTRA: LazyLock<Arc<Bank>> =
+    LazyLock::new(|| Arc::new(Bank::new(&include_bytes!("../../../sounds/orchestra.sf3")[..]).unwrap()));
+const RATE: f32 = 24000.0;
+
+fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = [&id[..], &(body.len() as u32).to_le_bytes(), body].concat();
+    out.resize(out.len().next_multiple_of(2), 0);
+    out
+}
+fn u16s(v: &[u16]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+fn named(name: &str, rest: &[u16]) -> Vec<u8> {
+    let mut out = name.as_bytes().to_vec();
+    out.resize(20, 0);
+    out.extend(u16s(rest));
+    out
+}
+
+/// A plain SF2 file with one looped sine wave of 441 Hz at A4 (key 69), plus these generators.
+fn sine(gens: &[(u16, i16)]) -> Vec<u8> {
+    let wave: Vec<u16> = (0..1000).map(|i| ((f64::from(i) * std::f64::consts::TAU / 100.0).sin() * 20000.0) as i16 as u16).collect();
+    let mut g: Vec<u16> = gens.iter().flat_map(|g| [g.0, g.1 as u16]).collect();
+    g.extend([54, 1, 53, 0]);
+    let count = g.len() as u16 / 2;
+    g.extend([0, 0]);
+    let mut head = named("sine", &[]);
+    for v in [0u32, 1000, 100, 900, 44100] {
+        head.extend(v.to_le_bytes());
+    }
+    head.extend([69, 0, 0, 0, 1, 0]);
+    head.extend([0; 46]);
+    let pdta = [
+        chunk(b"phdr", &[named("Sine", &[5, 0, 0, 0, 0, 0, 0, 0, 0]), named("EOP", &[0, 0, 1, 0, 0, 0, 0, 0, 0])].map(|mut x| { x.resize(38, 0); x }).concat()),
+        chunk(b"pbag", &u16s(&[0, 0, 1, 0])),
+        chunk(b"pmod", &[0; 10]),
+        chunk(b"pgen", &u16s(&[41, 0, 0, 0])),
+        chunk(b"inst", &[named("Sine", &[0]), named("EOI", &[1])].concat()),
+        chunk(b"ibag", &u16s(&[0, 0, count, 0])),
+        chunk(b"imod", &[0; 10]),
+        chunk(b"igen", &u16s(&g)),
+        chunk(b"shdr", &head),
+    ]
+    .concat();
+    let body = [
+        b"sfbk".to_vec(),
+        chunk(b"LIST", &[b"sdta".to_vec(), chunk(b"smpl", &u16s(&wave))].concat()),
+        chunk(b"LIST", &[b"pdta".to_vec(), pdta].concat()),
+    ]
+    .concat();
+    chunk(b"RIFF", &body)
+}
+
+fn loudness(x: &[[f32; 2]]) -> f32 {
+    (x.iter().flatten().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
+}
+fn hertz(x: &[[f32; 2]], rate: f32) -> f32 {
+    let ups: Vec<usize> = (1..x.len()).filter(|i| x[i - 1][0] <= 0.0 && x[*i][0] > 0.0).collect();
+    (ups.len() - 1) as f32 * rate / (ups[ups.len() - 1] - ups[0]) as f32
+}
+fn seconds(from: f32, to: f32) -> std::ops::Range<usize> {
+    (from * RATE) as usize..(to * RATE) as usize
+}
+
+/// One note per instrument, a semibreve each measure at one quarter a second.
+fn piece(ids: &[&str], pitch: &str, measures: usize) -> Document {
+    let mut doc = Document::new(Score::new("", ids.iter().map(|i| instrument(i).unwrap()).collect(), measures, TimeSig::new(4, 4), Key::new(0)));
+    doc.edit(|t| {
+        t.set_info(0, |i| i.tempo = Some(Tempo { text: String::new(), quarters: 60.0 }));
+        for part in 0..ids.len() {
+            for measure in 0..measures {
+                let at = Loc { staff: StaffId { part, staff: 0 }, measure, voice: 0, at: Frac::ZERO };
+                t.enter(at, "1/1".parse().unwrap(), &[pitch.parse().unwrap()]);
+            }
+        }
+    });
+    doc
+}
+fn dynamic(doc: &mut Document, part: usize, d: Dynamic) {
+    doc.edit(|t| t.set_dynamic(Loc { staff: StaffId { part, staff: 0 }, measure: 0, voice: 0, at: Frac::ZERO }, Some(d)));
+}
+fn player(doc: &Document) -> Player {
+    let p = Player::new(ORCHESTRA.clone(), Arc::new(Performance::new(doc.score())), RATE);
+    p.needs(0.0).iter().for_each(|n| ORCHESTRA.unpack(n.sample));
+    p
+}
+fn play(p: &mut Player, seconds: f32) -> Vec<[f32; 2]> {
+    let mut out = vec![[0.0; 2]; (seconds * RATE) as usize];
+    p.render(&mut out);
+    out
+}
+
+#[test]
+fn plain_files_play_in_tune_for_as_long_as_a_note_is_held() {
+    let bank = Bank::new(sine(&[(38, -1200)])).unwrap();
+    assert_eq!(bank.presets().collect::<Vec<_>>(), [(0, 5, "Sine")]);
+    let patch = bank.find(&[(20, 5), (0, 5)]).unwrap();
+    for (key, want) in [(69, 441.0), (81, 882.0), (57, 220.5), (70, 467.2)] {
+        let out = single(&bank, &patch, key, 100.0, 2.0, 3.0, 48000.0);
+        let got = hertz(&out[4800..90000], 48000.0);
+        assert!((got / want - 1.0).abs() < 0.001, "{key}: {got}");
+        // Far longer than the sample, and gone within its half second of release.
+        assert!((loudness(&out[80000..90000]) / loudness(&out[10000..20000]) - 1.0).abs() < 0.01);
+        assert_eq!(loudness(&out[125_000..]), 0.0);
+    }
+    assert!(bank.find(&[(0, 6)]).is_none());
+}
+
+#[test]
+fn a_missing_padding_byte_is_forgiven() {
+    let odd = chunk(b"ICMT", b"abc");
+    for info in [&odd[..], &odd[..odd.len() - 1]] {
+        let mut file = sine(&[]);
+        file.splice(12..12, info.iter().copied());
+        assert!(Bank::new(file).is_ok());
+    }
+}
+
+#[test]
+fn settings_in_the_file_are_followed() {
+    let heard = |gens: &[(u16, i16)], velocity: f32| {
+        let bank = Bank::new(sine(gens)).unwrap();
+        single(&bank, &bank.find(&[(0, 5)]).unwrap(), 69, velocity, 1.0, 1.0, 48000.0)
+    };
+    let plain = heard(&[], 127.0);
+    let db = |x: &[[f32; 2]]| 20.0 * (loudness(&x[24000..]) / loudness(&plain[24000..])).log10();
+    // 100 cB, of which players of the format apply two fifths.
+    assert!((db(&heard(&[(48, 100)], 127.0)) + 4.0).abs() < 0.1);
+    assert!((db(&heard(&[], 64.0)) + 11.9).abs() < 0.5);
+    // 20 dB of decay down to the sustained level.
+    assert!((db(&heard(&[(36, -12000), (37, 200)], 127.0)) + 20.0).abs() < 0.2);
+    assert!((hertz(&heard(&[(51, 12), (52, 50)], 127.0)[4800..], 48000.0) / 907.8 - 1.0).abs() < 0.001);
+    let left = heard(&[(17, -500)], 127.0);
+    assert!(left.iter().all(|f| f[1].abs() < 1e-4) && left[24000..].iter().any(|f| f[0] > 0.3));
+    // A low filter leaves little of the wave.
+    assert!(db(&heard(&[(8, 4500)], 127.0)) < -15.0);
+}
+
+#[test]
+fn damaged_files_are_refused_or_survived() {
+    assert!(Bank::new(&b"RIFF"[..]).is_err());
+    assert!(Bank::new(vec![0; 5000]).is_err());
+    let good = sine(&[(8, 9000), (48, 20)]);
+    let mut seed = 1u32;
+    for _ in 0..3000 {
+        let mut bad = good.clone();
+        for _ in 0..3 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            // The wave itself can't do harm.
+            let i = (seed >> 8) as usize % (bad.len() - 2100);
+            let i = if i < 40 { i } else { i + 2000 };
+            bad[i] = (seed >> 3) as u8;
+        }
+        if let Ok(bank) = Bank::new(bad)
+            && let Some(patch) = bank.find(&[(0, 5)])
+        {
+            let out = single(&bank, &patch, 69, 90.0, 0.05, 0.1, 24000.0);
+            assert!(out.iter().flatten().all(|x| x.is_finite()));
+        }
+    }
+    for cut in (0..good.len()).step_by(7) {
+        let _ = Bank::new(good[..cut].to_vec());
+    }
+}
+
+#[test]
+fn every_instrument_has_its_own_sound() {
+    let ids: Vec<Instrument> = catalog().collect();
+    let score = Score::new("", ids, 1, TimeSig::new(4, 4), Key::new(0));
+    let has = |b, p| ORCHESTRA.find(&[(b, p)]).is_some();
+    for part in &score.parts {
+        let i = &part.instrument;
+        let p = u16::from(i.program);
+        assert!(has(17, p) || has(0, p) || p == 48, "{}", i.id);
+    }
+    for section in [20, 25, 30, 40, 50] {
+        assert!(has(section + 1, 48) && has(section + 1, 44) && has(section, 45));
+    }
+}
+
+#[test]
+fn held_notes_swell_with_a_hairpin() {
+    for id in ["horn-f", "violin", "flute"] {
+        let mut doc = piece(&[id], "E5", 1);
+        dynamic(&mut doc, 0, Dynamic::P);
+        let steady = play(&mut player(&doc), 4.0);
+        let kind = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 1) };
+        doc.edit(|t| t.add_direction(StaffId { part: 0, staff: 0 }, 0, Direction { at: Frac::ZERO, kind }));
+        let swelling = play(&mut player(&doc), 4.0);
+        // Players waver by themselves, so compare moment by moment.
+        let louder = |from, to| loudness(&swelling[seconds(from, to)]) / loudness(&steady[seconds(from, to)]);
+        assert!((0.9..1.3).contains(&louder(0.2, 0.6)), "{id}: {}", louder(0.2, 0.6));
+        assert!(louder(3.3, 3.7) > 1.6, "{id}: {}", louder(3.3, 3.7));
+    }
+}
+
+#[test]
+fn playing_can_start_in_the_middle_of_a_held_note() {
+    let doc = piece(&["horn-f", "harp"], "C4", 2);
+    let mut p = player(&doc);
+    p.seek(2.0);
+    p.hear(|t| t == 1);
+    p.seek(2.0);
+    assert!(loudness(&play(&mut p, 1.0)) < 1e-6, "a harp's note is not plucked again");
+    p.hear(|_| true);
+    p.seek(2.0);
+    assert!(loudness(&play(&mut p, 1.0)) > 0.003);
+    assert!((p.now() - 3.0).abs() < 0.01);
+    p.set_speed(2.0);
+    play(&mut p, 1.0);
+    assert!((p.now() - 5.0).abs() < 0.01);
+    assert!(!p.is_finished());
+    play(&mut p, 8.0);
+    assert!(p.is_finished());
+}
+
+#[test]
+fn samples_are_asked_for_in_order_and_only_when_used() {
+    let mut doc = piece(&["flute", "trumpet-c"], "C5", 3);
+    let all = player(&doc).needs(0.0);
+    doc.edit(|t| {
+        let at = Loc { staff: StaffId { part: 1, staff: 0 }, measure: 0, voice: 0, at: Frac::ZERO };
+        t.enter(at, "1/1".parse().unwrap(), &[]);
+    });
+    let later = player(&doc).needs(0.0);
+    assert_eq!(all.len(), later.len());
+    assert!(all.len() <= 6, "{all:?}");
+    assert!(all.iter().all(|n| n.at == 0.0));
+    assert!(later.iter().any(|n| n.at == 4.0) && later.is_sorted_by(|a, b| a.at <= b.at));
+}
+
+#[test]
+fn a_tutti_stays_within_bounds() {
+    let ids = ["flute", "oboe", "horn-f", "trumpet-c", "trombone", "tuba", "timpani", "violin", "violin", "viola", "cello", "double-bass"];
+    let mut doc = piece(&ids, "G4", 1);
+    for part in 0..ids.len() {
+        dynamic(&mut doc, part, Dynamic::Fff);
+    }
+    let out = play(&mut player(&doc), 4.0);
+    let peak = out.iter().flatten().fold(0.0f32, |a, x| a.max(x.abs()));
+    assert!(peak > 0.2 && peak <= 1.0, "{peak}");
+    // Nobody jumps from one side of the wave to the other: that would be a click.
+    let jump = out.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max);
+    assert!(jump < 0.35, "{jump}");
+}

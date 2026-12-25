@@ -1,0 +1,10 @@
+[package]
+name = "perform"
+description = "Works out how a score is to be played: when, how loud, and in what manner"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+score.workspace = true

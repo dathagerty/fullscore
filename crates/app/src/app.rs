@@ -4,6 +4,7 @@ use crate::canvas::{Canvas, shortcuts};
 use crate::editor::{Editor, Paper, Selection};
 use crate::files::{self, Reply};
 use crate::paint::icon;
+use crate::playback::Playback;
 use crate::theme::{self, TOUCH};
 use eframe::egui::{
     self, Align, Button, Color32, Layout as Flow, Mesh, Panel, Response, RichText, Role, ScrollArea, Sense, Shape, Ui, WidgetInfo,
@@ -19,6 +20,7 @@ const PHONE: f32 = 600.0;
 pub struct App {
     ed: Editor,
     canvas: Canvas,
+    playback: Playback,
     piano: bool,
     octave: i32,
     dialog: Dialog,
@@ -103,6 +105,7 @@ impl App {
             stored: ed.doc.version(),
             ed,
             canvas: Canvas::default(),
+            playback: Playback::new(),
             piano: false,
             octave: 4,
             dialog: Dialog::None,
@@ -115,6 +118,7 @@ impl App {
     }
 
     fn load(&mut self, score: Score) {
+        self.playback.stop();
         self.ed = Editor::new(score);
         self.fitted = false;
         self.dialog = Dialog::None;
@@ -127,6 +131,12 @@ impl App {
         }
         while let Ok(r) = self.rx.try_recv() {
             match r {
+                Reply::Opened { name, bytes } if files::is_soundfont(&bytes) => {
+                    self.ed.notice = Some(match self.playback.use_sounds(Some((name.clone(), bytes))) {
+                        Ok(()) => format!("Playing with the sounds of {name}."),
+                        Err(e) => format!("Couldn't open {name}. {e}"),
+                    });
+                }
                 Reply::Opened { name, bytes } => match files::read(&bytes) {
                     Ok((s, lost)) => {
                         self.load(s);
@@ -161,7 +171,9 @@ impl App {
         let phone = ui.available_width() < PHONE;
         ui.horizontal_centered(|ui| {
             ui.menu_button(RichText::new("☰").size(20.0), |ui| self.file_menu(ui)).response.on_hover_text("Score menu");
+            self.play_button(ui);
             if !phone {
+                ui.menu_button("⏷", |ui| self.sound_menu(ui)).response.on_hover_text("How to play it");
                 let title = &self.ed.score().header.title;
                 let title = if title.is_empty() { "Untitled" } else { title };
                 ui.add_space(4.0);
@@ -208,6 +220,67 @@ impl App {
                 }
             });
         });
+    }
+
+    fn play_button(&mut self, ui: &mut Ui) {
+        let on = self.playback.is_playing();
+        let name = if on { "Pause" } else { "Play" };
+        let (rect, r) = ui.allocate_exact_size(vec2(TOUCH, TOUCH), Sense::click());
+        r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
+        let fill = if on { theme::PLAYING } else { ui.style().interact(&r).weak_bg_fill };
+        let ring = if r.has_focus() { (2.0, Color32::WHITE) } else { (0.0, fill) };
+        ui.painter().rect(rect, 8.0, fill, ring, egui::StrokeKind::Inside);
+        let c = rect.center();
+        if self.playback.is_waiting() {
+            egui::Spinner::new().color(theme::TEXT).paint_at(ui, egui::Rect::from_center_size(c, vec2(20.0, 20.0)));
+        } else if on {
+            for x in [-4.5, 4.5] {
+                ui.painter().rect_filled(egui::Rect::from_center_size(c + vec2(x, 0.0), vec2(5.0, 17.0)), 1.0, theme::TEXT);
+            }
+        } else {
+            let points = [vec2(-5.5, -9.0), vec2(9.0, 0.0), vec2(-5.5, 9.0)].map(|v| c + v).to_vec();
+            ui.painter().add(Shape::convex_polygon(points, theme::TEXT, egui::Stroke::NONE));
+        }
+        if r.on_hover_text(format!("{name} (space)")).clicked() {
+            self.play_or_pause();
+        }
+    }
+
+    fn play_or_pause(&mut self) {
+        self.playback.toggle(&self.ed);
+        self.canvas.follow = true;
+    }
+
+    fn sound_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(250.0);
+        if ui.button("Play from the beginning").clicked() {
+            self.playback.restart(&self.ed);
+            self.canvas.follow = true;
+            ui.close();
+        }
+        ui.horizontal(|ui| {
+            ui.label("Speed");
+            let mut percent = (self.playback.speed() * 100.0).round();
+            let slider = egui::Slider::new(&mut percent, 25.0..=200.0).step_by(5.0).suffix(" %");
+            if ui.add(slider).changed() {
+                self.playback.set_speed(percent / 100.0);
+            }
+        });
+        let part = self.ed.view.parts.len() < self.ed.score().parts.len();
+        ui.add_enabled(part, egui::Checkbox::new(&mut self.playback.only_shown, "Only the part shown"));
+        ui.separator();
+        let tip = "Any SoundFont file (.sf2 or .sf3) will do, until the app is closed";
+        if ui.button("Use another SoundFont…").on_hover_text(tip).clicked() {
+            files::open_sounds(self.tx.clone(), ui.ctx().clone());
+            ui.close();
+        }
+        if let Some(name) = self.playback.borrowed.clone() {
+            ui.label(RichText::new(format!("Now using {name}")).small().color(theme::FAINT));
+            if ui.button("Back to Fullscore's own sounds").clicked() {
+                let _ = self.playback.use_sounds(None);
+                ui.close();
+            }
+        }
     }
 
     fn set_paper(&mut self, p: Paper) {
@@ -288,6 +361,9 @@ impl App {
             self.dialog = Dialog::Instruments;
         }
         // On a phone these have no room in the bar.
+        if ui.ctx().content_rect().width() < PHONE {
+            ui.menu_button("Playing", |ui| self.sound_menu(ui));
+        }
         let mut concert = self.ed.view.concert;
         if ui.checkbox(&mut concert, "Concert pitch").changed() {
             self.ed.view.concert = concert;
@@ -836,6 +912,10 @@ impl eframe::App for App {
         let idle = matches!(self.dialog, Dialog::None);
         if idle && !ctx.egui_wants_keyboard_input() && !self.canvas.busy() {
             shortcuts(ui, &mut self.ed, &mut self.canvas);
+            // With a button in focus, the space bar presses that instead.
+            if ctx.memory(|m| m.focused()).is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+                self.play_or_pause();
+            }
             let command = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k));
             if command(egui::Key::S) {
                 self.save_score(&ctx);
@@ -843,6 +923,9 @@ impl eframe::App for App {
             if command(egui::Key::O) {
                 files::open(self.tx.clone(), ctx.clone());
             }
+        }
+        if let Some(trouble) = self.playback.frame(&self.ed, &ctx) {
+            self.ed.notice = Some(trouble);
         }
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
             if !self.fitted {
@@ -853,7 +936,7 @@ impl eframe::App for App {
                     self.canvas.reveal = true;
                 }
             }
-            self.canvas.show(ui, &mut self.ed);
+            self.canvas.show(ui, &mut self.ed, self.playback.playhead());
         });
         self.dialogs(&ctx);
         self.toast(&ctx);

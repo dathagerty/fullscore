@@ -1,0 +1,201 @@
+use perform::{Manner, Note, Performance};
+use score::*;
+
+fn f(n: i64, d: i64) -> Frac {
+    Frac::new(n, d)
+}
+fn staff(part: usize) -> StaffId {
+    StaffId { part, staff: 0 }
+}
+fn loc(part: usize, measure: usize, at: Frac) -> Loc {
+    Loc { staff: staff(part), measure, voice: 0, at }
+}
+fn blank(ids: &[&str], measures: usize) -> Document {
+    let mut doc = Document::new(Score::new("", ids.iter().map(|i| instrument(i).unwrap()).collect(), measures, TimeSig::new(4, 4), Key::new(0)));
+    // One second to a quarter note, so that seconds can be read off as beats.
+    doc.edit(|t| t.set_info(0, |i| i.tempo = Some(Tempo { text: String::new(), quarters: 60.0 })));
+    doc
+}
+fn write(doc: &mut Document, part: usize, notes: &[(&str, &str)]) {
+    let mut at = loc(part, 0, Frac::ZERO);
+    doc.edit(|t| {
+        for (pitch, dur) in notes {
+            let pitches: Vec<Pitch> = pitch.split_whitespace().map(|p| p.parse().unwrap()).collect();
+            at = t.enter(at, dur.parse().unwrap(), &pitches).unwrap_or(at);
+        }
+    });
+}
+fn mark(doc: &mut Document, part: usize, measure: usize, at: Frac, kind: DirectionKind) {
+    doc.edit(|t| t.add_direction(staff(part), measure, Direction { at, kind }));
+}
+fn words(s: &str) -> DirectionKind {
+    DirectionKind::Technique(s.into())
+}
+fn starts(p: &Performance) -> Vec<f64> {
+    p.notes.iter().map(|n| (n.start * 1000.0).round() / 1000.0).collect()
+}
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+#[test]
+fn notes_fall_where_the_tempo_puts_them() {
+    let mut doc = blank(&["flute"], 3);
+    write(&mut doc, 0, &[("C5", "1/4"), ("D5", "1/4"), ("E5", "1/2"), ("F5", "1/1"), ("G5", "1/1")]);
+    doc.edit(|t| t.set_info(1, |i| i.tempo = Some(Tempo { text: "Doppio".into(), quarters: 120.0 })));
+    let p = Performance::new(doc.score());
+    assert_eq!(starts(&p), [0.0, 1.0, 2.0, 4.0, 6.0]);
+    assert_eq!(p.notes[0].key, 72);
+    assert!(close(p.clock.length(), 8.0));
+    // And back again.
+    assert_eq!(p.clock.place(5.0), (1, 0.5));
+    assert_eq!(p.clock.place(0.0), (0, 0.0));
+    assert_eq!(p.clock.place(99.0), (2, 1.0));
+    assert!(close(p.clock.seconds_at(1, f(1, 2)), 5.0));
+}
+
+#[test]
+fn a_fermata_holds_everyone_once() {
+    let mut doc = blank(&["flute", "oboe"], 2);
+    for part in 0..2 {
+        write(&mut doc, part, &[("C5", "1/2"), ("C5", "1/2"), ("C5", "1/1")]);
+        doc.edit(|t| t.toggle_articulation(loc(part, 0, f(1, 2)), Articulation::Fermata));
+    }
+    let p = Performance::new(doc.score());
+    assert_eq!(starts(&p), [0.0, 0.0, 2.0, 2.0, 6.0, 6.0]);
+}
+
+#[test]
+fn ties_make_one_note_and_slurs_join_two() {
+    let mut doc = blank(&["flute"], 2);
+    write(&mut doc, 0, &[("C5", "1/2"), ("C5", "1/2"), ("C5 E5", "1/2"), ("D5", "1/2")]);
+    doc.edit(|t| {
+        t.toggle_tie(loc(0, 0, f(0, 1)), "C5".parse().unwrap());
+        t.toggle_tie(loc(0, 0, f(1, 2)), "C5".parse().unwrap());
+    });
+    let p = Performance::new(doc.score());
+    assert_eq!(starts(&p), [0.0, 4.0, 6.0]);
+    let end = |p: &Performance, i: usize| p.notes[i].end;
+    assert!(end(&p, 0) > 5.9 && end(&p, 0) < 6.0, "a breath before the next note");
+    doc.edit(|t| t.toggle_slur(loc(0, 1, f(0, 1)), loc(0, 1, f(1, 2))));
+    let p = Performance::new(doc.score());
+    assert!(end(&p, 1) > 6.0, "slurred notes overlap");
+    assert!(end(&p, 2) < 8.0);
+    doc.edit(|t| t.toggle_articulation(loc(0, 1, f(1, 2)), Articulation::Staccato));
+    assert!(close(end(&Performance::new(doc.score()), 2), 7.0));
+}
+
+#[test]
+fn hairpins_lead_to_the_next_dynamic() {
+    let mut doc = blank(&["flute"], 4);
+    write(&mut doc, 0, &[("C5", "1/1"), ("C5", "1/1"), ("C5", "1/1"), ("C5", "1/1")]);
+    doc.edit(|t| {
+        t.set_dynamic(loc(0, 0, Frac::ZERO), Some(Dynamic::P));
+        t.set_dynamic(loc(0, 1, Frac::ZERO), Some(Dynamic::F));
+    });
+    mark(&mut doc, 0, 0, f(1, 4), DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: f(1, 2) });
+    mark(&mut doc, 0, 2, Frac::ZERO, DirectionKind::Hairpin { shape: Hairpin::Diminuendo, len: f(1, 1) });
+    let p = Performance::new(doc.score());
+    let at = |s| p.tracks[0].level.at(s);
+    let (soft, loud) = (at(0.5), at(5.0));
+    assert!(soft < 60.0 && loud > 90.0);
+    assert_eq!(at(1.0), soft);
+    assert!((at(2.0) - (soft + loud) / 2.0).abs() < 0.01);
+    assert_eq!((at(3.0), at(4.0)), (loud, loud));
+    // With nowhere marked to go, it goes some way and stays there.
+    assert!(at(12.0) < loud && at(12.0) > soft);
+    assert_eq!(at(15.0), at(12.0));
+}
+
+#[test]
+fn a_written_cresc_lasts_until_the_next_dynamic() {
+    let mut doc = blank(&["flute"], 3);
+    write(&mut doc, 0, &[("C5", "1/1"), ("C5", "1/1"), ("C5", "1/1")]);
+    doc.edit(|t| {
+        t.set_dynamic(loc(0, 0, Frac::ZERO), Some(Dynamic::P));
+        t.set_dynamic(loc(0, 2, Frac::ZERO), Some(Dynamic::Ff));
+    });
+    mark(&mut doc, 0, 0, f(0, 1), DirectionKind::Expression("poco a poco cresc.".into()));
+    let p = Performance::new(doc.score());
+    let at = |s| p.tracks[0].level.at(s);
+    assert!((at(4.0) - (at(0.0) + at(8.0)) / 2.0).abs() < 0.01);
+}
+
+#[test]
+fn sudden_accents_pass_and_forte_piano_drops() {
+    let mut doc = blank(&["flute"], 1);
+    write(&mut doc, 0, &[("C5", "1/4"), ("C5", "1/4"), ("C5", "1/4"), ("C5", "1/4")]);
+    doc.edit(|t| {
+        t.set_dynamic(loc(0, 0, f(0, 1)), Some(Dynamic::P));
+        t.set_dynamic(loc(0, 0, f(1, 4)), Some(Dynamic::Sfz));
+        t.set_dynamic(loc(0, 0, f(1, 2)), Some(Dynamic::Fp));
+    });
+    let p = Performance::new(doc.score());
+    let accents: Vec<bool> = p.notes.iter().map(|n| n.accent > 0.0).collect();
+    assert_eq!(accents, [false, true, false, false]);
+    let at = |s| p.tracks[0].level.at(s);
+    assert_eq!(at(0.5), at(1.5));
+    assert!(at(2.05) > 90.0);
+    assert_eq!(at(2.5), at(0.5));
+}
+
+#[test]
+fn strings_change_manner_when_told() {
+    let mut doc = blank(&["violin", "double-bass", "trumpet-bb"], 1);
+    for part in 0..3 {
+        write(&mut doc, part, &[("C4", "1/4"), ("C4", "1/4"), ("C4", "1/4"), ("C4", "1/4")]);
+    }
+    for (part, at, text) in [(0, 1, "pizz."), (0, 2, "arco"), (0, 3, "Solo"), (2, 1, "con sord."), (2, 2, "senza sord.")] {
+        mark(&mut doc, part, 0, f(at, 4), words(text));
+    }
+    let p = Performance::new(doc.score());
+    let manners = |track| p.notes.iter().filter(|n| n.track == track).map(|n| n.manner).collect::<Vec<_>>();
+    assert_eq!(manners(0), [Manner::Section, Manner::Pizzicato, Manner::Section, Manner::Solo]);
+    assert_eq!(manners(1), [Manner::Section; 4]);
+    assert_eq!(manners(2), [Manner::Solo, Manner::Muted, Manner::Solo, Manner::Solo]);
+    // A quartet has one player to a part.
+    let mut doc = blank(&["violin", "violin", "viola", "cello"], 1);
+    write(&mut doc, 1, &[("C4", "1/1")]);
+    let p = Performance::new(doc.score());
+    assert_eq!((p.notes[0].manner, p.tracks[1].desk), (Manner::Solo, 1));
+}
+
+#[test]
+fn tremolos_repeat_alternate_or_shimmer() {
+    let mut doc = blank(&["violin", "double-bass", "timpani", "flute"], 1);
+    write(&mut doc, 0, &[("C4", "1/2"), ("C4", "1/2")]);
+    write(&mut doc, 2, &[("C3", "1/1")]);
+    write(&mut doc, 3, &[("C5", "1/2"), ("E5", "1/2")]);
+    doc.edit(|t| {
+        t.set_tremolo(loc(0, 0, f(0, 1)), 1);
+        t.set_tremolo(loc(0, 0, f(1, 2)), 3);
+        t.set_tremolo(loc(2, 0, f(0, 1)), 3);
+        assert!(t.join_tremolo(loc(3, 0, f(0, 1)), 2));
+    });
+    let p = Performance::new(doc.score());
+    let of = |track| p.notes.iter().filter(|n| n.track == track).collect::<Vec<&Note>>();
+    // One stroke: plain eighths. Three: a single shimmering sound.
+    let v = of(0);
+    assert_eq!(v.iter().map(|n| n.start).collect::<Vec<_>>(), [0.0, 0.5, 1.0, 1.5, 2.0]);
+    assert_eq!((v[0].manner, v[4].manner), (Manner::Section, Manner::Tremolo));
+    // A roll fills the measure evenly, no faster than can be told apart.
+    let roll = of(2);
+    assert!(roll.len() > 40 && roll.iter().all(|n| n.end <= 4.0 + 1e-9 && n.end - n.start > 0.05));
+    // Sixteenths from side to side, ending on the second note.
+    let keys: Vec<u8> = of(3).iter().map(|n| n.key).collect();
+    assert_eq!(keys.len(), 16);
+    assert!(keys.chunks(2).all(|c| c == [72, 76]));
+}
+
+#[test]
+fn the_demo_is_played_in_full() {
+    let p = Performance::new(&demo());
+    assert_eq!(p.tracks.len(), demo().staff_ids().count());
+    assert!(p.notes.len() > 400);
+    assert!(p.notes.iter().all(|n| n.end > n.start && n.start >= 0.0));
+    assert!(p.notes.is_sorted_by(|a, b| a.start <= b.start));
+    // Violins bowed, plucked cellos, tremolo seconds.
+    for m in [Manner::Section, Manner::Pizzicato, Manner::Tremolo] {
+        assert!(p.notes.iter().any(|n| n.manner == m), "{m:?}");
+    }
+}

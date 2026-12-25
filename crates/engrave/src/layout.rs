@@ -377,6 +377,22 @@ impl Layout {
         Some(s.x[u] + eng.x_at(at, &eng.xs(s.stretch)))
     }
 
+    /// A line down the whole system at a moment, given as whole notes into a measure.
+    pub fn line_at(&self, measure: usize, at: f64) -> Option<Rect> {
+        let (s, u) = self.find(measure)?;
+        let eng = &s.units[u].eng;
+        let x = if eng.span > 1 {
+            // Within a multi-measure rest, only its width tells the time.
+            let whole = (eng.span as f64 * eng.len.to_f64()).max(1e-6);
+            let into = (measure - s.units[u].measure) as f64 * eng.len.to_f64() + at;
+            s.x[u] + (s.x[u + 1] - s.x[u]) * (into / whole).clamp(0.0, 1.0) as f32
+        } else {
+            s.x[u] + eng.x_at(Frac::new((at * 3840.0).round() as i64, 3840), &eng.xs(s.stretch))
+        };
+        let (top, bottom) = (s.staff_y.first()? - 2.0, s.staff_y.last()? + 6.0);
+        Some(Rect::new(x, top, x, bottom))
+    }
+
     /// The box of one staff in one measure, from top line to bottom line.
     pub fn measure_rect(&self, staff: StaffId, measure: usize) -> Option<Rect> {
         let (s, u) = self.find(measure)?;
