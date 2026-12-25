@@ -74,16 +74,73 @@ pub fn to_musicxml(s: &Score) -> String {
 
     // Divisions fine enough for every length used, as whole numbers.
     let lengths = s.parts.iter().flat_map(|p| &p.staves).flat_map(|s| &s.measures).flat_map(|m| m.voices.iter().flatten());
-    let whole = lengths.map(|e| e.dur.len().den()).chain(s.measures.iter().map(|m| m.len().den())).fold(4, lcm);
+    let half = |e: &Event| if e.alternate.is_empty() { 1 } else { 2 };
+    let events = lengths.map(|e| e.dur.len().den() * half(e));
+    let hairpins: Vec<Hair> = hairpins(s);
+    let marks = s.parts.iter().flat_map(|p| &p.staves).flat_map(|s| &s.measures).flat_map(|m| &m.directions).map(|d| d.at.den());
+    let ends = hairpins.iter().map(|h| h.to.1.den());
+    // Marks off a very fine grid are nudged onto it.
+    let grid = |a, b| Some(lcm(a, b)).filter(|n| *n <= 1 << 24).unwrap_or(a);
+    let whole = events.chain(s.measures.iter().map(|m| m.len().den())).fold(4, lcm);
+    let whole = marks.chain(ends).fold(whole, grid);
     for (i, p) in s.parts.iter().enumerate() {
         x.open(&format!("part id=\"P{}\"", i + 1));
         for m in 0..s.measures.len() {
-            measure(s, i, p, m, whole, &mut x);
+            measure(s, i, p, m, whole, &hairpins, &mut x);
         }
         x.close("part");
     }
     x.close("score-partwise");
     x.out
+}
+
+struct Hair {
+    staff: StaffId,
+    from: (usize, Frac),
+    to: (usize, Frac),
+    shape: Hairpin,
+}
+
+fn hairpins(s: &Score) -> Vec<Hair> {
+    let mut out = Vec::new();
+    for staff in s.staff_ids() {
+        for m in 0..s.measures.len() {
+            for d in &s.staff_measure(staff, m).directions {
+                if let DirectionKind::Hairpin { shape, len } = d.kind {
+                    out.push(Hair { staff, from: (m, d.at), to: s.later((m, d.at), len), shape });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What is printed by a staff's marks in one measure: when, and the element that says it, in
+/// order, with the ends of hairpins before the starts of others.
+fn staff_marks(s: &Score, id: StaffId, m: usize, hairpins: &[Hair]) -> Vec<(Frac, &'static str, String)> {
+    let number = id.staff + 1;
+    let mut out = Vec::new();
+    for h in hairpins.iter().filter(|h| h.staff == id && h.to.0 == m) {
+        out.push((h.to.1, "below", format!("<wedge type=\"stop\" number=\"{number}\"/>")));
+    }
+    for h in hairpins.iter().filter(|h| h.staff == id && h.from.0 == m) {
+        let kind = match h.shape {
+            Hairpin::Crescendo => "crescendo",
+            Hairpin::Diminuendo => "diminuendo",
+        };
+        out.push((h.from.1, "below", format!("<wedge type=\"{kind}\" number=\"{number}\"/>")));
+    }
+    for d in &s.staff_measure(id, m).directions {
+        match &d.kind {
+            DirectionKind::Technique(t) => out.push((d.at, "above", format!("<words>{}</words>", escape(t)))),
+            DirectionKind::Expression(t) => {
+                out.push((d.at, "below", format!("<words font-style=\"italic\">{}</words>", escape(t))));
+            }
+            DirectionKind::Hairpin { .. } => {}
+        }
+    }
+    out.sort_by_key(|d| d.0);
+    out
 }
 
 fn part_list(s: &Score, x: &mut Xml) {
@@ -135,9 +192,9 @@ fn clef(c: Clef, staff: Option<usize>, x: &mut Xml) {
     x.close("clef");
 }
 
-fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, x: &mut Xml) {
+fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[Hair], x: &mut Xml) {
     let info = &s.measures[m];
-    let units = |f: Frac| f.num() * (whole / f.den());
+    let units = |f: Frac| f.num() * whole / f.den();
     let implicit = if info.actual.is_some() { " implicit=\"yes\"" } else { "" };
     x.open(&format!("measure number=\"{}\"{implicit}", m + 1));
 
@@ -207,7 +264,21 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, x: &mut Xml) 
             first = false;
             let voice = id.staff * VOICES + v + 1;
             let staff = several.then_some(id.staff + 1);
+            // Marks go with the first voice, each before the note it falls on or in.
+            let mut marks = if v == 0 { staff_marks(s, *id, m, hairpins) } else { vec![] }.into_iter().peekable();
+            let mut mark_until = |from: Frac, to: Frac, x: &mut Xml| {
+                while let Some((at, placement, what)) = marks.next_if(|k| k.0 < to || to == from) {
+                    x.open(&format!("direction placement=\"{placement}\""));
+                    x.line(&format!("<direction-type>{what}</direction-type>"));
+                    if at != from {
+                        x.text("offset", units(at) - units(from));
+                    }
+                    staff.iter().for_each(|n| x.text("staff", n));
+                    x.close("direction");
+                }
+            };
             if events.is_empty() {
+                mark_until(Frac::ZERO, info.len(), x);
                 x.open("note");
                 x.line("<rest measure=\"yes\"/>");
                 x.text("duration", units(info.len()));
@@ -222,8 +293,10 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, x: &mut Xml) 
                     start: groups.iter().any(|(r, _)| r.start == i),
                     stop: groups.iter().any(|(r, _)| r.end == i + 1),
                 };
+                mark_until(loc.at, loc.at + e.dur.len(), x);
                 event(s, e, loc, to_written, units(e.dur.len()), voice, staff, edge, x);
             }
+            mark_until(info.len(), info.len(), x);
         }
     }
     if info.barline != Barline::Single {
@@ -284,13 +357,21 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         loc.measure.checked_sub(1).and_then(|m| s.voice(loc.staff, m, loc.voice).last())
     };
     let tied_in = |p: Pitch| before.is_some_and(|b| b.notes.iter().any(|n| n.tie && n.pitch == p));
-    let notes: Vec<Option<&Note>> = if e.is_rest() { vec![None] } else { e.notes.iter().map(Some).collect() };
-    for (i, n) in notes.into_iter().enumerate() {
+    // Each note with its place in its chord, and which side of a two-note tremolo it is on.
+    let pair = !e.alternate.is_empty();
+    let len = if pair { len / 2 } else { len };
+    let notes: Vec<(Option<&Note>, usize, bool)> = if e.is_rest() {
+        vec![(None, 0, false)]
+    } else {
+        let first = e.notes.iter().enumerate().map(|(i, n)| (Some(n), i, false));
+        first.chain(e.alternate.iter().enumerate().map(|(i, n)| (Some(n), i, true))).collect()
+    };
+    for (n, i, second) in notes {
         x.open("note");
         if i > 0 {
             x.line("<chord/>");
         }
-        let (stop, start) = n.map_or((false, false), |n| (tied_in(n.pitch), n.tie));
+        let (stop, start) = n.map_or((false, false), |n| (!second && tied_in(n.pitch), !second && n.tie));
         match n {
             None => x.line("<rest/>"),
             Some(n) => {
@@ -314,16 +395,27 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         x.text("voice", voice);
         x.text("type", kind);
         (0..e.dur.dots).for_each(|_| x.line("<dot/>"));
-        if let Some(t) = e.dur.tuplet {
+        if e.dur.tuplet.is_some() || pair {
+            // Both notes of a tremolo are written with the value of the whole.
+            let t = e.dur.tuplet.unwrap_or(Tuplet { actual: 1, normal: 1 });
             x.open("time-modification");
-            x.text("actual-notes", t.actual);
+            x.text("actual-notes", t.actual as u32 * if pair { 2 } else { 1 });
             x.text("normal-notes", t.normal);
             x.close("time-modification");
         }
         staff.iter().for_each(|n| x.text("staff", n));
 
         let first = i == 0;
-        let marked = first && (!e.artics.is_empty() || e.slur_start || e.slur_end || edge.start || edge.stop);
+        // What belongs to the start goes on the first side of a tremolo, and to the end on the last.
+        let shown = Event {
+            artics: if second { vec![] } else { e.artics.clone() },
+            slur_start: e.slur_start && !second,
+            slur_end: e.slur_end && second == pair,
+            ..Event::rest(e.dur)
+        };
+        let edge = Edge { start: edge.start && !second, stop: edge.stop && second == pair };
+        let marked = first
+            && (!shown.artics.is_empty() || shown.slur_start || shown.slur_end || edge.start || edge.stop || e.tremolo > 0);
         if stop || start || marked {
             x.open("notations");
             if stop {
@@ -333,7 +425,11 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
                 x.line("<tied type=\"start\"/>");
             }
             if first {
-                notations(e, loc.voice, &edge, x);
+                notations(&shown, loc.voice, &edge, x);
+                if e.tremolo > 0 {
+                    let kind = if !pair { "single" } else if second { "stop" } else { "start" };
+                    x.line(&format!("<ornaments><tremolo type=\"{kind}\">{}</tremolo></ornaments>", e.tremolo));
+                }
             }
             x.close("notations");
         }

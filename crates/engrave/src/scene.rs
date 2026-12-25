@@ -1,5 +1,5 @@
 use crate::font::{self, Face};
-use score::{Loc, Pitch};
+use score::{DirectionId, Loc, Pitch};
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Pt {
@@ -49,6 +49,8 @@ pub enum Shape {
 pub struct Item {
     pub shape: Shape,
     pub elem: Option<Elem>,
+    /// The hairpin or words this belongs to.
+    pub direction: Option<DirectionId>,
 }
 
 /// Shapes in painting order.
@@ -62,7 +64,7 @@ pub const MUSIC: f32 = 4.0;
 
 impl Scene {
     pub(crate) fn push(&mut self, shape: Shape, elem: Option<Elem>) {
-        self.items.push(Item { shape, elem });
+        self.items.push(Item { shape, elem, direction: None });
     }
     pub(crate) fn music(&mut self, ch: char, x: f32, y: f32, scale: f32, elem: Option<Elem>) {
         let size = MUSIC * scale;
@@ -73,6 +75,14 @@ impl Scene {
     }
     pub(crate) fn vline(&mut self, x: f32, y0: f32, y1: f32, w: f32, elem: Option<Elem>) {
         self.rect(x - w / 2.0, y0, x + w / 2.0, y1, elem);
+    }
+    /// A straight line of any slope.
+    pub(crate) fn line(&mut self, a: Pt, b: Pt, w: f32) {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let k = w / 2.0 / dx.hypot(dy).max(1e-6);
+        let (nx, ny) = (-dy * k, dx * k);
+        let p = [pt(a.x + nx, a.y + ny), pt(a.x - nx, a.y - ny), pt(b.x - nx, b.y - ny), pt(b.x + nx, b.y + ny)];
+        self.push(Shape::Quad(p), None);
     }
     pub(crate) fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, elem: Option<Elem>) {
         self.push(Shape::Quad([pt(x0, y0), pt(x1, y0), pt(x1, y1), pt(x0, y1)]), elem);

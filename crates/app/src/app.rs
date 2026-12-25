@@ -40,6 +40,8 @@ enum Dialog {
     Instruments,
     Header(Header),
     Tempo { measure: usize, text: String, quarters: f32 },
+    /// Words for the selection: whether they are expression, and what they say.
+    Words { expression: bool, text: String },
     /// What an imported file held that the score can't.
     Lost(Vec<String>),
 }
@@ -444,9 +446,83 @@ impl App {
                     }
                 });
             });
+            for (shape, ch, name) in [
+                (Hairpin::Crescendo, '\u{E53E}', "Crescendo (<)"),
+                (Hairpin::Diminuendo, '\u{E53F}', "Diminuendo (>)"),
+            ] {
+                if self.glyph(ui, ch, 38.0, false, any, name).clicked() {
+                    self.ed.hairpin(shape);
+                }
+            }
+            ui.add_enabled_ui(any, |ui| {
+                ui.menu_button("Text ⏷", |ui| {
+                    // The list is taller than a phone on its side.
+                    let room = ui.ctx().content_rect().height() - 40.0;
+                    ui.set_max_height(room);
+                    egui::ScrollArea::vertical().max_height(room).show(ui, |ui| self.words_menu(ui));
+                });
+                ui.menu_button("Tremolo ⏷", |ui| self.tremolo_menu(ui));
+            });
             ui.separator();
             ui.menu_button("Measure ⏷", |ui| self.measure_menu(ui));
         });
+    }
+
+    fn words_menu(&mut self, ui: &mut Ui) {
+        ui.set_max_width(300.0);
+        let words = self.ed.selected_words().cloned();
+        if ui.button(if words.is_some() { "Edit words…" } else { "Your own words…" }).clicked() {
+            let (expression, text) = match words {
+                Some(DirectionKind::Expression(t)) => (true, t),
+                Some(DirectionKind::Technique(t)) => (false, t),
+                _ => (false, String::new()),
+            };
+            self.dialog = Dialog::Words { expression, text };
+            ui.close();
+        }
+        let technique = |s: &str| DirectionKind::Technique(s.into());
+        let expression = |s: &str| DirectionKind::Expression(s.into());
+        let mut chosen = None;
+        let mut group = |ui: &mut Ui, label: &str, words: &[&str], make: &dyn Fn(&str) -> DirectionKind, italic: bool| {
+            ui.label(RichText::new(label).small().color(theme::FAINT));
+            ui.horizontal_wrapped(|ui| {
+                for w in words {
+                    let text = if italic { RichText::new(*w).italics() } else { RichText::new(*w) };
+                    if ui.add(egui::Button::new(text).min_size(vec2(TOUCH, TOUCH))).clicked() {
+                        chosen = Some(make(w));
+                    }
+                }
+            });
+        };
+        let strings = ["pizz.", "arco", "div.", "unis.", "con sord.", "senza sord.", "sul pont.", "sul tasto", "ord.", "col legno", "spicc."];
+        group(ui, "Strings", &strings, &technique, false);
+        group(ui, "Winds and brass", &["solo", "a2", "1.", "2.", "tutti", "mute", "open"], &technique, false);
+        group(ui, "Expression", &["cresc.", "dim.", "dolce", "espr.", "cantabile", "legato", "marc.", "sub."], &expression, true);
+        if let Some(w) = chosen {
+            self.ed.words(w);
+            ui.close();
+        }
+    }
+
+    fn tremolo_menu(&mut self, ui: &mut Ui) {
+        ui.set_max_width(TOUCH * 4.0 + 24.0);
+        ui.horizontal(|ui| {
+            for (n, name) in [(1, "One stroke"), (2, "Two strokes"), (3, "Three strokes"), (4, "Four strokes")] {
+                let ch = char::from_u32(0xE21F + n as u32).unwrap_or(' ');
+                if self.glyph(ui, ch, 36.0, false, true, name).clicked() {
+                    self.ed.tremolo(n);
+                    ui.close();
+                }
+            }
+        });
+        if ui.button("With the next note").clicked() {
+            self.ed.tremolo_between();
+            ui.close();
+        }
+        if ui.button("No tremolo").clicked() {
+            self.ed.tremolo(0);
+            ui.close();
+        }
     }
 
     fn measure_menu(&mut self, ui: &mut Ui) {
@@ -584,6 +660,7 @@ impl App {
             Dialog::Instruments => "Instruments",
             Dialog::Header(_) => "Title and composer",
             Dialog::Tempo { .. } => "Tempo",
+            Dialog::Words { .. } => "Text",
             Dialog::Lost(_) => "Some markings were left out",
         };
         let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
@@ -622,6 +699,23 @@ impl App {
                         if ok {
                             let h = h.clone();
                             self.ed.edit(|t| t.set_header(h));
+                        }
+                        open = false;
+                    }
+                }
+                Dialog::Words { expression, text } => {
+                    let r = field(ui, "Text", text);
+                    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    // Ready to type into, unless something else has been chosen since.
+                    if ui.memory(|m| m.focused().is_none()) && !entered {
+                        r.request_focus();
+                    }
+                    ui.radio_value(expression, false, "Playing instruction, above the staff");
+                    ui.radio_value(expression, true, "Expression, in italics below the staff");
+                    if let Some(ok) = confirm(ui, "Apply").or(entered.then_some(true)) {
+                        let text = text.trim().to_string();
+                        if ok && !text.is_empty() {
+                            self.ed.words(if *expression { DirectionKind::Expression(text) } else { DirectionKind::Technique(text) });
                         }
                         open = false;
                     }
@@ -785,10 +879,11 @@ fn tool(ui: &mut Ui, text: &str, on: bool, enabled: bool) -> Response {
     ui.add_enabled(enabled, Button::new(text).selected(on).min_size(vec2(TOUCH, TOUCH)))
 }
 
-fn field(ui: &mut Ui, label: &str, value: &mut String) {
+fn field(ui: &mut Ui, label: &str, value: &mut String) -> egui::Response {
     let l = ui.label(RichText::new(label).small().color(theme::FAINT));
-    ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY).margin(vec2(10.0, 9.0))).labelled_by(l.id);
+    let r = ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY).margin(vec2(10.0, 9.0)));
     ui.add_space(4.0);
+    r.labelled_by(l.id)
 }
 
 /// `Some(true)` when accepted, `Some(false)` when cancelled.

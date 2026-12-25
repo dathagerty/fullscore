@@ -113,6 +113,55 @@ pub struct StaffMeasure {
     /// Each voice is either empty (silent) or its events exactly fill the measure.
     #[serde(default, skip_serializing_if = "voices_empty")]
     pub voices: [Vec<Event>; VOICES],
+    /// Marks that belong to the staff at a moment, whatever is played then. In time order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directions: Vec<Direction>,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Direction {
+    /// Offset from the barline, before the end of the measure.
+    pub at: Frac,
+    #[serde(flatten)]
+    pub kind: DirectionKind,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DirectionKind {
+    /// How to play, such as `pizz.` or `a2`: upright, above the staff.
+    Technique(String),
+    /// Character, such as `dolce`: italic, beside the dynamics.
+    Expression(String),
+    /// Lasts for `len`, which may run over barlines.
+    Hairpin { shape: Hairpin, len: Frac },
+}
+
+impl Direction {
+    /// The order marks are kept in: by time, then words before hairpins.
+    pub fn order(&self) -> (Frac, u8) {
+        let kind = match self.kind {
+            DirectionKind::Technique(_) => 0,
+            DirectionKind::Expression(_) => 1,
+            DirectionKind::Hairpin { .. } => 2,
+        };
+        (self.at, kind)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Hairpin {
+    Crescendo,
+    Diminuendo,
+}
+
+/// Names one direction. Only good until the next edit of that measure.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct DirectionId {
+    pub staff: StaffId,
+    pub measure: usize,
+    pub index: usize,
 }
 
 fn voices_empty(v: &[Vec<Event>; VOICES]) -> bool {
@@ -190,6 +239,13 @@ pub struct Event {
     pub slur_start: bool,
     #[serde(default, skip_serializing_if = "is_default")]
     pub slur_end: bool,
+    /// Tremolo strokes, on top of any flags or beams.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub tremolo: u8,
+    /// For a tremolo between two notes or chords, the second, lowest first. Each is written with
+    /// the event's whole value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternate: Vec<Note>,
 }
 
 impl Event {
@@ -197,13 +253,33 @@ impl Event {
         Event::chord(dur, vec![])
     }
     pub fn chord(dur: Dur, mut notes: Vec<Note>) -> Self {
-        notes.sort_by_key(|n| (n.pitch.diatonic(), n.pitch.alter));
-        Event { dur, notes, artics: vec![], dynamic: None, slur_start: false, slur_end: false }
+        sort_notes(&mut notes);
+        Event {
+            dur,
+            notes,
+            artics: vec![],
+            dynamic: None,
+            slur_start: false,
+            slur_end: false,
+            tremolo: 0,
+            alternate: vec![],
+        }
+    }
+    /// Every note, both sides of a two-note tremolo included.
+    pub fn all_notes(&self) -> impl Iterator<Item = &Note> {
+        self.notes.iter().chain(&self.alternate)
     }
     pub fn is_rest(&self) -> bool {
         self.notes.is_empty()
     }
 }
+
+pub(crate) fn sort_notes(notes: &mut [Note]) {
+    notes.sort_by_key(|n| (n.pitch.diatonic(), n.pitch.alter));
+}
+
+/// Most tremolo strokes that can be written.
+pub const MAX_STROKES: u8 = 5;
 
 /// A staff, by part and index within the part.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
@@ -266,6 +342,28 @@ impl Score {
         let e = self.voice(loc.staff, measure, loc.voice).first()?;
         Some((Loc { measure, at: Frac::ZERO, ..loc }, e))
     }
+    pub fn direction(&self, id: DirectionId) -> Option<&Direction> {
+        let staff = self.parts.get(id.staff.part)?.staves.get(id.staff.staff)?;
+        staff.measures.get(id.measure)?.directions.get(id.index)
+    }
+    /// The moment `len` after another, staying before a barline rather than after it. Stops at the
+    /// end of the score.
+    pub fn later(&self, (mut measure, at): (usize, Frac), len: Frac) -> (usize, Frac) {
+        let mut at = at + len;
+        while at > self.measures[measure].len() {
+            if measure + 1 == self.measures.len() {
+                return (measure, self.measures[measure].len());
+            }
+            at = at - self.measures[measure].len();
+            measure += 1;
+        }
+        (measure, at)
+    }
+    /// Time from one moment to a later one.
+    pub fn between(&self, from: (usize, Frac), to: (usize, Frac)) -> Frac {
+        let whole: Frac = self.measures[from.0..to.0.max(from.0)].iter().map(MeasureInfo::len).sum();
+        whole + to.1 - from.1
+    }
     /// The clef in force in a measure.
     pub fn clef_at(&self, staff: StaffId, measure: usize) -> Clef {
         let part = &self.parts[staff.part];
@@ -293,7 +391,7 @@ impl Score {
         let mut best: Option<(Frac, i8)> = None;
         for voice in 0..VOICES {
             for (at, e) in with_onsets(self.voice(loc.staff, loc.measure, voice)) {
-                for n in &e.notes {
+                for n in e.all_notes() {
                     let p = n.pitch.transpose(to_written);
                     if at < loc.at && p.diatonic() == written_diatonic && best.is_none_or(|(b, _)| at >= b) {
                         best = Some((at, p.alter));

@@ -46,16 +46,53 @@ pub struct Chord {
     pub flag: Option<char>,
     pub rest: Option<(char, f32)>,
     pub marks: Vec<(char, f32, f32)>,
-    pub dynamic: Option<(char, f32)>,
+    pub dynamic: Option<char>,
+    /// Strokes through the stem, or between this chord and `other`.
+    pub tremolo: u8,
+    /// The second chord of a two-note tremolo, half way through the first one's time.
+    pub other: Option<Box<Chord>>,
     /// Which way stems point, or would.
     pub up: bool,
     pub slur_start: bool,
     pub slur_end: bool,
-    left: f32,
-    right: f32,
+    pub left: f32,
+    pub right: f32,
+}
+
+/// Room along a stem taken by flags or beams.
+fn flag_room(dur: Dur) -> f32 {
+    match dur.base.flags() {
+        0 => 0.0,
+        n => n as f32 * smufl::BEAM_STEP,
+    }
 }
 
 impl Chord {
+    /// This chord and, in a two-note tremolo, the other.
+    pub fn sides(&self) -> impl Iterator<Item = &Chord> {
+        std::iter::once(self).chain(self.other.as_deref())
+    }
+    /// Shortest stem, from the head nearest its tip, that has room for tremolo strokes.
+    fn stem_for_strokes(&self) -> f32 {
+        match self.tremolo {
+            0 => 0.0,
+            n if self.other.is_some() => 3.5 + (n as f32 - 3.0).max(0.0) * smufl::BEAM_STEP,
+            n => 0.9 + n as f32 * smufl::BEAM_STEP + flag_room(self.dur),
+        }
+    }
+    /// Centre and height of the strokes on a single chord.
+    pub fn strokes(&self) -> Option<(f32, f32, f32)> {
+        if self.tremolo == 0 || self.other.is_some() {
+            return None;
+        }
+        let height = music_bounds(smufl::strokes(self.tremolo)).max.y * 2.0;
+        let far = if self.up { self.heads.first() } else { self.heads.last() }?.pos as f32 / 2.0;
+        let sign = if self.up { -1.0 } else { 1.0 };
+        Some(match &self.stem {
+            Some(s) => (s.dx, (far + sign * 0.5 + s.tip - sign * flag_room(self.dur)) / 2.0, height),
+            None => (HEAD * 0.7, far + sign * (0.85 + height / 2.0), height),
+        })
+    }
     pub fn loc(&self, measure: usize) -> Loc {
         Loc { staff: self.staff, measure, voice: self.voice, at: self.at }
     }
@@ -65,6 +102,7 @@ impl Chord {
         self.stem.iter().for_each(|s| y = y.min(s.tip));
         self.marks.iter().for_each(|m| y = y.min(m.2 + music_bounds(m.0).min.y));
         self.rest.iter().for_each(|r| y = y.min(r.1 + music_bounds(r.0).min.y));
+        self.strokes().iter().for_each(|s| y = y.min(s.1 - s.2 / 2.0));
         y
     }
     pub fn bottom(&self) -> f32 {
@@ -73,6 +111,7 @@ impl Chord {
         self.stem.iter().for_each(|s| y = y.max(s.tip));
         self.marks.iter().for_each(|m| y = y.max(m.2 + music_bounds(m.0).max.y));
         self.rest.iter().for_each(|r| y = y.max(r.1 + music_bounds(r.0).max.y));
+        self.strokes().iter().for_each(|s| y = y.max(s.1 + s.2 / 2.0));
         y
     }
 }
@@ -116,6 +155,8 @@ pub struct StaffEng {
     pub full_rest: bool,
     /// Pitches tied in from the previous measure, drawn when this measure starts a system.
     pub tied_in: Vec<(i32, bool)>,
+    /// Hairpins within the measure: start, end, and the room they need between.
+    hairpins: Vec<(Frac, Frac, f32)>,
     pub top: f32,
     pub bottom: f32,
 }
@@ -188,13 +229,17 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
     let tail = tail(s, staves, m, &mut out);
 
     // Columns: every instant where something starts.
+    let half = |c: &Chord| c.at + c.dur.len() / Frac::new(2, 1);
     let mut ats: Vec<Frac> = out.iter().flat_map(|e| e.chords.iter().map(|c| c.at)).collect();
+    ats.extend(out.iter().flat_map(|e| &e.chords).filter(|c| c.other.is_some()).map(half));
     ats.push(Frac::ZERO);
     ats.sort();
     ats.dedup();
     for e in &mut out {
         for c in &mut e.chords {
             c.col = ats.binary_search(&c.at).unwrap_or(0);
+            let col = ats.binary_search(&half(c)).unwrap_or(0);
+            c.other.iter_mut().for_each(|o| o.col = col);
         }
     }
     let n = ats.len();
@@ -202,11 +247,12 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
     let mut shortest = vec![info.len().to_f32(); n];
     for c in out.iter().flat_map(|e| &e.chords) {
         let end = c.at + c.dur.len();
+        let len = if c.other.is_some() { half(c) - c.at } else { c.dur.len() };
         for i in c.col..n {
             if ats[i] >= end {
                 break;
             }
-            shortest[i] = shortest[i].min(c.dur.len().to_f32());
+            shortest[i] = shortest[i].min(len.to_f32());
         }
     }
     let mut cols: Vec<Column> = (0..n)
@@ -224,9 +270,11 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
     lead += first_left.fold(0.0, f32::max);
     let mut edge = vec![f32::MIN; out.len()];
     let mut x = 0.0;
+    let mut starts = Vec::with_capacity(n);
     for (i, col) in cols.iter_mut().enumerate() {
+        starts.push(x);
         for (e, edge) in out.iter().zip(&mut edge) {
-            for c in e.chords.iter().filter(|c| c.col == i) {
+            for c in e.chords.iter().flat_map(Chord::sides).filter(|c| c.col == i) {
                 *edge = edge.max(x + c.right);
             }
         }
@@ -236,11 +284,18 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
             out.iter()
                 .zip(&edge)
                 .filter_map(|(e, edge)| {
-                    let left = e.chords.iter().filter(|c| c.col == i + 1).map(|c| c.left);
+                    let left = e.chords.iter().flat_map(Chord::sides).filter(|c| c.col == i + 1).map(|c| c.left);
                     left.reduce(f32::max).map(|l| edge + l + PAD)
                 })
                 .fold(f32::MIN, f32::max)
         };
+        // Hairpins too short to read get more room.
+        let next = ats.get(i + 1).copied().unwrap_or(info.len());
+        let pins = out.iter().flat_map(|e| &e.hairpins).filter(|p| p.1 == next);
+        let need = pins.fold(need, |need, p| {
+            let from = ats.partition_point(|a| *a <= p.0).saturating_sub(1).min(i);
+            need.max(starts[from] + p.2)
+        });
         col.rod = col.rod.max(need - x);
         x += col.rod.max(col.ideal);
     }
@@ -352,25 +407,42 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
     let top_line = r.clef.top_line();
     let both = content.voices.iter().all(|v| !v.is_empty());
     out.full_rest = content.is_silent();
+    for d in &content.directions {
+        let DirectionKind::Hairpin { len, .. } = d.kind else { continue };
+        let end = d.at + len;
+        if end <= s.measures[m].len() {
+            let dynamic = |at: Frac| {
+                let events = content.voices.iter().flat_map(|v| with_onsets(v));
+                let here = events.filter(|(t, _)| *t == at).filter_map(|(_, e)| e.dynamic).next();
+                here.map_or(0.0, |d| music_bounds(smufl::dynamic(d)).max.x / 2.0)
+            };
+            out.hairpins.push((d.at, end, 3.4 + dynamic(d.at) + dynamic(end)));
+        }
+    }
 
     // Accidentals depend on order of sounding across voices.
-    let mut order: Vec<(Frac, usize, usize)> = Vec::new();
+    let mut order: Vec<(Frac, usize, usize, bool)> = Vec::new();
     for (v, events) in content.voices.iter().enumerate() {
-        order.extend(with_onsets(events).enumerate().map(|(i, (at, _))| (at, v, i)));
+        for (i, (at, e)) in with_onsets(events).enumerate() {
+            order.push((at, v, i, false));
+            if !e.alternate.is_empty() {
+                order.push((at + e.dur.len() / Frac::new(2, 1), v, i, true));
+            }
+        }
     }
     order.sort();
     let mut state: HashMap<i32, i8> = HashMap::new();
-    let mut shown: HashMap<(usize, usize), Vec<Pitch>> = HashMap::new();
+    let mut shown: HashMap<(usize, usize, bool), Vec<Pitch>> = HashMap::new();
     let tied_before = |v: usize| -> Vec<Pitch> {
         m.checked_sub(1)
             .and_then(|p| s.voice(id, p, v).last())
             .map(|e| e.notes.iter().filter(|n| n.tie).map(|n| n.pitch).collect())
             .unwrap_or_default()
     };
-    for &(_, v, i) in &order {
+    for &(_, v, i, second) in &order {
         let e = &content.voices[v][i];
-        let tied_in: Vec<Pitch> = if i == 0 { tied_before(v) } else { vec![] };
-        for n in &e.notes {
+        let tied_in: Vec<Pitch> = if i == 0 && !second { tied_before(v) } else { vec![] };
+        for n in if second { &e.alternate } else { &e.notes } {
             let p = n.pitch.transpose(r.to_written);
             let d = p.diatonic();
             let current = state.get(&d).copied().unwrap_or_else(|| r.key.alter(p.step));
@@ -379,15 +451,29 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
                 out.tied_in.push((top_line - d, v == 0 && both));
             } else if p.alter != current {
                 state.insert(d, p.alter);
-                shown.entry((v, i)).or_default().push(p);
+                shown.entry((v, i, second)).or_default().push(p);
             }
         }
     }
 
     for (v, events) in content.voices.iter().enumerate() {
         for (i, (at, e)) in with_onsets(events).enumerate() {
-            let show = shown.remove(&(v, i)).unwrap_or_default();
-            out.chords.push(chord(e, (id, v, at), &r, both, &show));
+            let mut show = |second| shown.remove(&(v, i, second)).unwrap_or_default();
+            let (first, other) = (show(false), show(true));
+            let place = (id, v, at);
+            let mut c = chord(e, place, &r, both, None, &first);
+            if !e.alternate.is_empty() {
+                // Both stems point one way, chosen for all the notes together.
+                let all = Event { notes: e.all_notes().copied().collect(), ..e.clone() };
+                let up = Some(chord(&all, place, &r, both, None, &[]).up);
+                c = chord(e, place, &r, both, up, &first);
+                let second = Event { notes: e.alternate.clone(), ..Event::rest(e.dur) };
+                c.other = Some(Box::new(chord(&second, place, &r, both, up, &other)));
+                c.flag = None;
+                c.other.iter_mut().for_each(|o| o.flag = None);
+                c.right += if c.stem.is_some() { 1.4 } else { 2.6 };
+            }
+            out.chords.push(c);
         }
     }
     if both {
@@ -398,7 +484,15 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
     out
 }
 
-fn chord(e: &Event, (staff, voice, at): (StaffId, usize, Frac), r: &Reading, both: bool, show: &[Pitch]) -> Chord {
+/// Engraves one chord or rest, its stem pointing `up` or down if that is settled already.
+fn chord(
+    e: &Event,
+    (staff, voice, at): (StaffId, usize, Frac),
+    r: &Reading,
+    both: bool,
+    up: Option<bool>,
+    show: &[Pitch],
+) -> Chord {
     let top_line = r.clef.top_line();
     let mut c = Chord {
         col: 0,
@@ -414,7 +508,9 @@ fn chord(e: &Event, (staff, voice, at): (StaffId, usize, Frac), r: &Reading, bot
         flag: None,
         rest: None,
         marks: vec![],
-        dynamic: e.dynamic.map(|d| (smufl::dynamic(d), 0.0)),
+        dynamic: e.dynamic.map(smufl::dynamic),
+        tremolo: e.tremolo,
+        other: None,
         up: voice == 0,
         slur_start: e.slur_start,
         slur_end: e.slur_end,
@@ -442,7 +538,7 @@ fn chord(e: &Event, (staff, voice, at): (StaffId, usize, Frac), r: &Reading, bot
     notes.sort_by_key(|n| n.0);
     let (hi, lo) = (notes[0].0, notes[notes.len() - 1].0);
     if !both {
-        c.up = lo - 4 > 4 - hi;
+        c.up = up.unwrap_or(lo - 4 > 4 - hi);
     }
     let glyph = smufl::head(e.dur.base);
     let head_width = music_bounds(glyph).max.x;
@@ -519,15 +615,24 @@ fn chord(e: &Event, (staff, voice, at): (StaffId, usize, Frac), r: &Reading, bot
     }
 
     if e.dur.base.has_stem() {
-        let extra = e.dur.base.flags().saturating_sub(2) as f32 * 0.75;
+        let flags = e.dur.base.flags().saturating_sub(2) as f32 * 0.75;
+        let strokes = if e.alternate.is_empty() { c.stem_for_strokes() } else { 0.0 };
+        let long = (3.5 + flags).max(strokes);
         let (near, far) = if c.up { (lo, hi) } else { (hi, lo) };
         let (base, far) = (near as f32 / 2.0, far as f32 / 2.0);
         c.stem = Some(if c.up {
-            Stem { dx: head_width - smufl::STEM / 2.0, base: base - 0.168, tip: (far - 3.5 - extra).min(2.0), up: true }
+            Stem { dx: head_width - smufl::STEM / 2.0, base: base - 0.168, tip: (far - long).min(2.0), up: true }
         } else {
-            Stem { dx: smufl::STEM / 2.0, base: base + 0.168, tip: (far + 3.5 + extra).max(2.0), up: false }
+            Stem { dx: smufl::STEM / 2.0, base: base + 0.168, tip: (far + long).max(2.0), up: false }
         });
         c.flag = smufl::flag(e.dur.base, c.up);
+    }
+    if e.tremolo > 0
+        && let Some(s) = &c.stem
+    {
+        // Strokes stick out on both sides of the stem.
+        c.left = c.left.max(0.65 - s.dx);
+        c.right = c.right.max(s.dx + 0.65);
     }
 
     // Articulations go by the heads, away from the stem; fermatas and marcato always above.
@@ -535,6 +640,9 @@ fn chord(e: &Event, (staff, voice, at): (StaffId, usize, Frac), r: &Reading, bot
     let mut far_y = c.stem.as_ref().map_or(hi as f32 / 2.0 - 0.5, |s| if s.up { s.tip } else { hi as f32 / 2.0 - 0.5 });
     if !c.up || both {
         far_y = far_y.min(near_y);
+    }
+    if let (true, None, Some((_, y, h))) = (c.up, &c.stem, c.strokes()) {
+        far_y = far_y.min(y - h / 2.0);
     }
     let mut marks = e.artics.clone();
     marks.sort_by_key(|a| *a as u8);
@@ -613,7 +721,7 @@ fn group_beams(e: &mut StaffEng, time: TimeSig) {
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut open: Option<(usize, Frac, bool)> = None;
     for (i, c) in e.chords.iter().enumerate() {
-        if c.heads.is_empty() || c.dur.base.flags() == 0 {
+        if c.heads.is_empty() || c.dur.base.flags() == 0 || c.other.is_some() {
             open = None;
             continue;
         }
@@ -759,12 +867,12 @@ fn finish_staff(e: &mut StaffEng, xs: &[f32]) {
         let reach = ((x1 - x0) * 0.25).min(1.25);
         let slope = if blocked { 0.0 } else { ((z - a) * 0.5).clamp(-reach, reach) };
         let levels = b.runs.iter().map(|r| r.0).max().unwrap_or(0) as f32;
-        let clear = 3.0 + levels * 0.6;
         // Move the beam out until every stem is long enough and it reaches the middle line.
         let mut y0 = f32::MAX;
         for i in &b.chords {
             let c = &e.chords[*i];
             let t = (stem_x(c) - x0) / (x1 - x0).max(0.01);
+            let clear = (3.0 + levels * 0.6).max(c.stem_for_strokes());
             let want = (near(c) - sign * clear) * sign;
             y0 = y0.min(want.min(2.0 * sign) - slope * t * sign);
         }
@@ -783,9 +891,28 @@ fn finish_staff(e: &mut StaffEng, xs: &[f32]) {
         }
     }
 
-    for c in &e.chords {
-        e.top = e.top.min(c.top() - if c.slur_start || c.slur_end { 1.5 } else { 0.0 });
-        e.bottom = e.bottom.max(c.bottom() + if c.slur_start || c.slur_end { 1.5 } else { 0.0 });
+    // Stems of a two-note tremolo end on one line, as if beamed.
+    for c in &mut e.chords {
+        let long = c.stem_for_strokes();
+        let up = c.up;
+        let far = |c: &Chord| if up { c.heads.first() } else { c.heads.last() }.map_or(4, |h| h.pos) as f32 / 2.0;
+        let near = far(c);
+        let Some(o) = &mut c.other else { continue };
+        let out = if up { -1.0 } else { 1.0 };
+        // Heights measured outwards from here on.
+        let reach = |y: f32| ((y + out * long) * out).max(2.0 * out);
+        let (a, b) = (reach(near), reach(far(o)));
+        let slope = (b - a).clamp(-1.25, 1.25);
+        let y = a.max(b - slope);
+        if let (Some(s), Some(t)) = (&mut c.stem, &mut o.stem) {
+            s.tip = y * out;
+            t.tip = (y + slope) * out;
+        }
+    }
+
+    for c in e.chords.iter().flat_map(Chord::sides) {
+        e.top = e.top.min(c.top());
+        e.bottom = e.bottom.max(c.bottom());
     }
     for t in &mut e.tuplets {
         let cs = &e.chords[t.chords.clone()];
@@ -796,10 +923,5 @@ fn finish_staff(e: &mut StaffEng, xs: &[f32]) {
             t.y = cs.iter().map(Chord::bottom).fold(4.3, f32::max) + 0.7;
             e.bottom = e.bottom.max(t.y + 1.2);
         }
-    }
-    if e.chords.iter().any(|c| c.dynamic.is_some()) {
-        let y = (e.bottom + 2.1).max(6.4);
-        e.chords.iter_mut().filter_map(|c| c.dynamic.as_mut()).for_each(|d| d.1 = y);
-        e.bottom = y + 0.7;
     }
 }

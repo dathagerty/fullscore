@@ -4,7 +4,8 @@ use crate::*;
 
 /// Music by part index and starting measure. Notes read `pitch[+pitch]:value`, where values are
 /// w h q e s, dotted with `.`, in triplets with `3`, then marks: `~` tie, `(` `)` slur, and
-/// words after `!`. Pitches are sounding.
+/// words after `!`, where `tr` and a digit is a
+/// tremolo. Two pitches or chords joined by `_` alternate. Pitches are sounding.
 const MUSIC: &[(usize, usize, usize, &str)] = &[
     // Piccolo and flutes
     (0, 0, 4, "D6:q.!f E6:e F#6:q A6:q | B6:q A6:q G6:h | r:q E6:q3 F#6:q3 G6:q3 A6:q | F#6:w"),
@@ -33,14 +34,14 @@ const MUSIC: &[(usize, usize, usize, &str)] = &[
     (14, 0, 0, "D3:w!f | F#2:w | G2:w | A2:h. r:q | B2:w!ff | G2:w | A2:w | D3:w"),
     (15, 0, 0, "D2:w!f | F#2:w | G2:w | A2:h. r:q | B1:w!ff | G1:w | A1:w | D2:w"),
     // Timpani
-    (16, 0, 0, "D3:q!f D3:e D3:e D3:q D3:q | D3:q r:h. | r:w | A2:e!mf A2:e A2:e A2:e A2:s A2:s A2:s A2:s A2:q | D3:q!ff r:h. | r:w | A2:q A2:q A2:s A2:s A2:s A2:s A2:q | D3:w"),
+    (16, 0, 0, "D3:q!f D3:e D3:e D3:q D3:q | D3:q r:h. | r:w | A2:e!mf A2:e A2:e A2:e A2:s A2:s A2:s A2:s A2:q | D3:q!ff r:h. | r:w | A2:q A2:q A2:s A2:s A2:s A2:s A2:q | D3:w!tr3"),
     // Harp
     (17, 0, 8, "F4:e!p A4:e C5:e F5:e A5:e C6:e | G4:e Bb4:e C5:e E5:e G5:e Bb5:e | A4:e C5:e F5:e G4:e Bb4:e E5:e | F4+A4+C5+F5:h."),
     (17, 1, 8, "F2:h. | C3:h. | C2:h. | F2+C3:h."),
     // Strings
     (18, 0, 0, "D5:q.!f( E5:e) F#5:q A5:q | A5:h( F#5:q D5:q) | B5:q.( A5:e) G5:q B5:q | A5:h.~ A5:e E5:e | D6:q.!ff( C#6:e) B5:q F#5:q | G5:q B5:q D6:h | C#6:e( B5:e A5:e G5:e) F#5:q E5:q | D5:w"),
     (18, 0, 8, "r:h. | r:h. | r:h. | C6:h.!pp!fe"),
-    (19, 0, 0, "F#4:e!f A4:e F#4:e A4:e D5:e A4:e F#4:e A4:e | F#4:e A4:e D5:e A4:e F#4:e A4:e D5:e A4:e | G4:e B4:e D5:e B4:e G4:e B4:e D5:e B4:e | A4:s B4:s C#5:s D5:s E5:e C#5:e A4:h | B4:s!ff C#5:s D5:s E5:s F#5:e D5:e B4:e D5:e F#5:e D5:e | B4:e D5:e G5:e D5:e B4:e D5:e G5:e D5:e | E4:e G4:e C#5:e G4:e E4:e G4:e C#5:e G4:e | A3+F#4:w"),
+    (19, 0, 0, "F#4:e!f A4:e F#4:e A4:e D5:e A4:e F#4:e A4:e | F#4:e A4:e D5:e A4:e F#4:e A4:e D5:e A4:e | G4:e B4:e D5:e B4:e G4:e B4:e D5:e B4:e | A4:s B4:s C#5:s D5:s E5:e C#5:e A4:h | B4+D5:h!ff!tr3 F#4+D5:h!tr3 | B4_D5:w!tr3 | E4_G4:h!tr3 C#5_E5:h!tr3 | A3+F#4:w"),
     (19, 0, 8, "r:h. | r:h. | r:h. | A4:h.!pp!fe"),
     (20, 0, 0, "D4:e.!f!ac A3:s D4:e.!ac A3:s D4:h | D4:q A3:q D4:h | D4:h B3:h | C#4:e. A3:s C#4:e. E4:s A4:h | F#4:w!ff | G4:h D4:h | C#4:h G3:h | F#3+D4:w"),
     (20, 0, 8, "C4:h.!pp | C4:h. | Bb3:h. | A3:h.!fe"),
@@ -48,6 +49,36 @@ const MUSIC: &[(usize, usize, usize, &str)] = &[
     (21, 0, 8, "F3:q!pp C3:q F2:q | E3:q C3:q C2:q | C3:h. | F2:h.!fe"),
     (22, 0, 0, "D2:h!f D2:h | F#2:h F#2:h | G2:h G2:h | A2:h. A2:q | B1:h!ff B1:h | G1:h G1:h | A1:h A1:h | D2:w"),
     (22, 0, 8, "F1:h.!pp | C2:h. | C2:h. | F1:h.!fe"),
+];
+
+/// Marks by part index and measure: offset in quarters, then what. `<n` and `>n` are hairpins n
+/// quarters long, `/` starts expression, and the rest is technique.
+const MARKS: &[(usize, usize, i64, &str)] = &[
+    (1, 3, 0, "<4"),
+    (2, 3, 0, "<4"),
+    (3, 3, 0, "<4"),
+    (3, 8, 0, "/dolce"),
+    (3, 9, 1, ">5"),
+    (4, 3, 0, "<4"),
+    (5, 3, 0, "<4"),
+    (6, 3, 0, "<4"),
+    (7, 3, 0, "<4"),
+    (8, 3, 0, "<4"),
+    (13, 3, 0, "<3"),
+    (15, 3, 0, "<3"),
+    (16, 3, 0, "<4"),
+    (18, 3, 0, "<4"),
+    (18, 10, 0, "con sord."),
+    (19, 3, 2, "<2"),
+    (19, 10, 0, "con sord."),
+    (20, 3, 0, "<4"),
+    (20, 5, 0, "div."),
+    (20, 6, 0, "unis."),
+    (21, 3, 0, "<4"),
+    (21, 8, 0, "pizz."),
+    (21, 10, 0, "arco"),
+    (21, 10, 0, ">3"),
+    (22, 3, 0, "<4"),
 ];
 
 /// The demonstration score.
@@ -70,6 +101,20 @@ pub fn demo() -> Score {
                 s.parts[part].staves[staff].measures[from + i].voices[0] = events;
             }
         }
+    }
+    for &(part, measure, quarters, what) in MARKS {
+        let hairpin = |shape, n: &str| {
+            let len = Frac::new(n.parse().expect("a count of quarters"), 4);
+            DirectionKind::Hairpin { shape, len }
+        };
+        let kind = match what.split_at(1) {
+            ("<", n) => hairpin(Hairpin::Crescendo, n),
+            (">", n) => hairpin(Hairpin::Diminuendo, n),
+            ("/", text) => DirectionKind::Expression(text.into()),
+            _ => DirectionKind::Technique(what.into()),
+        };
+        let m = &mut s.parts[part].staves[0].measures[measure];
+        m.directions.push(Direction { at: Frac::new(quarters, 4), kind });
     }
     // The violas divide for a measure.
     s.parts[20].staves[0].measures[5].voices =
@@ -98,7 +143,9 @@ fn token(t: &str) -> Event {
     let mut e = Event::rest(dur);
     if pitches != "r" {
         let note = |p: &str| Note { pitch: p.parse().expect("a pitch"), tie: all.contains('~') };
-        e = Event::chord(dur, pitches.split('+').map(note).collect());
+        let mut sides = pitches.split('_').map(|side| side.split('+').map(note).collect());
+        e = Event::chord(dur, sides.next().unwrap_or_default());
+        e.alternate = sides.next().unwrap_or_default();
     }
     e.slur_start = all.contains('(');
     e.slur_end = all.contains(')');
@@ -109,6 +156,7 @@ fn token(t: &str) -> Event {
             "te" => e.artics.push(Articulation::Tenuto),
             "ma" => e.artics.push(Articulation::Marcato),
             "fe" => e.artics.push(Articulation::Fermata),
+            t if t.starts_with("tr") => e.tremolo = t[2..].parse().expect("a count of strokes"),
             d => e.dynamic = Dynamic::ALL.into_iter().find(|x| x.name() == d),
         }
     }

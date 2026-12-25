@@ -8,6 +8,7 @@ pub const LEDGER: f32 = 0.16;
 pub const LEDGER_OVERHANG: f32 = 0.4;
 pub const BEAM: f32 = 0.5;
 pub const BEAM_STEP: f32 = 0.75;
+pub const HAIRPIN: f32 = 0.16;
 pub const THIN_BAR: f32 = 0.16;
 pub const THICK_BAR: f32 = 0.5;
 pub const HEAD: f32 = 1.18;
@@ -100,6 +101,11 @@ pub fn articulation(a: Articulation, above: bool) -> char {
         Articulation::Fermata => ('\u{E4C0}', '\u{E4C1}'),
     };
     if above { up } else { down }
+}
+
+/// Tremolo strokes for one stem, centred on the origin.
+pub fn strokes(n: u8) -> char {
+    ['\u{E220}', '\u{E221}', '\u{E222}', '\u{E223}', '\u{E224}'][n.clamp(1, 5) as usize - 1]
 }
 
 pub fn dynamic(d: Dynamic) -> char {

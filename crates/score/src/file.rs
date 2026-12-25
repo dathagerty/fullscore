@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 const FORMAT: &str = "fullscore";
-const VERSION: u32 = 1;
+/// 2 added directions and tremolos.
+const VERSION: u32 = 2;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -96,14 +97,30 @@ impl Score {
                     return Err(format!("{name} has {} measures, not {n}", s.measures.len()));
                 }
                 for (i, m) in s.measures.iter().enumerate() {
+                    let bounded = |f: Frac| f.num() <= 1 << 24 && f.den() <= 1 << 20;
+                    for d in &m.directions {
+                        let fine = match &d.kind {
+                            DirectionKind::Hairpin { len, .. } => *len > Frac::ZERO && bounded(*len),
+                            DirectionKind::Technique(t) | DirectionKind::Expression(t) => !t.trim().is_empty(),
+                        };
+                        if !fine || !bounded(d.at) || d.at < Frac::ZERO || d.at >= self.measures[i].len() {
+                            return Err(format!("{name}, measure {}: an impossible mark", i + 1));
+                        }
+                    }
+                    if !m.directions.is_sorted_by_key(|d| d.at) {
+                        return Err(format!("{name}, measure {}: marks out of order", i + 1));
+                    }
                     for v in m.voices.iter().filter(|v| !v.is_empty()) {
                         let mut len = Frac::ZERO;
                         for e in v {
                             if !e.dur.is_valid() {
                                 return Err(format!("{name}, measure {}: an impossible note value", i + 1));
                             }
-                            if e.notes.iter().any(|n| !n.pitch.is_valid()) {
+                            if e.all_notes().any(|n| !n.pitch.is_valid()) {
                                 return Err(format!("{name}, measure {}: an impossible pitch", i + 1));
+                            }
+                            if e.tremolo > MAX_STROKES || !e.alternate.is_empty() && (e.notes.is_empty() || e.tremolo == 0) {
+                                return Err(format!("{name}, measure {}: an impossible tremolo", i + 1));
                             }
                             len += e.dur.len();
                             // Checked as we go so that sums from a hostile file stay small.

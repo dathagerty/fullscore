@@ -4,7 +4,7 @@ use crate::editor::{Editor, Paper, Selection};
 use crate::paint::{Camera, Painter};
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Ui, pos2, vec2};
-use engrave::{Elem, Layout, Pt, Scene};
+use engrave::{Layout, Pt, Scene};
 use score::{Base, Frac, Loc, Pitch, Score};
 use std::sync::Arc;
 
@@ -167,7 +167,7 @@ impl Canvas {
             let selected = ed.selection;
             let (layout, score) = ed.laid_out(width);
             let scene = layout.draw(score, cam.view(rect));
-            self.painter.scene(&scene, cam, pixel, &mut mesh, |i| ink(i.elem, selected));
+            self.painter.scene(&scene, cam, pixel, &mut mesh, |i| ink(i, selected));
             self.mesh = Some((key, Arc::new(mesh)));
         }
         if let Some((_, mesh)) = &self.mesh {
@@ -317,10 +317,15 @@ impl Canvas {
 
     fn select(&mut self, ed: &mut Editor, width: f32, p: Pt, extend: bool, double: bool) {
         let reach = self.reach();
+        let one = !extend && !ed.extend;
         let layout = ed.layout(width);
-        let hit = layout.pick(p, reach);
+        // A note right under the pointer comes first, then marks, then notes nearby.
+        let mark = layout.pick_direction(p, reach * 0.5).filter(|_| one);
+        let hit = layout.pick(p, if mark.is_some() { 0.8 } else { reach });
         let place = layout.locate(p);
-        if let Some(e) = hit {
+        if let (None, Some(id)) = (hit, mark) {
+            ed.selection = Selection::Direction(id);
+        } else if let Some(e) = hit {
             ed.select(e, extend);
         } else if let Some(place) = place.filter(|pl| (-7..=15).contains(&pl.pos)) {
             ed.select_measure(place.staff, place.measure, extend);
@@ -472,8 +477,11 @@ fn target(ed: &mut Editor, width: f32, p: Pt) -> Option<Target> {
     Some(Target { loc, written, at, pos: place.pos })
 }
 
-fn ink(elem: Option<Elem>, selected: Selection) -> Color32 {
-    let Some(e) = elem else { return theme::INK };
+fn ink(item: &engrave::Item, selected: Selection) -> Color32 {
+    if let (Selection::Direction(id), Some(d)) = (selected, item.direction) {
+        return if id == d { theme::ACCENT } else { theme::INK };
+    }
+    let Some(e) = item.elem else { return theme::INK };
     let on = match selected {
         Selection::Note(s) => s == e,
         Selection::Span { from, to } => {
@@ -518,6 +526,15 @@ pub fn shortcuts(ui: &Ui, ed: &mut Editor, canvas: &mut Canvas) {
         ed.undo();
     }
     let events = ui.input(|i| i.events.clone());
+    // As typed where the system says, else by place on the keyboard.
+    let typed = |t: &str| events.iter().any(|e| matches!(e, egui::Event::Text(x) if x == t));
+    let (less, more) = (hit(M::SHIFT, Key::Comma), hit(M::SHIFT, Key::Period));
+    if typed("<") || less {
+        ed.hairpin(score::Hairpin::Crescendo);
+    }
+    if typed(">") || more {
+        ed.hairpin(score::Hairpin::Diminuendo);
+    }
     for e in events {
         match e {
             egui::Event::Copy => ed.copy(),

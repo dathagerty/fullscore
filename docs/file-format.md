@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 1,
+  "version": 2,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -22,7 +22,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
             { "dur": "1/2", "notes": [{ "pitch": "F#4", "tie": true }], "dynamic": "f" },
             { "dur": "1/4", "notes": [{ "pitch": "F#4" }] },
             { "dur": "1/4" }
-          ], []] }
+          ], []], "directions": [{ "at": "0/1", "hairpin": { "shape": "crescendo", "len": "3/4" } }] }
         ] }
       ]
     }
@@ -31,6 +31,8 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```
 
 Fields at their default (empty, false, none) may be left out. Readers must refuse a `version` higher than they know.
+
+Version 2 added `directions`, `tremolo` and `alternate`. A version 1 file is a valid version 2 file without them.
 
 ## Rules
 
@@ -68,6 +70,17 @@ and lasts until the next.
 | `artics` | Any of `staccato`, `tenuto`, `accent`, `marcato`, `fermata`. |
 | `dynamic` | `ppp` to `fff`, `fp`, `sf` or `sfz`, taking effect here. |
 | `slur_start`, `slur_end` | A slur starts or ends here. |
+| `tremolo` | Strokes through the stem, 1 to 5. |
+| `alternate` | Pitches that `notes` alternates with, in a tremolo between two notes. `dur` is then the length of the whole tremolo, and both sides are written with that value. Needs a `tremolo`. |
 
 A note's `pitch` is a letter, `bb`, `b`, `#` or `##` if altered, and an octave from -1 to 10, where `C4` is middle C. `tie` joins it to
 the same pitch in the next event of its voice.
+
+`directions` are the marks that belong to a staff rather than to a note, in order of `at`, the time since the start of the measure as a
+fraction of a whole note. Each has one of:
+
+| Field | Meaning |
+| --- | --- |
+| `technique` | A playing instruction such as `"pizz."` or `"a2"`, written upright above the staff. |
+| `expression` | Words such as `"dolce"`, written in italics below the staff. |
+| `hairpin` | `shape` is `crescendo` or `diminuendo`; `len` is how long it lasts, as a fraction of a whole note, and may cross into later measures. |

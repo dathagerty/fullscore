@@ -1,0 +1,393 @@
+//! Places what stretches over notes or barlines: slurs, dynamics, hairpins and words. This waits
+//! until a system's measures have their places, since such marks must clear whatever they span.
+//! Heights are measured from the top line of the staff.
+
+use crate::font::{Face, music_bounds, text_width};
+use crate::layout::Unit;
+use crate::measure::Chord;
+use crate::scene::{Pt, pt};
+use crate::smufl::HEAD;
+use score::*;
+
+pub const WORDS: f32 = 2.2;
+/// Half the open end of a hairpin.
+const OPENING: f32 = 0.6;
+/// Room between marks side by side.
+const GAP: f32 = 0.4;
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Sign {
+    Dynamic(char),
+    Words(Face, String),
+    /// Half the opening at the left and right ends.
+    Hairpin(f32, f32),
+}
+
+pub struct Mark {
+    pub row: usize,
+    pub x0: f32,
+    pub x1: f32,
+    /// Baseline.
+    pub y: f32,
+    pub sign: Sign,
+    pub id: Option<DirectionId>,
+}
+
+impl Mark {
+    fn overlaps(&self, o: &Mark) -> bool {
+        self.x0 < o.x1 + GAP * 0.5 && o.x0 < self.x1 + GAP * 0.5
+    }
+    pub fn top(&self) -> f32 {
+        self.y - 1.7
+    }
+    pub fn bottom(&self) -> f32 {
+        self.y + 0.6
+    }
+}
+
+pub struct Slur {
+    pub row: usize,
+    pub curve: [Pt; 4],
+}
+
+/// The marks of one system, and how far each staff reaches with them.
+#[derive(Default)]
+pub struct Marks {
+    pub marks: Vec<Mark>,
+    pub slurs: Vec<Slur>,
+    pub top: Vec<f32>,
+    pub bottom: Vec<f32>,
+}
+
+/// A hairpin on a visible staff, with both ends as (measure, offset).
+pub struct Pin {
+    row: usize,
+    from: (usize, Frac),
+    to: (usize, Frac),
+    shape: Hairpin,
+    id: DirectionId,
+}
+
+pub fn hairpins(score: &Score, staves: &[StaffId]) -> Vec<Pin> {
+    let mut out = Vec::new();
+    for (row, &staff) in staves.iter().enumerate() {
+        for measure in 0..score.measures.len() {
+            for (index, d) in score.staff_measure(staff, measure).directions.iter().enumerate() {
+                if let DirectionKind::Hairpin { shape, len } = d.kind {
+                    let from = (measure, d.at);
+                    let id = DirectionId { staff, measure, index };
+                    out.push(Pin { row, from, to: score.later(from, len), shape, id });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A system whose measures have their places, but whose staves may not.
+pub struct Line<'a> {
+    pub score: &'a Score,
+    pub staves: &'a [StaffId],
+    pub units: &'a [Unit],
+    /// Barline places: one per unit and one at the end.
+    pub x: &'a [f32],
+    pub stretch: f32,
+    /// Measure numbers stand over every barline.
+    pub numbered: bool,
+}
+
+impl Line<'_> {
+    pub fn place(&self, pins: &[Pin]) -> Marks {
+        let mut out = Marks::default();
+        let xs: Vec<Vec<f32>> = self.units.iter().map(|u| u.eng.xs(self.stretch)).collect();
+        for row in 0..self.staves.len() {
+            let staves = || self.units.iter().map(|u| &u.eng.staves[row]);
+            let mut top = staves().map(|s| s.top).fold(0.0, f32::min);
+            let mut bottom = staves().map(|s| s.bottom).fold(4.0, f32::max);
+
+            let first_slur = out.slurs.len();
+            for voice in 0..VOICES {
+                self.slurs(row, voice, &xs, &mut out.slurs);
+            }
+            let first_mark = out.marks.len();
+            let slurs = &out.slurs[first_slur..];
+            self.below(row, &xs, slurs, pins, &mut out.marks);
+            self.above(row, &xs, slurs, &mut out.marks);
+
+            for s in slurs {
+                for i in 0..=8 {
+                    let y = bezier(&s.curve, i as f32 / 8.0).y;
+                    top = top.min(y - 0.2);
+                    bottom = bottom.max(y + 0.2);
+                }
+            }
+            for m in &out.marks[first_mark..] {
+                top = top.min(m.top());
+                bottom = bottom.max(m.bottom());
+            }
+            out.top.push(top);
+            out.bottom.push(bottom);
+        }
+        out
+    }
+
+    fn unit_at(&self, x: f32) -> usize {
+        self.x.partition_point(|b| *b <= x).saturating_sub(1).min(self.units.len() - 1)
+    }
+
+    fn unit_of(&self, measure: usize) -> Option<usize> {
+        let u = self.units.partition_point(|u| u.measure + u.eng.span <= measure);
+        self.units.get(u).filter(|unit| unit.measure <= measure).map(|_| u)
+    }
+
+    fn x_of(&self, (measure, at): (usize, Frac), xs: &[Vec<f32>]) -> Option<f32> {
+        let u = self.unit_of(measure)?;
+        Some(self.x[u] + self.units[u].eng.x_at(at, &xs[u]))
+    }
+
+    /// The highest and lowest points of what is drawn on a staff between two places.
+    fn reach(&self, row: usize, (x0, x1): (f32, f32), xs: &[Vec<f32>], slurs: &[Slur]) -> (f32, f32) {
+        let (mut top, mut bottom) = (0.0f32, 4.0f32);
+        let mut cover = |a: f32, b: f32, t: f32, l: f32| {
+            if a <= x1 && b >= x0 {
+                top = top.min(t);
+                bottom = bottom.max(l);
+            }
+        };
+        for u in self.unit_at(x0)..=self.unit_at(x1) {
+            let e = &self.units[u].eng.staves[row];
+            let at = |col: usize| self.x[u] + xs[u][col];
+            for f in &e.lead {
+                let b = music_bounds(f.glyph);
+                cover(self.x[u] + f.x, self.x[u] + f.x + b.max.x, f.y + b.min.y, f.y + b.max.y);
+            }
+            for c in e.chords.iter().flat_map(Chord::sides) {
+                cover(at(c.col) - c.left, at(c.col) + c.right, c.top(), c.bottom());
+                for a in &c.accidentals {
+                    let y = a.2 as f32 / 2.0;
+                    cover(at(c.col) + a.1, at(c.col), y - 1.4, y + 0.8);
+                }
+            }
+            for t in &e.tuplets {
+                let (Some(f), Some(l)) = (e.chords.get(t.chords.start), e.chords.get(t.chords.end - 1)) else { continue };
+                cover(at(f.col), at(l.col) + HEAD, t.y - 1.0, t.y + 1.0);
+            }
+            if self.units[u].eng.span > 1 {
+                cover(self.x[u], self.x[u + 1], -2.6, 4.0);
+            }
+        }
+        for s in slurs {
+            let (a, b) = (s.curve[0].x, s.curve[3].x);
+            for i in 0..=16 {
+                let p = bezier(&s.curve, i as f32 / 16.0);
+                let near = (b - a) / 32.0;
+                cover(p.x - near, p.x + near, p.y - 0.2, p.y + 0.2);
+            }
+        }
+        (top, bottom)
+    }
+
+    /// Words over the staff, each above whatever it would touch.
+    fn above(&self, row: usize, xs: &[Vec<f32>], slurs: &[Slur], out: &mut Vec<Mark>) {
+        let staff = self.staves[row];
+        let mut done: Vec<Mark> = Vec::new();
+        for (u, unit) in self.units.iter().enumerate() {
+            for (index, d) in self.score.staff_measure(staff, unit.measure).directions.iter().enumerate() {
+                let DirectionKind::Technique(text) = &d.kind else { continue };
+                let x0 = self.x[u] + unit.eng.x_at(d.at, &xs[u]);
+                let x1 = x0 + text_width(Face::Roman, text, WORDS);
+                let id = DirectionId { staff, measure: unit.measure, index };
+                let mut m = Mark { row, x0, x1, y: 0.0, sign: Sign::Words(Face::Roman, text.clone()), id: Some(id) };
+                let mut roof = self.reach(row, (x0, x1), xs, slurs).0;
+                if self.numbered && row == 0 {
+                    for v in self.unit_at(x0)..=self.unit_at(x1) {
+                        let n = (self.units[v].measure + 1).to_string();
+                        if self.x[v] <= x1 && self.x[v] + text_width(Face::Italic, &n, 1.9) >= x0 {
+                            let first = self.units[v].eng.staves[0].chords.iter().filter(|c| c.col == 0);
+                            roof = first.map(Chord::top).fold(roof.min(-0.4), f32::min) - 1.8;
+                        }
+                    }
+                }
+                for o in done.iter().filter(|o| o.overlaps(&m)) {
+                    roof = roof.min(o.top());
+                }
+                m.y = (roof - 0.8).min(-1.1);
+                done.push(m);
+            }
+        }
+        out.extend(done);
+    }
+
+    /// Dynamics, expression and hairpins under the staff. Those that meet share a baseline.
+    fn below(&self, row: usize, xs: &[Vec<f32>], slurs: &[Slur], pins: &[Pin], out: &mut Vec<Mark>) {
+        let staff = self.staves[row];
+        // Things at a moment, with that moment, for hairpins to stop short of.
+        let mut points: Vec<((usize, Frac), Mark)> = Vec::new();
+        for (u, unit) in self.units.iter().enumerate() {
+            let start = points.len();
+            for c in &unit.eng.staves[row].chords {
+                let Some(g) = c.dynamic else { continue };
+                let b = music_bounds(g);
+                let x0 = self.x[u] + xs[u][c.col] + HEAD / 2.0 - (b.max.x - b.min.x) / 2.0;
+                let m = Mark { row, x0, x1: x0 + b.max.x - b.min.x, y: 0.0, sign: Sign::Dynamic(g), id: None };
+                points.push(((unit.measure, c.at), m));
+            }
+            for (index, d) in self.score.staff_measure(staff, unit.measure).directions.iter().enumerate() {
+                let DirectionKind::Expression(text) = &d.kind else { continue };
+                let moment = (unit.measure, d.at);
+                let after = points[start..].iter().filter(|p| p.0 == moment).map(|p| p.1.x1 + GAP + 0.1);
+                let x0 = after.fold(self.x[u] + unit.eng.x_at(d.at, &xs[u]), f32::max);
+                let x1 = x0 + text_width(Face::Italic, text, WORDS);
+                let id = DirectionId { staff, measure: unit.measure, index };
+                points.push((moment, Mark { row, x0, x1, y: 0.0, sign: Sign::Words(Face::Italic, text.clone()), id: Some(id) }));
+            }
+        }
+
+        let (first, last) = (&self.units[0], &self.units[self.units.len() - 1]);
+        let end = (last.measure + last.eng.span, Frac::ZERO);
+        let mut items: Vec<Mark> = Vec::new();
+        for p in pins.iter().filter(|p| p.row == row && p.from < end && p.to > (first.measure, Frac::ZERO)) {
+            // A barline is one moment, though it has a measure on either side.
+            let same = |a: (usize, Frac), b: (usize, Frac)| a == b || (a.1 == self.score.measures[a.0].len() && b == (a.0 + 1, Frac::ZERO));
+            let here = |to| points.iter().filter(move |q| same(to, q.0)).map(|q| &q.1);
+            let (starts, ends) = (p.from.0 >= first.measure, p.to < end);
+            let mut x0 = if starts {
+                let x = self.x_of(p.from, xs).unwrap_or(self.x[0]);
+                here(p.from).map(|m| m.x1 + GAP).fold(x, f32::max)
+            } else {
+                self.x[0] + first.eng.lead - 0.6
+            };
+            let edge = self.x[self.x.len() - 1] - 0.3;
+            let x1 = if ends {
+                let x = self.x_of(p.to, xs).unwrap_or(edge) - 0.5;
+                // Short of the barline, even if the dynamic it leads to is beyond.
+                let bar = self.unit_of(p.to.0).map_or(edge, |u| self.x[u + 1] - 0.4);
+                here(p.to).map(|m| (m.x0 - GAP).min(bar)).reduce(f32::min).unwrap_or(x)
+            } else {
+                edge
+            };
+            // Too short to follow the words: keep its own time, and the words go underneath.
+            if starts && x1 - x0 < 3.0 {
+                let x = self.x_of(p.from, xs).unwrap_or(self.x[0]);
+                x0 = here(p.from).filter(|m| !matches!(m.sign, Sign::Words(..))).map(|m| m.x1 + GAP).fold(x, f32::max);
+            }
+            let (narrow, wide) = (if starts { 0.0 } else { OPENING * 0.4 }, if ends { OPENING } else { OPENING * 0.75 });
+            let sign = match p.shape {
+                Hairpin::Crescendo => Sign::Hairpin(narrow, wide),
+                Hairpin::Diminuendo => Sign::Hairpin(if starts { OPENING } else { OPENING * 0.75 }, if ends { 0.0 } else { OPENING * 0.4 }),
+            };
+            items.push(Mark { row, x0, x1: x1.max(x0 + 1.2), y: 0.0, sign, id: Some(p.id) });
+        }
+        items.extend(points.into_iter().map(|p| p.1));
+
+        // Dynamics choose their line first, then hairpins, then words.
+        let rank = |m: &Mark| match m.sign {
+            Sign::Dynamic(_) => 0,
+            Sign::Hairpin(..) => 1,
+            Sign::Words(..) => 2,
+        };
+        items.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        let mut groups: Vec<(f32, Vec<Mark>)> = Vec::new();
+        for m in items {
+            match groups.last_mut() {
+                Some((x1, g)) if m.x0 < *x1 + 1.2 => {
+                    *x1 = x1.max(m.x1);
+                    g.push(m);
+                }
+                _ => groups.push((m.x1, vec![m])),
+            }
+        }
+        for (x1, mut g) in groups {
+            let floor = self.reach(row, (g[0].x0 - 0.2, x1 + 0.2), xs, slurs).1;
+            let base = (floor + 2.1).max(6.4);
+            g.sort_by_key(rank);
+            let mut done: Vec<Mark> = Vec::new();
+            for mut m in g {
+                m.y = base;
+                while done.iter().any(|o| o.y == m.y && o.overlaps(&m)) {
+                    m.y += 2.3;
+                }
+                done.push(m);
+            }
+            out.extend(done);
+        }
+    }
+
+    fn slurs(&self, row: usize, voice: usize, xs: &[Vec<f32>], out: &mut Vec<Slur>) {
+        let mut open: Option<(usize, usize)> = None;
+        let mut continued = true;
+        for (u, unit) in self.units.iter().enumerate() {
+            for (i, c) in unit.eng.staves[row].chords.iter().enumerate().filter(|(_, c)| c.voice == voice) {
+                if c.slur_end {
+                    // An end with no start on this system came from the one before.
+                    if open.is_some() || continued {
+                        out.extend(self.slur(row, voice, open, Some((u, i)), xs));
+                    }
+                    open = None;
+                    continued = false;
+                }
+                if c.slur_start {
+                    open = Some((u, i));
+                    continued = false;
+                }
+            }
+        }
+        if open.is_some() {
+            out.extend(self.slur(row, voice, open, None, xs));
+        }
+    }
+
+    fn slur(
+        &self,
+        row: usize,
+        voice: usize,
+        from: Option<(usize, usize)>,
+        to: Option<(usize, usize)>,
+        xs: &[Vec<f32>],
+    ) -> Option<Slur> {
+        let (a, b) = (from.unwrap_or((0, 0)), to.unwrap_or((self.units.len() - 1, usize::MAX)));
+        let mut under: Vec<(f32, &Chord)> = Vec::new();
+        for u in a.0..=b.0 {
+            for (i, c) in self.units[u].eng.staves[row].chords.iter().enumerate() {
+                if (u, i) >= a && (u, i) <= b && c.voice == voice && !c.heads.is_empty() {
+                    under.extend(c.sides().map(|c| (self.x[u] + xs[u][c.col] + HEAD / 2.0, c)));
+                }
+            }
+        }
+        let (f, l) = (under.first()?, under.last()?);
+        let both = self.units[a.0].eng.staves[row].chords.iter().any(|c| c.voice != voice);
+        let over = if both { voice == 0 } else { under.iter().any(|(_, c)| !c.up) };
+        let edge = |c: &Chord| if over { c.top() - 0.4 } else { c.bottom() + 0.4 };
+        let start = if from.is_some() { pt(f.0, edge(f.1)) } else { pt(self.x[0] + self.units[0].eng.lead - 1.5, edge(f.1)) };
+        let end = if to.is_some() { pt(l.0, edge(l.1)) } else { pt(self.x[self.x.len() - 1] - 0.4, edge(l.1)) };
+        let sign = if over { -1.0 } else { 1.0 };
+        let w = end.x - start.x;
+        let mut h = (0.8 + w * 0.09).min(4.0);
+        let curve = |h: f32| {
+            [start, pt(start.x + w * 0.25, start.y + sign * h), pt(end.x - w * 0.25, end.y + sign * h), end]
+        };
+        // Raise the arch until it clears every note beneath it.
+        while h < 12.0 {
+            let p = curve(h);
+            let hits = under.iter().any(|(x, c)| {
+                let t = ((x - start.x) / w.max(0.1)).clamp(0.0, 1.0);
+                t > 0.02 && t < 0.98 && (bezier(&p, t).y - edge(c)) * sign < 0.0
+            });
+            if !hits {
+                break;
+            }
+            h += 0.4;
+        }
+        Some(Slur { row, curve: curve(h) })
+    }
+}
+
+/// A point on a cubic curve.
+pub fn bezier(p: &[Pt; 4], t: f32) -> Pt {
+    let u = 1.0 - t;
+    let k = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    pt(
+        p.iter().zip(k).map(|(p, k)| p.x * k).sum(),
+        p.iter().zip(k).map(|(p, k)| p.y * k).sum(),
+    )
+}

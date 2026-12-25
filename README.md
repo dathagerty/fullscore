@@ -14,6 +14,8 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Touch entry: press the staff, slide to the pitch under a magnifier, lift to write. A second finger cancels and pans or
   pinches instead.
 - Keyboard and on-screen piano entry. Two voices per staff, chords, ties, slurs, triplets, dynamics, articulations.
+- Hairpins, playing instructions and expression text over any selection, on every selected staff that plays; tremolos on one
+  note or between two.
 - Continuous score, wrapped parts for small screens, and pages as they will print.
 - PDF export of the score or any part, and MusicXML import and export. Import lists whatever it had to leave out.
 - Undo for everything, and automatic saving of the open score.
@@ -21,7 +23,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 ## What doesn't, yet
 
 - Playback and MIDI
-- Hairpins, lyrics, text instructions, grace notes, tremolos, ornaments, repeats
+- Lyrics, grace notes, trills and other ornaments, repeats
 - Unpitched percussion, tuplets other than triplets (imported ones are shown), more than two voices
 - Hiding empty staves, warning signatures at line ends, manual layout adjustment
 - iPhone and iPad as a native app: use the web build there for now
@@ -51,6 +53,7 @@ Web, into `dist/`, which any static file server can host:
 | `.` | Dot |
 | `+` `-` | Sharp, flat |
 | `T` / `S` | Tie, slur |
+| `<` `>` | Crescendo, diminuendo; again to remove |
 | `↑` `↓` | Move by a semitone; with Ctrl/Cmd, by an octave |
 | `←` `→` | Move the cursor or selection |
 | Ctrl/Cmd `Z`, `Shift+Z`, `C`, `V`, `A`, `S`, `O` | Undo, redo, copy, paste, select all, save, open |
@@ -68,6 +71,10 @@ Only measures that change are laid out again, so editing stays fast in long scor
 
 `cargo test --workspace` runs the tests. `cargo run -p interchange --example convert -- in.mxl out.musicxml` converts a file
 and prints what was lost.
+
+## License
+
+MIT; see [LICENSE](LICENSE). The fonts have their own license, below.
 
 ## Fonts
 

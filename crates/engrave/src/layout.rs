@@ -1,6 +1,7 @@
 //! Flows measures into systems and pages, and answers questions about places.
 
 use crate::font::{Face, text_width};
+use crate::marks::{Line, Marks, Pin, hairpins};
 use crate::measure::{Chord, MeasureEng, engrave, engrave_rests};
 use crate::scene::{Elem, Pt, Rect, pt};
 use crate::smufl::HEAD;
@@ -58,6 +59,7 @@ pub struct System {
     pub staff_y: Vec<f32>,
     pub top: f32,
     pub bottom: f32,
+    pub marks: Marks,
 }
 
 impl System {
@@ -128,7 +130,9 @@ impl Pass<'_> {
 /// Runs of measures to show as one: singles, or silent stretches when condensing.
 fn condense(score: &Score, staves: &[StaffId], condense: bool) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();
-    let silent = |m: usize| staves.iter().all(|s| score.staff_measure(*s, m).is_silent());
+    let silent = |m: usize| {
+        staves.iter().map(|s| score.staff_measure(*s, m)).all(|m| m.is_silent() && m.directions.is_empty())
+    };
     for m in 0..score.measures.len() {
         let joins = condense && m > 0 && silent(m) && silent(m - 1) && {
             let (a, b) = (&score.measures[m - 1], &score.measures[m]);
@@ -226,16 +230,8 @@ impl Layout {
     }
 
     /// Heights of the staves from the first one's top line, wide enough apart for their music.
-    fn stack(&self, score: &Score, engs: &[Unit], extra: f32) -> (f32, Vec<f32>, f32) {
+    fn stack(&self, score: &Score, Marks { top, bottom, .. }: &Marks, extra: f32) -> (f32, Vec<f32>, f32) {
         let n = self.staves.len();
-        let mut top = vec![0.0f32; n];
-        let mut bottom = vec![4.0f32; n];
-        for u in engs {
-            for (i, s) in u.eng.staves.iter().enumerate() {
-                top[i] = top[i].min(s.top);
-                bottom[i] = bottom[i].max(s.bottom);
-            }
-        }
         let mut y = 0.0;
         let mut out = vec![0.0];
         for i in 1..n {
@@ -259,9 +255,10 @@ impl Layout {
         let units: Vec<Unit> = (0..pass.score.measures.len())
             .map(|m| Unit { measure: m, eng: pass.measure(m, m == 0) })
             .collect();
-        let (above, ys, below) = self.stack(pass.score, &units, 0.0);
         let mut x = vec![left];
         units.iter().for_each(|u| x.push(x[x.len() - 1] + u.eng.width(1.0)));
+        let marks = self.marks(pass.score, &units, &x, 1.0, &hairpins(pass.score, &self.staves));
+        let (above, ys, below) = self.stack(pass.score, &marks, 0.0);
         let top = 2.0;
         let y0 = top - above;
         self.size = pt(x[x.len() - 1] + 4.0, y0 + below + 3.0);
@@ -273,12 +270,19 @@ impl Layout {
             staff_y: ys.iter().map(|y| y + y0).collect(),
             top,
             bottom: y0 + below,
+            marks,
         });
+    }
+
+    fn marks(&self, score: &Score, units: &[Unit], x: &[f32], stretch: f32, pins: &[Pin]) -> Marks {
+        let numbered = matches!(self.flow, Flow::Continuous);
+        Line { score, staves: &self.staves, units, x, stretch, numbered }.place(pins)
     }
 
     fn wrapped(&mut self, pass: &mut Pass, width: f32, height: f32, margin: f32) {
         let paged = height.is_finite();
         let runs = condense(pass.score, &self.staves, paged && self.view.parts.len() == 1);
+        let pins = hairpins(pass.score, &self.staves);
         let mut i = 0;
         let mut y = margin + TITLE_HEIGHT;
         let mut page = 0;
@@ -303,7 +307,10 @@ impl Layout {
             let last = i == runs.len();
             let stretch = justify(&units, room, if last { 1.3 } else { f32::MAX });
 
-            let (above, mut ys, mut below) = self.stack(pass.score, &units, 0.0);
+            let mut x = vec![left];
+            units.iter().for_each(|u| x.push(x[x.len() - 1] + u.eng.width(stretch)));
+            let marks = self.marks(pass.score, &units, &x, stretch, &pins);
+            let (above, mut ys, mut below) = self.stack(pass.score, &marks, 0.0);
             let bottom_edge = page_top(page) + height - margin;
             let on_fresh_page = y == page_top(page) + margin || (page == 0 && self.systems.is_empty());
             if paged && y - above + below > bottom_edge && !on_fresh_page {
@@ -315,11 +322,9 @@ impl Layout {
             let spare = bottom_edge - (y - above + below);
             if paged && ys.len() > 8 && spare > 0.0 && spare < below - above {
                 let extra = (spare / (ys.len() - 1) as f32).min(3.0);
-                (_, ys, below) = self.stack(pass.score, &units, extra);
+                (_, ys, below) = self.stack(pass.score, &marks, extra);
             }
 
-            let mut x = vec![left];
-            units.iter().for_each(|u| x.push(x[x.len() - 1] + u.eng.width(stretch)));
             let y0 = y - above;
             self.systems.push(System {
                 units,
@@ -329,6 +334,7 @@ impl Layout {
                 staff_y: ys.iter().map(|s| s + y0).collect(),
                 top: y,
                 bottom: y0 + below,
+                marks,
             });
             y = y0 + below + 3.0;
         }
@@ -402,7 +408,7 @@ impl Layout {
                 let eng = &s.units[u].eng;
                 let xs = eng.xs(s.stretch);
                 for (staff, y) in eng.staves.iter().zip(&s.staff_y) {
-                    for c in &staff.chords {
+                    for c in staff.chords.iter().flat_map(Chord::sides) {
                         let x = s.x[u] + xs[c.col];
                         for h in &c.heads {
                             let centre = pt(x + h.dx + HEAD / 2.0, y + h.pos as f32 / 2.0);
@@ -421,6 +427,33 @@ impl Layout {
         best.map(|b| b.1)
     }
 
+    /// The hairpin or words nearest a point, within a radius.
+    pub fn pick_direction(&self, p: Pt, radius: f32) -> Option<DirectionId> {
+        let mut best: Option<(f32, DirectionId)> = None;
+        for s in self.systems.iter().filter(|s| s.top - 4.0 <= p.y && p.y <= s.bottom + 4.0) {
+            for m in &s.marks.marks {
+                let Some(id) = m.id else { continue };
+                let y = s.staff_y[m.row];
+                let dx = (m.x0 - p.x).max(p.x - m.x1).max(0.0);
+                let dy = (y + m.top() - p.y).max(p.y - y - m.bottom()).max(0.0);
+                let d = dx.hypot(dy);
+                if d <= radius && best.is_none_or(|(b, _)| d < b) {
+                    best = Some((d, id));
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// The box around a hairpin or words, or the first piece of one broken over systems.
+    pub fn direction_rect(&self, id: DirectionId) -> Option<Rect> {
+        self.systems.iter().find_map(|s| {
+            let m = s.marks.marks.iter().find(|m| m.id == Some(id))?;
+            let y = s.staff_y[m.row];
+            Some(Rect::new(m.x0, y + m.top(), m.x1, y + m.bottom()))
+        })
+    }
+
     /// The notes and rests drawn on one staff in one measure.
     pub(crate) fn chords(&self, row: usize, measure: usize) -> &[Chord] {
         self.find(measure).map_or(&[], |(s, u)| &s.units[u].eng.staves[row].chords)
@@ -431,8 +464,10 @@ impl Layout {
         let row = self.staves.iter().position(|s| *s == e.loc.staff)?;
         let c = self.chords(row, e.loc.measure).iter().find(|c| c.voice == e.loc.voice && c.at == e.loc.at)?;
         let y = self.staff_top(e.loc.staff, e.loc.measure)?;
-        let x = self.x_of(e.loc.measure, e.loc.at)?;
-        let head = c.heads.iter().find(|h| Some(h.pitch) == e.pitch);
+        let (s, u) = self.find(e.loc.measure)?;
+        let found = c.sides().find_map(|c| Some((c, c.heads.iter().find(|h| Some(h.pitch) == e.pitch)?)));
+        let x = s.x[u] + s.units[u].eng.xs(s.stretch)[found.map_or(c, |f| f.0).col];
+        let head = found.map(|f| f.1);
         let (dx, dy) = head.map_or((0.0, 2.0), |h| (h.dx, h.pos as f32 / 2.0));
         Some(pt(x + dx + HEAD / 2.0, y + dy))
     }

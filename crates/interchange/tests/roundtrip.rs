@@ -72,6 +72,94 @@ fn what_cannot_be_kept_is_reported() {
 }
 
 #[test]
+fn marks_survive_wherever_they_stand() {
+    let mut doc = Document::new(Score::new("", vec![instrument("harp").unwrap()], 3, TimeSig::new(4, 4), Key::new(0)));
+    let f = Frac::new;
+    let low = StaffId { part: 0, staff: 1 };
+    let high = StaffId { part: 0, staff: 0 };
+    let mark = |at, kind| Direction { at, kind };
+    let pin = |shape, len| DirectionKind::Hairpin { shape, len };
+    doc.edit(|t| {
+        let loc = |staff, measure, at| Loc { staff, measure, voice: 0, at };
+        let p = |s: &str| s.parse::<Pitch>().unwrap();
+        // Under rests, in the middle of a long note, over barlines, meeting, and up to the end.
+        t.enter(loc(low, 1, f(0, 1)), "1/1".parse().unwrap(), &[p("C3")]);
+        t.add_direction(low, 0, mark(f(3, 4), pin(Hairpin::Crescendo, f(1, 2))));
+        t.add_direction(low, 1, mark(f(1, 4), pin(Hairpin::Diminuendo, f(1, 1))));
+        t.add_direction(high, 1, mark(f(1, 3), pin(Hairpin::Diminuendo, f(5, 3))));
+        t.add_direction(low, 1, mark(f(5, 8), DirectionKind::Technique("près de la table".into())));
+        t.add_direction(low, 1, mark(f(5, 8), DirectionKind::Expression("poco <f>".into())));
+        t.add_direction(high, 2, mark(f(0, 1), DirectionKind::Technique("à 2 & \"div.\"".into())));
+        t.enter(loc(high, 0, f(0, 1)), "1/2".parse().unwrap(), &[p("C5")]);
+        t.set_tremolo(loc(high, 0, f(0, 1)), 2);
+        t.enter(loc(high, 0, f(1, 2)), "1/4".parse().unwrap(), &[p("C5"), p("E5")]);
+        t.enter(loc(high, 0, f(3, 4)), "1/4".parse().unwrap(), &[p("D5")]);
+        assert!(t.join_tremolo(loc(high, 0, f(1, 2)), 3));
+    });
+    let i = back(doc.score());
+    assert_eq!(i.lost, Vec::<String>::new());
+    assert_eq!(&i.score, doc.score());
+}
+
+#[test]
+fn marks_are_read_as_other_programs_write_them() {
+    let direction = |attributes: &str, inner: &str, more: &str| {
+        format!("<direction {attributes}><direction-type>{inner}</direction-type>{more}</direction>")
+    };
+    let pair = |t: &str| {
+        format!(
+            "<time-modification><actual-notes>2</actual-notes><normal-notes>1</normal-notes></time-modification>\
+             <notations><ornaments><tremolo type=\"{t}\">3</tremolo></ornaments></notations>"
+        )
+    };
+    let bar = [
+        START.to_string(),
+        direction("placement=\"above\"", "<words>pizz.</words>", ""),
+        direction("", "<words font-style=\"italic\">dolce</words>", "<offset>1</offset>"),
+        direction("", "<wedge type=\"crescendo\"/>", ""),
+        note("C", 2, "half", &pair("start")),
+        note("E", 2, "half", &pair("stop")),
+        direction("", "<wedge type=\"stop\"/>", ""),
+        note("G", 4, "half", "<notations><ornaments><tremolo>3</tremolo></ornaments></notations>"),
+    ];
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{}</measure>", bar.concat())).as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let m = &i.score.parts[0].staves[0].measures[0];
+    assert_eq!(m.directions, [
+        Direction { at: Frac::ZERO, kind: DirectionKind::Technique("pizz.".into()) },
+        Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2) } },
+        Direction { at: Frac::new(1, 8), kind: DirectionKind::Expression("dolce".into()) },
+    ]);
+    let v = &m.voices[0];
+    assert_eq!((v.len(), v[0].dur, v[0].tremolo, v[0].alternate.len()), (2, Dur::new(Base::Half), 3, 1));
+    assert_eq!((v[1].dur, v[1].tremolo, v[1].alternate.len()), (Dur::new(Base::Half), 3, 0));
+}
+
+#[test]
+fn hairpins_written_twice_or_overlapping_are_sorted_out() {
+    let wedge = |t: &str| format!("<direction><direction-type><wedge type=\"{t}\"/></direction-type></direction>");
+    let back = "<backup><duration>8</duration></backup>";
+    let second = |s: String| s.replace("<voice>1<", "<voice>2<");
+    let read = |parts: &[String]| from_musicxml(doc(&format!("<measure number=\"1\">{START}{}</measure>", parts.concat())).as_bytes()).unwrap();
+    let pins = |i: &Import| -> Vec<(Frac, Frac)> {
+        let all = i.score.parts[0].staves[0].measures[0].directions.iter();
+        all.filter_map(|d| match d.kind { DirectionKind::Hairpin { len, .. } => Some((d.at, len)), _ => None }).collect()
+    };
+    // The same one for each of two voices.
+    let one = [wedge("crescendo"), note("C", 8, "whole", ""), wedge("stop")];
+    let other = [back.into(), wedge("crescendo"), second(note("E", 8, "whole", "")), wedge("stop")];
+    let i = read(&[&one[..], &other[..]].concat());
+    assert_eq!((pins(&i), i.lost.len()), (vec![(Frac::ZERO, Frac::ONE)], 0));
+    // Two at once without numbers.
+    let i = read(&[
+        wedge("crescendo"), note("C", 4, "half", ""), wedge("diminuendo"), note("D", 2, "quarter", ""), wedge("stop"),
+        note("E", 2, "quarter", ""), wedge("stop"),
+    ]);
+    assert_eq!(pins(&i), [(Frac::ZERO, Frac::new(1, 2)), (Frac::new(1, 2), Frac::new(1, 4))]);
+    assert_eq!(i.lost, ["overlapping hairpins, shortened (1)"]);
+}
+
+#[test]
 fn a_pickup_measure_keeps_its_length() {
     let first = format!("<measure number=\"0\" implicit=\"yes\">{START}{}</measure>", note("G", 2, "quarter", ""));
     let second = format!("<measure number=\"1\">{}</measure>", note("C", 8, "whole", ""));

@@ -1,6 +1,7 @@
 //! Musical edits, all expressed as [`Op`]s.
 
 use crate::document::Column;
+use crate::model::sort_notes;
 use crate::*;
 
 /// Copied measures: by staff, then measure, holding sounding pitches.
@@ -20,6 +21,24 @@ impl Score {
                 .collect(),
             lengths: measures.map(|m| self.measures[m].len()).collect(),
         }
+    }
+}
+
+impl Score {
+    /// Hairpins on a staff that share any time with a span.
+    pub fn hairpins_during(&self, staff: StaffId, from: (usize, Frac), len: Frac) -> Vec<DirectionId> {
+        let to = self.later(from, len);
+        let mut out = Vec::new();
+        for measure in 0..=to.0 {
+            for (index, d) in self.staff_measure(staff, measure).directions.iter().enumerate() {
+                let DirectionKind::Hairpin { len, .. } = d.kind else { continue };
+                let start = (measure, d.at);
+                if start < to && self.later(start, len) > from {
+                    out.push(DirectionId { staff, measure, index });
+                }
+            }
+        }
+        out
     }
 }
 
@@ -48,7 +67,7 @@ fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
                 p.artics.clear();
                 p.dynamic = None;
             }
-            if !last {
+            if !last && p.alternate.is_empty() {
                 p.notes.iter_mut().for_each(|n| n.tie = true);
             }
             p
@@ -268,15 +287,17 @@ impl Tx<'_> {
     /// Adds a pitch to the chord at `loc`, or removes it if it is already there.
     pub fn toggle_pitch(&mut self, loc: Loc, pitch: Pitch) -> bool {
         self.modify(loc, |e| {
-            match e.notes.iter().position(|n| n.pitch == pitch) {
-                Some(i) => {
-                    e.notes.remove(i);
-                }
-                None => {
-                    e.notes.push(Note::new(pitch));
-                    e.notes.sort_by_key(|n| (n.pitch.diatonic(), n.pitch.alter));
-                }
-            };
+            let count = e.all_notes().count();
+            e.notes.retain(|n| n.pitch != pitch);
+            e.alternate.retain(|n| n.pitch != pitch);
+            if e.all_notes().count() == count {
+                e.notes.push(Note::new(pitch));
+                sort_notes(&mut e.notes);
+            }
+            if e.is_rest() {
+                // What is left of a two-note tremolo is an ordinary note.
+                e.notes = std::mem::take(&mut e.alternate);
+            }
             if e.is_rest() {
                 strip(e);
             }
@@ -304,12 +325,13 @@ impl Tx<'_> {
             let mut events = self.score.voice(l.staff, l.measure, l.voice).to_vec();
             let Some(i) = with_onsets(&events).position(|(at, _)| at == l.at) else { continue };
             let e = &mut events[i];
-            let clash = e.notes.iter().any(|n| n.pitch == to);
-            if let Some(j) = e.notes.iter().position(|n| n.pitch == from)
+            let clash = e.all_notes().any(|n| n.pitch == to);
+            if let Some(n) = e.notes.iter_mut().chain(&mut e.alternate).find(|n| n.pitch == from)
                 && !clash
             {
-                e.notes[j].pitch = to;
-                e.notes.sort_by_key(|n| (n.pitch.diatonic(), n.pitch.alter));
+                n.pitch = to;
+                sort_notes(&mut e.notes);
+                sort_notes(&mut e.alternate);
                 changed = true;
                 self.apply(Op::Voice { staff: l.staff, measure: l.measure, voice: l.voice, events });
             }
@@ -326,8 +348,22 @@ impl Tx<'_> {
     /// Gives an event a new length, keeping its notes and marks.
     pub fn retime(&mut self, loc: Loc, dur: Dur) -> bool {
         let Some(old) = self.score.event(loc).cloned() else { return false };
-        if old.dur == dur || self.enter(loc, dur, &old.notes.iter().map(|n| n.pitch).collect::<Vec<_>>()).is_none() {
+        if old.dur == dur {
             return false;
+        }
+        let pitches: Vec<Pitch> = old.notes.iter().map(|n| n.pitch).collect();
+        let Some(end) = self.enter(loc, dur, &pitches) else { return false };
+        // A tremolo goes on through every note it is now written with.
+        let mut at = (old.tremolo > 0).then_some(loc);
+        while let Some(l) = at.filter(|l| (l.measure, l.at) < (end.measure, end.at)) {
+            self.modify(l, |e| {
+                e.tremolo = old.tremolo;
+                e.alternate = old.alternate.clone();
+                if !e.alternate.is_empty() {
+                    e.notes.iter_mut().for_each(|n| n.tie = false);
+                }
+            });
+            at = self.score.next_event(l).map(|n| n.0);
         }
         self.modify(loc, |e| {
             e.artics = old.artics;
@@ -378,13 +414,97 @@ impl Tx<'_> {
         self.modify(from, |e| e.slur_start = add) && self.modify(to, |e| e.slur_end = add)
     }
 
-    /// Silences whole measures on the given staves, in every voice.
+    /// Puts strokes through a note's stem, or takes them off with 0.
+    pub fn set_tremolo(&mut self, loc: Loc, strokes: u8) -> bool {
+        self.modify(loc, |e| {
+            if !e.is_rest() {
+                e.tremolo = strokes.min(MAX_STROKES);
+                if strokes == 0 {
+                    // Without strokes there is nothing to alternate: both sides become a chord.
+                    let more = std::mem::take(&mut e.alternate);
+                    e.notes.extend(more);
+                    sort_notes(&mut e.notes);
+                }
+            }
+        })
+    }
+
+    /// Joins a note and the next, of equal length, into a tremolo between them. They must share no
+    /// pitch and lie in one measure.
+    pub fn join_tremolo(&mut self, loc: Loc, strokes: u8) -> bool {
+        let time = self.score.measures[loc.measure].time;
+        let Some(a) = self.score.event(loc).cloned() else { return false };
+        let Some((next, b)) = self.score.next_event(loc).map(|(l, e)| (l, e.clone())) else { return false };
+        let shared = a.notes.iter().any(|n| b.notes.iter().any(|m| m.pitch == n.pitch));
+        let plain = !a.is_rest() && !b.is_rest() && a.alternate.is_empty() && b.alternate.is_empty();
+        if next.measure != loc.measure || a.dur.len() != b.dur.len() || shared || !plain {
+            return false;
+        }
+        let whole = a.dur.len() * Frac::new(2, 1);
+        let Some(dur) = Dur::exactly(whole, None) else { return false };
+        if a.dur.tuplet.is_some() || decompose(loc.at, whole, time, None).is_empty() {
+            return false;
+        }
+        let mut e = Event { dur, tremolo: strokes.clamp(1, MAX_STROKES), slur_end: a.slur_end || b.slur_end, ..a };
+        e.notes.iter_mut().for_each(|n| n.tie = false);
+        e.alternate = b.notes.iter().map(|n| Note::new(n.pitch)).collect();
+        self.splice(loc, whole, vec![e])
+    }
+
+    /// Parts a two-note tremolo into the two notes it alternates.
+    pub fn part_tremolo(&mut self, loc: Loc) -> bool {
+        let Some(e) = self.score.event(loc).cloned().filter(|e| !e.alternate.is_empty()) else { return false };
+        let len = e.dur.len();
+        let Some(dur) = Dur::exactly(len / Frac::new(2, 1), None) else { return false };
+        let second = Event { slur_end: e.slur_end, ..Event::chord(dur, e.alternate.clone()) };
+        let first = Event { dur, tremolo: 0, alternate: vec![], slur_end: false, ..e };
+        self.splice(loc, len, vec![first, second])
+    }
+
+    fn set_directions(&mut self, staff: StaffId, measure: usize, mut directions: Vec<Direction>) {
+        directions.sort_by_key(Direction::order);
+        self.apply(Op::Directions { staff, measure, directions });
+    }
+
+    /// Adds a mark to a staff. A hairpin takes the place of any it would overlap.
+    pub fn add_direction(&mut self, staff: StaffId, measure: usize, d: Direction) {
+        if let DirectionKind::Hairpin { len, .. } = d.kind {
+            for id in self.score.hairpins_during(staff, (measure, d.at), len).into_iter().rev() {
+                self.remove_direction(id);
+            }
+        }
+        let mut all = self.score.staff_measure(staff, measure).directions.clone();
+        if !all.contains(&d) {
+            all.push(d);
+        }
+        self.set_directions(staff, measure, all);
+    }
+
+    pub fn remove_direction(&mut self, id: DirectionId) {
+        let mut all = self.score.staff_measure(id.staff, id.measure).directions.clone();
+        if id.index < all.len() {
+            all.remove(id.index);
+            self.set_directions(id.staff, id.measure, all);
+        }
+    }
+
+    /// Changes what a mark says, leaving it where it is.
+    pub fn set_direction(&mut self, id: DirectionId, kind: DirectionKind) {
+        let mut all = self.score.staff_measure(id.staff, id.measure).directions.clone();
+        if let Some(d) = all.get_mut(id.index) {
+            d.kind = kind;
+            self.set_directions(id.staff, id.measure, all);
+        }
+    }
+
+    /// Silences whole measures on the given staves, in every voice, and removes their marks.
     pub fn clear(&mut self, staves: &[StaffId], measures: std::ops::Range<usize>) {
         for &s in staves {
             for m in measures.clone() {
                 for v in 0..VOICES {
                     self.set_voice(s, m, v, vec![]);
                 }
+                self.set_directions(s, m, vec![]);
             }
         }
     }
@@ -401,6 +521,7 @@ impl Tx<'_> {
                     for (voice, events) in m.voices.iter().enumerate() {
                         self.apply(Op::Voice { staff: id, measure: at, voice, events: events.clone() });
                     }
+                    self.set_directions(id, at, m.directions.clone());
                     written += 1;
                 }
             }
@@ -419,7 +540,7 @@ impl Tx<'_> {
             for m in measures.clone() {
                 for v in 0..VOICES {
                     let mut events = self.score.voice(s, m, v).to_vec();
-                    for n in events.iter_mut().flat_map(|e| &mut e.notes) {
+                    for n in events.iter_mut().flat_map(|e| e.notes.iter_mut().chain(&mut e.alternate)) {
                         n.pitch = Some(n.pitch.transpose(by)).filter(|p| p.is_valid()).unwrap_or(n.pitch);
                     }
                     self.apply(Op::Voice { staff: s, measure: m, voice: v, events });
@@ -494,6 +615,8 @@ impl Tx<'_> {
     pub fn insert_measures(&mut self, at: usize, count: usize) {
         let here = &self.score.measures[at];
         let col = self.silent_column(MeasureInfo::new(here.time, here.key));
+        let more = col.info.len() * Frac::new(count as i64, 1);
+        self.resize_hairpins_across(at, |_| more);
         self.apply(Op::InsertMeasures { at, columns: vec![col; count] });
     }
 
@@ -505,6 +628,8 @@ impl Tx<'_> {
             return;
         }
         let barline = self.score.measures[total - 1].barline;
+        let gone = self.score.between((measures.start, Frac::ZERO), (measures.start + count, Frac::ZERO));
+        self.resize_hairpins_across(measures.start, |after| Frac::ZERO - after.min(gone));
         self.apply(Op::RemoveMeasures { at: measures.start, count });
         if measures.end == total {
             self.set_info(self.score.measures.len() - 1, |i| i.barline = barline);
@@ -514,6 +639,25 @@ impl Tx<'_> {
                 for v in 0..VOICES {
                     self.clean_ties(s, measures.start - 1, v);
                 }
+            }
+        }
+    }
+
+    /// Changes the length of every hairpin that runs over the barline before a measure, given how
+    /// much of it lies after.
+    fn resize_hairpins_across(&mut self, measure: usize, change: impl Fn(Frac) -> Frac) {
+        for staff in self.score.staff_ids().collect::<Vec<_>>() {
+            for m in 0..measure.min(self.score.measures.len()) {
+                let mut all = self.score.staff_measure(staff, m).directions.clone();
+                for d in &mut all {
+                    if let DirectionKind::Hairpin { len, .. } = &mut d.kind {
+                        let before = self.score.between((m, d.at), (measure, Frac::ZERO));
+                        if *len > before {
+                            *len += change(*len - before);
+                        }
+                    }
+                }
+                self.set_directions(staff, m, all);
             }
         }
     }
@@ -567,6 +711,17 @@ impl Tx<'_> {
             for (m, column) in columns.iter_mut().enumerate().take(end - from) {
                 column.staves[id.part][id.staff].clef = self.score.staff_measure(id, from + m).clef;
             }
+            // Marks keep their moment, whichever measure that now falls in.
+            let mut before = Frac::ZERO;
+            for m in from..end {
+                for d in &self.score.staff_measure(id, m).directions {
+                    let now = before + d.at;
+                    let start = now.floor_to(time.len());
+                    let i = (start / time.len()).num() as usize;
+                    columns[i].staves[id.part][id.staff].directions.push(Direction { at: now - start, kind: d.kind.clone() });
+                }
+                before += self.score.measures[m].len();
+            }
             for voice in 0..VOICES {
                 if (from..end).all(|m| self.score.voice(id, m, voice).is_empty()) {
                     continue;
@@ -592,6 +747,8 @@ fn strip(e: &mut Event) {
     e.artics.clear();
     e.slur_start = false;
     e.slur_end = false;
+    e.tremolo = 0;
+    e.alternate.clear();
 }
 
 /// Cuts a stream of events into measures of `time`.

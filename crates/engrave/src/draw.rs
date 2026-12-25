@@ -2,6 +2,7 @@
 
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::{Flow, Layout, NAME_SIZE, System, Unit};
+use crate::marks::{Sign, WORDS};
 use crate::measure::{Chord, StaffEng};
 use crate::scene::{Elem, MUSIC, Pt, Rect, Scene, Shape, pt};
 use crate::smufl::*;
@@ -74,7 +75,38 @@ impl Layout {
             let info = &score.measures[unit.measure + unit.eng.span - 1];
             self.barline(score, s, s.x[u + 1], info.barline, out);
         }
-        self.slurs(s, first, last, out);
+        self.stretching(s, clip, out);
+    }
+
+    /// Slurs, dynamics, hairpins and words.
+    fn stretching(&self, s: &System, clip: Rect, out: &mut Scene) {
+        let seen = |row: usize, x0: f32, x1: f32| {
+            let y = s.staff_y[row];
+            x1 >= clip.min.x - 2.0
+                && x0 <= clip.max.x + 2.0
+                && y + s.marks.bottom[row] >= clip.min.y - 2.0
+                && y + s.marks.top[row] <= clip.max.y + 2.0
+        };
+        for l in s.marks.slurs.iter().filter(|l| seen(l.row, l.curve[0].x, l.curve[3].x)) {
+            let p = l.curve.map(|p| pt(p.x, p.y + s.staff_y[l.row]));
+            out.push(Shape::Curve { p, thickness: 0.22 }, None);
+        }
+        for m in s.marks.marks.iter().filter(|m| seen(m.row, m.x0, m.x1)) {
+            let y = s.staff_y[m.row] + m.y;
+            let first = out.items.len();
+            match &m.sign {
+                Sign::Dynamic(g) => out.music(*g, m.x0 - music_bounds(*g).min.x, y, 1.0, None),
+                Sign::Words(face, text) => out.text(*face, text, m.x0, y, WORDS, 0.0),
+                Sign::Hairpin(a, b) => {
+                    // Level with the middle of the dynamics.
+                    let mid = y - 0.45;
+                    for up in [-1.0, 1.0] {
+                        out.line(pt(m.x0, mid + a * up), pt(m.x1, mid + b * up), HAIRPIN);
+                    }
+                }
+            }
+            out.items[first..].iter_mut().for_each(|i| i.direction = m.id);
+        }
     }
 
     /// Consecutive visible parts of one family, as ranges of rows.
@@ -166,11 +198,16 @@ impl Layout {
         let m = s.units[u].measure;
         let info = &score.measures[m];
         let x = s.x[u];
-        let y = s.staff_y[0] + s.units.iter().map(|u| u.eng.staves[0].top).fold(-1.0, f32::min).min(-2.0) - 0.8;
+        let mut y = s.staff_y[0] + s.marks.top[0].min(-2.0) - 0.8;
         let mut tx = x + if u == 0 { 4.0 } else { 0.3 };
         let continuous = matches!(self.flow, Flow::Continuous);
         if m > 0 && ((u == 0 && index > 0) || continuous) {
-            out.text(Face::Italic, &(m + 1).to_string(), x, s.staff_y[0] - if u == 0 { 2.6 } else { 0.8 }, 1.9, 0.0);
+            // Over the clef, or else over a high first note.
+            let first = s.units[u].eng.staves[0].chords.iter().filter(|c| c.col == 0).map(Chord::top);
+            let up = if u == 0 { 2.6 } else { first.fold(-0.4, f32::min).abs() + 0.4 };
+            out.text(Face::Italic, &(m + 1).to_string(), x, s.staff_y[0] - up, 1.9, 0.0);
+            // A rehearsal mark's box clears the number.
+            y = y.min(s.staff_y[0] - up - 2.2);
         }
         if let Some(r) = &info.rehearsal {
             let w = text_width(Face::Bold, r, 2.8) + 1.2;
@@ -229,100 +266,6 @@ impl Layout {
         }
     }
 
-    fn slurs(&self, s: &System, first: usize, last: usize, out: &mut Scene) {
-        for (row, y) in s.staff_y.iter().enumerate() {
-            for voice in 0..VOICES {
-                let mut open: Option<(usize, usize)> = None;
-                let mut continued = true;
-                for u in 0..s.units.len() {
-                    for (i, c) in s.units[u].eng.staves[row].chords.iter().enumerate() {
-                        if c.voice != voice {
-                            continue;
-                        }
-                        if c.slur_end {
-                            // An end with no start on this system came from the one before.
-                            if open.is_some() || continued {
-                                self.slur(s, row, *y, voice, open, Some((u, i)), (first, last), out);
-                            }
-                            open = None;
-                            continued = false;
-                        }
-                        if c.slur_start {
-                            open = Some((u, i));
-                            continued = false;
-                        }
-                    }
-                }
-                if open.is_some() {
-                    self.slur(s, row, *y, voice, open, None, (first, last), out);
-                }
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn slur(
-        &self,
-        s: &System,
-        row: usize,
-        y: f32,
-        voice: usize,
-        from: Option<(usize, usize)>,
-        to: Option<(usize, usize)>,
-        visible: (usize, usize),
-        out: &mut Scene,
-    ) {
-        let (a, b) = (from.unwrap_or((0, 0)), to.unwrap_or((s.units.len() - 1, usize::MAX)));
-        if b.0 < visible.0 || a.0 > visible.1 {
-            return;
-        }
-        let mut under: Vec<(f32, &Chord)> = Vec::new();
-        for u in a.0..=b.0 {
-            let eng = &s.units[u].eng;
-            let xs = eng.xs(s.stretch);
-            for (i, c) in eng.staves[row].chords.iter().enumerate() {
-                let inside = (u, i) >= a && (u, i) <= b && c.voice == voice && !c.heads.is_empty();
-                if inside {
-                    under.push((s.x[u] + xs[c.col] + HEAD / 2.0, c));
-                }
-            }
-        }
-        let (Some(f), Some(l)) = (under.first(), under.last()) else { return };
-        let both = s.units[a.0].eng.staves[row].chords.iter().any(|c| c.voice != voice);
-        let over = if both { voice == 0 } else { under.iter().any(|(_, c)| !c.up) };
-        let edge = |c: &Chord| if over { y + c.top() - 0.4 } else { y + c.bottom() + 0.4 };
-        let start = if from.is_some() { pt(f.0, edge(f.1)) } else { pt(s.x[0] + s.units[0].eng.lead - 1.5, edge(f.1)) };
-        let end = if to.is_some() { pt(l.0, edge(l.1)) } else { pt(s.x[s.x.len() - 1] - 0.4, edge(l.1)) };
-        let sign = if over { -1.0 } else { 1.0 };
-        let w = end.x - start.x;
-        let mut h = (0.8 + w * 0.09).min(4.0);
-        let curve = |h: f32| {
-            [start, pt(start.x + w * 0.25, start.y + sign * h), pt(end.x - w * 0.25, end.y + sign * h), end]
-        };
-        // Raise the arch until it clears every note beneath it.
-        while h < 12.0 {
-            let p = curve(h);
-            let hits = under.iter().any(|(x, c)| {
-                let t = ((x - start.x) / w.max(0.1)).clamp(0.0, 1.0);
-                t > 0.02 && t < 0.98 && (bezier(&p, t).y - edge(c)) * sign < 0.0
-            });
-            if !hits {
-                break;
-            }
-            h += 0.4;
-        }
-        out.push(Shape::Curve { p: curve(h), thickness: 0.22 }, None);
-    }
-}
-
-/// A point on a cubic curve.
-pub fn bezier(p: &[Pt; 4], t: f32) -> Pt {
-    let u = 1.0 - t;
-    let k = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-    pt(
-        p.iter().zip(k).map(|(p, k)| p.x * k).sum(),
-        p.iter().zip(k).map(|(p, k)| p.y * k).sum(),
-    )
 }
 
 fn head_x(c: &Chord, pitch: Pitch) -> Option<f32> {
@@ -366,44 +309,11 @@ fn draw_staff(e: &StaffEng, unit: &Unit, (x0, x1): (f32, f32), y: f32, xs: &[f32
 
     let beamed: std::collections::HashSet<usize> = e.beams.iter().flat_map(|b| b.chords.iter().copied()).collect();
     for (i, c) in e.chords.iter().enumerate() {
-        let x = x0 + xs[c.col];
-        let loc = c.loc(unit.measure);
-        let whole = Some(Elem { loc, pitch: c.heads.first().map(|h| h.pitch) });
-        for (a, b, ly) in &c.ledgers {
-            out.hline(x + a, x + b, y + ly, LEDGER, None);
+        for side in c.sides() {
+            draw_chord(side, unit.measure, x0 + xs[side.col], y, beamed.contains(&i), out);
         }
-        if let Some((g, ry)) = c.rest {
-            out.music(g, x, y + ry, 1.0, Some(Elem { loc, pitch: None }));
-            // Whole and half rests moved off the staff need a line of their own.
-            if matches!(c.dur.base, Base::Whole | Base::Half) && !(0.0..=4.0).contains(&ry) {
-                out.hline(x - 0.4, x + 1.5, y + ry, LEDGER, None);
-            }
-        }
-        for h in &c.heads {
-            let elem = Some(Elem { loc, pitch: Some(h.pitch) });
-            out.music(h.glyph, x + h.dx, y + h.pos as f32 / 2.0, 1.0, elem);
-        }
-        for (g, dx, pos) in &c.accidentals {
-            out.music(*g, x + dx, y + *pos as f32 / 2.0, 1.0, None);
-        }
-        for (dx, dy) in &c.dots {
-            out.music(DOT, x + dx, y + dy, 1.0, None);
-        }
-        if let Some(st) = &c.stem {
-            // Stop beamed stems just inside the beam.
-            let inset = if !beamed.contains(&i) { 0.0 } else if st.up { 0.1 } else { -0.1 };
-            let (a, b) = (st.base.min(st.tip + inset), st.base.max(st.tip + inset));
-            out.vline(x + st.dx, y + a, y + b, STEM, whole);
-            if let Some(f) = c.flag {
-                out.music(f, x + st.dx - STEM / 2.0, y + st.tip, 1.0, whole);
-            }
-        }
-        for (g, dx, my) in &c.marks {
-            out.music(*g, x + dx, y + my, 1.0, None);
-        }
-        if let Some((g, dy)) = c.dynamic {
-            let b = music_bounds(g);
-            out.music(g, x + HEAD / 2.0 - (b.min.x + b.max.x) / 2.0, y + dy, 1.0, None);
+        if let Some(o) = &c.other {
+            strokes_between(c, o, (x0 + xs[c.col], x0 + xs[o.col]), y, out);
         }
     }
 
@@ -446,6 +356,76 @@ fn draw_staff(e: &StaffEng, unit: &Unit, (x0, x1): (f32, f32), y: f32, xs: &[f32
             out.vline(a, ty.min(ty + hook), ty.max(ty + hook), 0.14, None);
             out.vline(b, ty.min(ty + hook), ty.max(ty + hook), 0.14, None);
         }
+    }
+}
+
+fn draw_chord(c: &Chord, measure: usize, x: f32, y: f32, beamed: bool, out: &mut Scene) {
+    let loc = c.loc(measure);
+    let whole = Some(Elem { loc, pitch: c.heads.first().map(|h| h.pitch) });
+    for (a, b, ly) in &c.ledgers {
+        out.hline(x + a, x + b, y + ly, LEDGER, None);
+    }
+    if let Some((g, ry)) = c.rest {
+        out.music(g, x, y + ry, 1.0, Some(Elem { loc, pitch: None }));
+        // Whole and half rests moved off the staff need a line of their own.
+        if matches!(c.dur.base, Base::Whole | Base::Half) && !(0.0..=4.0).contains(&ry) {
+            out.hline(x - 0.4, x + 1.5, y + ry, LEDGER, None);
+        }
+    }
+    for h in &c.heads {
+        let elem = Some(Elem { loc, pitch: Some(h.pitch) });
+        out.music(h.glyph, x + h.dx, y + h.pos as f32 / 2.0, 1.0, elem);
+    }
+    for (g, dx, pos) in &c.accidentals {
+        out.music(*g, x + dx, y + *pos as f32 / 2.0, 1.0, None);
+    }
+    for (dx, dy) in &c.dots {
+        out.music(DOT, x + dx, y + dy, 1.0, None);
+    }
+    if let Some(st) = &c.stem {
+        // Stop beamed stems just inside the beam.
+        let inset = if !beamed { 0.0 } else if st.up { 0.1 } else { -0.1 };
+        let (a, b) = (st.base.min(st.tip + inset), st.base.max(st.tip + inset));
+        out.vline(x + st.dx, y + a, y + b, STEM, whole);
+        if let Some(f) = c.flag {
+            out.music(f, x + st.dx - STEM / 2.0, y + st.tip, 1.0, whole);
+        }
+    }
+    for (g, dx, my) in &c.marks {
+        out.music(*g, x + dx, y + my, 1.0, None);
+    }
+    if let Some((dx, sy, _)) = c.strokes() {
+        out.music(strokes(c.tremolo), x + dx, y + sy, 1.0, whole);
+    }
+}
+
+/// The strokes of a two-note tremolo, like beams but standing clear of the stems, except as many
+/// as the note value has flags.
+fn strokes_between(c: &Chord, o: &Chord, (x0, x1): (f32, f32), y: f32, out: &mut Scene) {
+    let n = c.tremolo as f32;
+    let flags = c.dur.base.flags();
+    let (a, b, inward) = match (&c.stem, &o.stem) {
+        (Some(s), Some(t)) => (pt(x0 + s.dx, y + s.tip), pt(x1 + t.dx, y + t.tip), if s.up { 1.0 } else { -1.0 }),
+        _ => {
+            // Without stems the strokes float between the heads.
+            let middle = |c: &Chord| {
+                let (a, b) = (c.heads.first().map_or(4, |h| h.pos), c.heads.last().map_or(4, |h| h.pos));
+                (a + b) as f32 / 4.0
+            };
+            let (p, q) = (middle(c), middle(o));
+            let slope = ((q - p) * 0.5).clamp(-1.0, 1.0) / 2.0;
+            let top = (p + q) / 2.0 - ((n - 1.0) * BEAM_STEP + BEAM) / 2.0;
+            let start = c.heads.iter().map(|h| h.dx + music_bounds(h.glyph).max.x).fold(0.0, f32::max);
+            (pt(x0 + start, y + top - slope), pt(x1 - o.left, y + top + slope), 1.0)
+        }
+    };
+    let gap = ((b.x - a.x) * 0.2).clamp(0.3, 0.8);
+    let at = |x: f32| a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x).max(0.01);
+    for level in 0..c.tremolo as usize {
+        let (l, r) = if level < flags { (a.x - STEM / 2.0, b.x + STEM / 2.0) } else { (a.x + gap, b.x - gap) };
+        let d = level as f32 * BEAM_STEP * inward;
+        let t = BEAM * inward;
+        out.push(Shape::Quad([pt(l, at(l) + d), pt(r, at(r) + d), pt(r, at(r) + d + t), pt(l, at(l) + d + t)]), None);
     }
 }
 

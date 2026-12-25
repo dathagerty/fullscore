@@ -106,6 +106,16 @@ struct Raw {
     len: Frac,
     dur: Option<Dur>,
     event: Event,
+    /// Starts (`true`) or ends a tremolo between two notes.
+    pair: Option<bool>,
+}
+
+/// Marks found on a part, before its measures are filled.
+#[derive(Default)]
+struct Marks {
+    dynamics: Vec<(usize, Frac, usize, Option<String>, Dynamic)>,
+    /// Hairpins begun and not ended, with the file's number for each, latest last.
+    wedges: Vec<(String, (usize, Frac, usize, Hairpin))>,
 }
 
 /// Where a note is, for pairing up slurs.
@@ -271,7 +281,7 @@ impl<'a> Reader<'a> {
         let staves = score.parts[part].staves.len();
         let mut st = PartState { divisions: 1, ..Default::default() };
         let mut bars: Vec<BTreeMap<(usize, String), Vec<Raw>>> = Vec::with_capacity(nodes.len());
-        let mut marks: Vec<(usize, Frac, usize, Option<String>, Dynamic)> = Vec::new();
+        let mut marks = Marks::default();
         let mut open: BTreeMap<String, Spot> = BTreeMap::new();
         let mut slurs: Vec<(Spot, Spot)> = Vec::new();
         let mut clefs = st.clefs.clone();
@@ -327,7 +337,8 @@ impl<'a> Reader<'a> {
             bars.push(bar);
         }
         self.keep_slurs(slurs, &mut bars);
-        self.voices(part, bars, marks, score);
+        marks.wedges.iter().for_each(|_| self.lose("hairpins without an end"));
+        self.voices(part, bars, marks.dynamics, score);
         Ok(())
     }
 
@@ -342,7 +353,7 @@ impl<'a> Reader<'a> {
         bar: &mut BTreeMap<(usize, String), Vec<Raw>>,
         open: &mut BTreeMap<String, Spot>,
         slurs: &mut Vec<(Spot, Spot)>,
-        marks: &mut Vec<(usize, Frac, usize, Option<String>, Dynamic)>,
+        marks: &mut Marks,
     ) {
         if child(n, "grace").is_some() {
             return self.lose("grace notes");
@@ -366,7 +377,7 @@ impl<'a> Reader<'a> {
             Some(i) if list[i].len != len || pitch.is_none() => return self.lose("overlapping notes in one voice"),
             Some(i) => i,
             None => {
-                list.push(Raw { at, len, dur, event: Event::rest(Dur::new(Base::Quarter)) });
+                list.push(Raw { at, len, dur, event: Event::rest(Dur::new(Base::Quarter)), pair: None });
                 list.len() - 1
             }
         };
@@ -410,12 +421,29 @@ impl<'a> Reader<'a> {
                 "dynamics" => {
                     for d in notation.children().filter(Node::is_element) {
                         match dynamic(d.tag_name().name()) {
-                            Some(d) => marks.push((m, at, staff, Some(voice.clone()), d)),
+                            Some(d) => marks.dynamics.push((m, at, staff, Some(voice.clone()), d)),
                             None => self.lose("unusual dynamics"),
                         }
                     }
                 }
-                "ornaments" => self.lose("ornaments and tremolos"),
+                "ornaments" => {
+                    for o in notation.children().filter(Node::is_element) {
+                        let strokes = o.text().and_then(|t| t.trim().parse().ok()).filter(|n| (1..=MAX_STROKES).contains(n));
+                        match (o.tag_name().name(), strokes) {
+                            ("tremolo", Some(n)) => {
+                                list[i].event.tremolo = n;
+                                list[i].pair = match o.attribute("type") {
+                                    Some("start") => Some(true),
+                                    Some("stop") => Some(false),
+                                    _ => None,
+                                };
+                            }
+                            ("tremolo", None) => self.lose("unusual tremolos"),
+                            ("accidental-mark", _) => {}
+                            _ => self.lose("trills and other ornaments"),
+                        }
+                    }
+                }
                 "technical" => self.lose("fingerings, bowings and other playing marks"),
                 "arpeggiate" | "non-arpeggiate" => self.lose("arpeggio marks"),
                 "glissando" | "slide" => self.lose("glissandos"),
@@ -450,9 +478,16 @@ impl<'a> Reader<'a> {
         st: &PartState,
         (part, m, staves): (usize, usize, usize),
         score: &mut Score,
-        marks: &mut Vec<(usize, Frac, usize, Option<String>, Dynamic)>,
+        marks: &mut Marks,
     ) {
         let staff = number(n, "staff").map_or(0, |s| (s as usize).clamp(1, staves) - 1);
+        // Marks may stand away from the note they are written beside.
+        let offset = number(n, "offset").unwrap_or(0.0).clamp(-((1 << 24) as f64), (1 << 24) as f64);
+        let offset = Frac::new(offset.round() as i64, st.divisions * 4);
+        // Smaller than any note, it only nudges the symbol on the page.
+        let nudge = offset < Frac::new(1, 64) && offset > Frac::new(-1, 64);
+        let moment = (if nudge { at } else { at + offset }).max(Frac::ZERO).min(score.measures[m].len());
+        let mut italic = false;
         let mut words = Vec::new();
         let mut quarters = None;
         for d in all(n, "direction-type").flat_map(|t| t.children()).filter(Node::is_element) {
@@ -460,19 +495,40 @@ impl<'a> Reader<'a> {
                 "dynamics" => {
                     for d in d.children().filter(Node::is_element) {
                         match dynamic(d.tag_name().name()) {
-                            Some(d) => marks.push((m, at, staff, text(n, "voice"), d)),
+                            Some(d) => marks.dynamics.push((m, at, staff, text(n, "voice"), d)),
                             None => self.lose("unusual dynamics"),
                         }
                     }
                 }
-                "words" => words.extend(d.text().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))),
+                "words" => {
+                    italic |= d.attribute("font-style") == Some("italic");
+                    words.extend(d.text().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")));
+                }
                 "metronome" => quarters = metronome(d),
                 "rehearsal" => {
                     let mark = d.text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
                     let info = &mut score.measures[m];
                     info.rehearsal = info.rehearsal.take().or(mark);
                 }
-                "wedge" if d.attribute("type") != Some("stop") && d.attribute("type") != Some("continue") => self.lose("hairpins"),
+                "wedge" => {
+                    let key = d.attribute("number").unwrap_or("1").to_string();
+                    let shape = match d.attribute("type") {
+                        Some("crescendo") => Some(Hairpin::Crescendo),
+                        Some("diminuendo") => Some(Hairpin::Diminuendo),
+                        Some("stop") => None,
+                        _ => continue,
+                    };
+                    if let Some(shape) = shape {
+                        marks.wedges.push((key, (m, moment, staff, shape)));
+                        continue;
+                    }
+                    // Some programs leave out the numbers even when hairpins overlap.
+                    let open = marks.wedges.iter().rposition(|(k, w)| *k == key && (w.0, w.1) < (m, moment));
+                    match open.map(|i| marks.wedges.remove(i).1) {
+                        Some(w) => self.hairpin(w, (m, moment), part, score),
+                        None => self.lose("hairpins without a start"),
+                    }
+                }
                 "pedal" if d.attribute("type") == Some("start") => self.lose("pedal marks"),
                 "octave-shift" if d.attribute("type") != Some("stop") => self.lose("octave lines (the notes are at true pitch)"),
                 "segno" | "coda" => self.lose("segno and coda signs"),
@@ -482,7 +538,6 @@ impl<'a> Reader<'a> {
         let quarters = quarters.or_else(|| child(n, "sound")?.attribute("tempo")?.parse().ok());
         let quarters = quarters.filter(|q| *q > 0.0 && *q <= 1000.0);
         words.retain(|w| !w.is_empty());
-        let _ = (part, st);
         match quarters {
             Some(quarters) if at.is_zero() || score.measures[m].tempo.is_none() => {
                 if !at.is_zero() {
@@ -493,8 +548,100 @@ impl<'a> Reader<'a> {
                 info.tempo = info.tempo.take().or(Some(tempo));
             }
             Some(_) => self.lose("tempo changes inside a measure"),
-            None => words.iter().for_each(|_| self.lose("text instructions")),
+            None if words.is_empty() => {}
+            None => {
+                let below = match n.attribute("placement") {
+                    Some(p) => p == "below",
+                    None => italic,
+                };
+                let words = words.join(" ");
+                let kind = if below { DirectionKind::Expression(words) } else { DirectionKind::Technique(words) };
+                self.mark((m, moment), StaffId { part, staff }, kind, score);
+            }
         }
+    }
+
+    fn hairpin(&mut self, w: (usize, Frac, usize, Hairpin), to: (usize, Frac), part: usize, score: &mut Score) {
+        let (m, at, staff, shape) = w;
+        let staff = StaffId { part, staff };
+        let from = (m, at);
+        // One hairpin at a time on a staff: where two overlap, the later cuts the earlier short.
+        let mut to = to;
+        for id in score.hairpins_during(staff, from, score.between(from, to)).into_iter().rev() {
+            let Some(old) = score.direction(id).cloned() else { continue };
+            let DirectionKind::Hairpin { shape: other, len } = old.kind else { continue };
+            let start = (id.measure, old.at);
+            if start == from {
+                // Often the same one again, written for another voice.
+                if other != shape || score.later(start, len) != to {
+                    self.lose("overlapping hairpins");
+                }
+                return;
+            }
+            self.lose("overlapping hairpins, shortened");
+            if start < from {
+                let len = score.between(start, from);
+                let list = &mut score.parts[part].staves[staff.staff].measures[id.measure].directions;
+                list[id.index].kind = DirectionKind::Hairpin { shape: other, len };
+            } else {
+                to = start;
+            }
+        }
+        let len = score.between(from, to);
+        if len > Frac::ZERO {
+            self.mark(from, staff, DirectionKind::Hairpin { shape, len }, score);
+        }
+    }
+
+    fn mark(&mut self, (m, at): (usize, Frac), id: StaffId, kind: DirectionKind, score: &mut Score) {
+        // The end of a measure is the start of the next, and nothing starts after the last.
+        let (m, at) = if at < score.measures[m].len() { (m, at) } else { (m + 1, Frac::ZERO) };
+        if m == score.measures.len() {
+            return self.lose("marks after the end");
+        }
+        let list = &mut score.parts[id.part].staves[id.staff].measures[m].directions;
+        let d = Direction { at, kind };
+        if !list.contains(&d) {
+            let i = list.partition_point(|o| o.order() <= d.order());
+            list.insert(i, d);
+        }
+    }
+
+    /// Makes one event of each pair of notes with a tremolo between them.
+    fn join_pairs(&mut self, raw: Vec<Raw>) -> Vec<Raw> {
+        let mut out: Vec<Raw> = Vec::with_capacity(raw.len());
+        for mut r in raw {
+            match (r.pair, out.last_mut()) {
+                (Some(false), Some(a)) if a.pair == Some(true) && a.at + a.len == r.at && a.len == r.len && !r.event.is_rest() => {
+                    // Each is written with the value of both together.
+                    let written = r.dur.filter(|d| d.tuplet.is_some_and(|t| t.actual % 2 == 0)).map(|d| {
+                        let t = d.tuplet.map(|t| Tuplet { actual: t.actual / 2, ..t });
+                        Dur { tuplet: t.filter(|t| t.actual != t.normal), ..d }
+                    });
+                    a.len += r.len;
+                    a.dur = written.filter(|d| d.is_valid() && d.len() == a.len).or_else(|| Dur::exactly(a.len, None));
+                    a.event.alternate = std::mem::take(&mut r.event.notes);
+                    a.event.notes.iter_mut().chain(&mut a.event.alternate).for_each(|n| n.tie = false);
+                    a.event.slur_end |= r.event.slur_end;
+                    a.pair = None;
+                }
+                (pair, last) => {
+                    if let Some(a) = last.filter(|a| a.pair == Some(true)) {
+                        (a.pair, a.event.tremolo) = (None, 0);
+                        self.lose("unusual tremolos");
+                    }
+                    if pair == Some(false) {
+                        (r.pair, r.event.tremolo) = (None, 0);
+                    }
+                    out.push(r);
+                }
+            }
+        }
+        if let Some(a) = out.last_mut().filter(|a| a.pair.is_some()) {
+            a.event.tremolo = 0;
+            self.lose("unusual tremolos");
+        }
+        out
     }
 
     fn barline(&mut self, n: Node, m: usize, score: &mut Score) {
@@ -598,6 +745,7 @@ impl<'a> Reader<'a> {
     /// Turns loose notes into events that exactly fill a measure, adding rests in the gaps.
     fn fill(&mut self, mut raw: Vec<Raw>, full: Frac, time: TimeSig) -> Option<Vec<Event>> {
         raw.sort_by_key(|r| r.at);
+        let raw = self.join_pairs(raw);
         let mut out = Vec::new();
         let mut at = Frac::ZERO;
         for r in raw {
@@ -613,7 +761,10 @@ impl<'a> Reader<'a> {
             let n = durs.len();
             for (i, dur) in durs.into_iter().enumerate() {
                 let mut e = Event::chord(dur, r.event.notes.clone());
-                if i + 1 < n {
+                e.tremolo = if r.event.is_rest() { 0 } else { r.event.tremolo };
+                e.alternate = r.event.alternate.clone();
+                e.alternate.sort_by_key(|n| (n.pitch.diatonic(), n.pitch.alter));
+                if i + 1 < n && e.alternate.is_empty() {
                     e.notes.iter_mut().for_each(|n| n.tie = true);
                 }
                 if i == 0 {

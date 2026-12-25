@@ -242,7 +242,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":1"#, r#""version":2"#),
+        (r#""version":2"#, r#""version":3"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -255,4 +255,151 @@ fn malformed_files_are_rejected_not_trusted() {
 #[test]
 fn the_demo_is_well_formed() {
     demo().check().unwrap();
+}
+
+fn hairpin(at: Frac, len: Frac) -> Direction {
+    Direction { at, kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len } }
+}
+fn text(at: Frac, s: &str) -> Direction {
+    Direction { at, kind: DirectionKind::Technique(s.into()) }
+}
+/// `measure:offset what` for every mark on a staff.
+fn marks(doc: &Document) -> Vec<String> {
+    let s = doc.score();
+    s.check().unwrap();
+    let show = |m: usize, d: &Direction| match &d.kind {
+        DirectionKind::Hairpin { len, .. } => format!("{m}:{} < {len}", d.at),
+        DirectionKind::Technique(t) | DirectionKind::Expression(t) => format!("{m}:{} {t}", d.at),
+    };
+    (0..s.measures.len())
+        .flat_map(|m| s.staff_measure(V1, m).directions.iter().map(move |d| show(m, d)))
+        .collect()
+}
+
+#[test]
+fn a_hairpin_replaces_those_it_overlaps_but_not_those_it_touches() {
+    let mut doc = doc(3, (4, 4));
+    let f = Frac::new;
+    doc.edit(|t| {
+        t.add_direction(V1, 0, hairpin(f(1, 2), f(1, 1)));
+        t.add_direction(V1, 1, hairpin(f(1, 2), f(1, 2)));
+    });
+    assert_eq!(marks(&doc), ["0:1/2 < 1/1", "1:1/2 < 1/2"]);
+    doc.edit(|t| t.add_direction(V1, 1, hairpin(f(1, 4), f(1, 4))));
+    assert_eq!(marks(&doc), ["1:1/4 < 1/4", "1:1/2 < 1/2"]);
+    doc.undo();
+    assert_eq!(marks(&doc), ["0:1/2 < 1/1", "1:1/2 < 1/2"]);
+}
+
+#[test]
+fn a_hairpin_keeps_its_ends_when_measures_come_and_go_beneath_it() {
+    let mut doc = doc(4, (4, 4));
+    let f = Frac::new;
+    doc.edit(|t| t.add_direction(V1, 0, hairpin(f(1, 2), f(3, 2))));
+    let before = doc.score().clone();
+    doc.edit(|t| t.insert_measures(1, 2));
+    assert_eq!(marks(&doc), ["0:1/2 < 7/2"]);
+    doc.edit(|t| t.remove_measures(1..3));
+    assert_eq!(doc.score(), &before);
+    // Losing the end cuts it short; what begins after it does not matter.
+    doc.edit(|t| t.remove_measures(1..3));
+    assert_eq!(marks(&doc), ["0:1/2 < 1/2"]);
+}
+
+#[test]
+fn marks_keep_their_moment_when_the_time_signature_changes() {
+    let mut doc = doc(3, (4, 4));
+    let f = Frac::new;
+    doc.edit(|t| {
+        t.add_direction(V1, 0, text(f(3, 4), "pizz."));
+        t.add_direction(V1, 1, text(f(0, 1), "arco"));
+        t.add_direction(V1, 1, hairpin(f(1, 2), f(3, 4)));
+    });
+    let before = doc.score().clone();
+    assert!(doc.edit(|t| t.set_time(0, TimeSig::new(3, 4))));
+    assert_eq!(marks(&doc), ["1:0/1 pizz.", "1:1/4 arco", "2:0/1 < 3/4"]);
+    doc.undo();
+    assert_eq!(doc.score(), &before);
+}
+
+#[test]
+fn copying_and_clearing_measures_takes_their_marks_along() {
+    let mut doc = doc(2, (4, 4));
+    doc.edit(|t| t.add_direction(V1, 0, text(Frac::ZERO, "div.")));
+    let clip = doc.score().copy(&[V1], 0..1);
+    doc.edit(|t| t.paste(&clip, V1, 1));
+    assert_eq!(marks(&doc), ["0:0/1 div.", "1:0/1 div."]);
+    doc.edit(|t| t.clear(&[V1], 0..1));
+    assert_eq!(marks(&doc), ["1:0/1 div."]);
+}
+
+#[test]
+fn two_notes_join_into_a_tremolo_and_part_again() {
+    let mut doc = doc(1, (4, 4));
+    doc.edit(|t| {
+        t.enter(at(0, 0, 1), d("1/4"), &[p("C4")]);
+        t.enter(at(0, 1, 4), d("1/4"), &[p("E4"), p("G4")]);
+    });
+    let apart = doc.score().clone();
+    assert!(doc.edit(|t| t.join_tremolo(at(0, 0, 1), 3)));
+    assert_eq!(show(&doc, V1, 0), "C4 1/2, r 1/2");
+    let e = doc.score().event(at(0, 0, 1)).unwrap();
+    assert_eq!((e.tremolo, e.alternate.len()), (3, 2));
+    let json = to_json(doc.score());
+    assert_eq!(from_json(&json).unwrap(), *doc.score());
+
+    assert!(doc.edit(|t| t.part_tremolo(at(0, 0, 1))));
+    assert_eq!(doc.score(), &apart);
+    // Unequal lengths, and a pitch on both sides, cannot alternate.
+    doc.edit(|t| t.enter(at(0, 1, 4), d("1/8"), &[p("E4")]));
+    assert!(!doc.edit(|t| t.join_tremolo(at(0, 0, 1), 3)));
+    doc.edit(|t| t.enter(at(0, 1, 4), d("1/4"), &[p("C4")]));
+    assert!(!doc.edit(|t| t.join_tremolo(at(0, 0, 1), 3)));
+}
+
+#[test]
+fn a_tremolo_goes_on_over_the_barline_and_ends_with_the_note() {
+    let mut doc = doc(2, (4, 4));
+    doc.edit(|t| {
+        t.enter(at(0, 1, 2), d("1/4"), &[p("C4")]);
+        t.set_tremolo(at(0, 1, 2), 3);
+        t.retime(at(0, 1, 2), d("1/1"))
+    });
+    assert_eq!(show(&doc, V1, 0), "r 1/2, C4~ 1/2 | C4 1/2, r 1/2");
+    let strokes = |m, n, d| doc.score().event(at(m, n, d)).unwrap().tremolo;
+    assert_eq!((strokes(0, 1, 2), strokes(1, 0, 1), strokes(1, 1, 2)), (3, 3, 0));
+    // Silencing the note silences the strokes, even with another note in the measure.
+    doc.edit(|t| t.enter(at(0, 0, 1), d("1/4"), &[p("G4")]));
+    doc.edit(|t| t.delete(at(0, 1, 2)));
+    assert_eq!(doc.score().event(at(0, 1, 2)).unwrap().tremolo, 0);
+}
+
+#[test]
+fn files_from_before_marks_still_open() {
+    let plain = doc(3, (4, 4));
+    let new = to_json(plain.score());
+    let old = new.replacen(r#""version":2"#, r#""version":1"#, 1);
+    assert_ne!(old, new);
+    assert_eq!(from_json(&old).unwrap(), *plain.score());
+}
+
+#[test]
+fn impossible_marks_in_a_file_are_refused() {
+    let mut doc = doc(2, (4, 4));
+    doc.edit(|t| {
+        t.add_direction(V1, 0, hairpin(Frac::new(1, 2), Frac::new(3, 4)));
+        t.enter(at(1, 0, 1), d("1/4"), &[p("C4")]);
+        t.set_tremolo(at(1, 0, 1), 3);
+    });
+    let good = to_json(doc.score());
+    from_json(&good).unwrap();
+    for (from, to) in [
+        (r#""at":"1/2""#, r#""at":"3/2""#),
+        (r#""at":"1/2""#, r#""at":"-1/2""#),
+        (r#""len":"3/4""#, r#""len":"0/1""#),
+        (r#""tremolo":3"#, r#""tremolo":9"#),
+    ] {
+        assert!(good.contains(from), "{from}: {good}");
+        assert!(from_json(&good.replacen(from, to, 1)).is_err(), "{to}");
+    }
 }

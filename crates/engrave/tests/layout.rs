@@ -14,7 +14,7 @@ fn sounding_events(s: &Score, staves: &[StaffId]) -> Vec<Elem> {
             for voice in 0..VOICES {
                 for (at, e) in with_onsets(s.voice(staff, measure, voice)) {
                     let loc = Loc { staff, measure, voice, at };
-                    out.extend(e.notes.iter().map(|n| Elem { loc, pitch: Some(n.pitch) }));
+                    out.extend(e.all_notes().map(|n| Elem { loc, pitch: Some(n.pitch) }));
                 }
             }
         }
@@ -50,6 +50,10 @@ fn incremental_layout_matches_layout_from_scratch() {
         Box::new(|t| { t.enter(at(1), Dur::new(Base::Whole), &["C5".parse().unwrap()]); }),
         Box::new(|t| t.set_clef(VIOLIN, 3, Some(Clef::Bass))),
         Box::new(|t| t.set_key(2, Key::new(-5))),
+        Box::new(|t| t.add_direction(VIOLIN, 1, Direction {
+            at: Frac::new(1, 4),
+            kind: DirectionKind::Hairpin { shape: Hairpin::Diminuendo, len: Frac::new(9, 4) },
+        })),
         Box::new(|t| t.insert_measures(4, 2)),
         Box::new(|t| t.remove_measures(2..5)),
         Box::new(|t| { t.set_time(0, TimeSig::new(3, 4)); }),
@@ -175,4 +179,134 @@ fn a_large_score_lays_out_quickly() {
     // Generous: the point is that it does not grow into something a finger would notice.
     assert!(start.elapsed().as_millis() < 100, "{:?}", start.elapsed());
     println!("edit, layout and draw at 412 measures: {:?}", start.elapsed());
+}
+
+const FLOWS: [Flow; 3] =
+    [Flow::Continuous, Flow::Wrapped { width: 60.0 }, Flow::Pages { width: 270.0, height: 380.0, margin: 12.0 }];
+
+fn bounds(i: &Item) -> Rect {
+    match i.shape {
+        Shape::Glyph { face, ch, at, size, .. } => {
+            let b = glyph(face, ch).bounds.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+            Rect::new(at.x + b.min.x * size, at.y + b.min.y * size, at.x + b.max.x * size, at.y + b.max.y * size)
+        }
+        Shape::Quad(p) | Shape::Curve { p, .. } => {
+            let (x, y) = (p.map(|p| p.x), p.map(|p| p.y));
+            let (lo, hi) = (|v: [f32; 4]| v.into_iter().fold(f32::MAX, f32::min), |v: [f32; 4]| v.into_iter().fold(f32::MIN, f32::max));
+            Rect::new(lo(x), lo(y), hi(x), hi(y))
+        }
+    }
+}
+
+#[test]
+fn hairpins_and_words_touch_neither_notes_nor_each_other() {
+    let doc = Document::new(demo());
+    for flow in FLOWS {
+        let scene = Engraver::default().layout(&doc, &full(&doc), flow).draw(doc.score(), Rect::EVERYTHING);
+        let (marks, rest): (Vec<&Item>, Vec<&Item>) = scene.items.iter().partition(|i| i.direction.is_some());
+        let notes: Vec<_> = rest.into_iter().filter(|i: &&Item| i.elem.is_some()).collect();
+        assert!(marks.len() > 40);
+        for m in &marks {
+            for n in &notes {
+                assert!(!bounds(m).intersects(&bounds(n)), "{:?} on {:?} in {flow:?}", m.direction, n.elem);
+            }
+            for o in marks.iter().filter(|o| o.direction != m.direction) {
+                assert!(!bounds(m).intersects(&bounds(o)), "{:?} on {:?} in {flow:?}", m.direction, o.direction);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_mark_can_be_touched_where_it_is_drawn() {
+    let doc = Document::new(demo());
+    for flow in FLOWS {
+        let layout = Engraver::default().layout(&doc, &full(&doc), flow);
+        let mut count = 0;
+        for &staff in layout.staves() {
+            for measure in 0..doc.score().measures.len() {
+                for index in 0..doc.score().staff_measure(staff, measure).directions.len() {
+                    let id = DirectionId { staff, measure, index };
+                    let r = layout.direction_rect(id).unwrap();
+                    let middle = pt((r.min.x + r.max.x) / 2.0, (r.min.y + r.max.y) / 2.0);
+                    assert_eq!(layout.pick_direction(middle, 0.5), Some(id));
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 20);
+    }
+}
+
+#[test]
+fn a_hairpin_stops_short_of_dynamics_and_goes_on_over_a_system_break() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let v = StaffId { part: 0, staff: 0 };
+    let at = |measure, n, d| Loc { staff: v, measure, voice: 0, at: Frac::new(n, d) };
+    doc.edit(|t| {
+        for (l, d) in [(at(0, 0, 1), Dynamic::P), (at(1, 0, 1), Dynamic::F)] {
+            t.enter(l, Dur::new(Base::Whole), &["C5".parse().unwrap()]);
+            t.set_dynamic(l, Some(d));
+        }
+        // Begins on the p and ends at the barline, which is where the f begins.
+        t.add_direction(v, 0, Direction {
+            at: Frac::ZERO,
+            kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::ONE },
+        });
+    });
+    let place = |doc: &Document, flow| {
+        let scene = Engraver::default().layout(doc, &full(doc), flow).draw(doc.score(), Rect::EVERYTHING);
+        let dynamic = |d| scene.items.iter().find(|i| matches!(i.shape, Shape::Glyph { ch, .. } if ch == dynamic_glyph(d))).map(bounds).unwrap();
+        let lines: Vec<Rect> = scene.items.iter().filter(|i| i.direction.is_some()).map(bounds).collect();
+        (dynamic(Dynamic::P), lines, dynamic(Dynamic::F))
+    };
+    let (p, lines, f) = place(&doc, Flow::Continuous);
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|l| l.min.x > p.max.x && l.max.x < f.min.x && l.max.x > f.min.x - 2.0));
+
+    doc.edit(|t| {
+        let kind = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(3, 2) };
+        t.add_direction(v, 0, Direction { at: Frac::ZERO, kind });
+    });
+    let (_, lines, _) = place(&doc, Flow::Wrapped { width: 24.0 });
+    assert_eq!(lines.len(), 4, "two lines on each system");
+}
+
+#[test]
+fn long_words_do_not_squash_a_short_hairpin() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 1, TimeSig::new(4, 4), Key::new(0)));
+    let v = StaffId { part: 0, staff: 0 };
+    doc.edit(|t| {
+        for n in 0..4 {
+            t.enter(Loc { staff: v, measure: 0, voice: 0, at: Frac::new(n, 4) }, Dur::new(Base::Quarter), &["C5".parse().unwrap()]);
+        }
+        let at = Frac::ZERO;
+        t.add_direction(v, 0, Direction { at, kind: DirectionKind::Expression("molto cantando".into()) });
+        t.add_direction(v, 0, Direction { at, kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2) } });
+    });
+    let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
+    let rect = |index| layout.direction_rect(DirectionId { staff: v, measure: 0, index }).unwrap();
+    let (words, pin) = (rect(0), rect(1));
+    assert!(pin.max.x - pin.min.x > 3.0 && words.min.y >= pin.max.y, "{pin:?} {words:?}");
+}
+
+#[test]
+fn tremolo_strokes_leave_room_on_every_stem() {
+    let i = vec![instrument("violin").unwrap()];
+    for (pitch, dur, strokes) in [("C4", "1/4", 3), ("B6", "1/8", 3), ("G5", "1/2", 5), ("E4", "1/16", 2), ("A4", "1/1", 3)] {
+        let mut doc = Document::new(Score::new("", i.clone(), 1, TimeSig::new(4, 4), Key::new(0)));
+        let loc = Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::ZERO };
+        doc.edit(|t| {
+            t.enter(loc, dur.parse().unwrap(), &[pitch.parse().unwrap()]);
+            t.set_tremolo(loc, strokes);
+        });
+        let scene = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous).draw(doc.score(), Rect::EVERYTHING);
+        let glyphs = |from: u32, to: u32| {
+            let pick = move |i: &&Item| matches!(i.shape, Shape::Glyph { ch, .. } if (from..=to).contains(&(ch as u32)));
+            scene.items.iter().filter(pick).map(bounds).collect::<Vec<_>>()
+        };
+        let (strokes, heads) = (glyphs(0xE220, 0xE224), glyphs(0xE0A0, 0xE0A4));
+        assert_eq!((strokes.len(), heads.len()), (1, 1));
+        assert!(!strokes[0].intersects(&heads[0]), "{pitch} {dur}: {strokes:?} on {heads:?}");
+    }
 }

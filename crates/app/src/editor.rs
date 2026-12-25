@@ -13,6 +13,8 @@ pub enum Selection {
     Span { from: Loc, to: Loc },
     /// Whole measures over a block of staves. Corners in any order.
     Measures { from: (StaffId, usize), to: (StaffId, usize) },
+    /// A hairpin or words.
+    Direction(DirectionId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,6 +55,9 @@ struct LayoutKey {
     paper: Paper,
     width: f32,
 }
+
+/// Time on one staff, from one (measure, offset) to another.
+type Stretch = (StaffId, (usize, Frac), (usize, Frac));
 
 const FIRST: StaffId = StaffId { part: 0, staff: 0 };
 
@@ -140,7 +145,7 @@ impl Editor {
             Selection::Note(e) => {
                 loc_ok(e.loc)
                     && s.event(e.loc).is_some_and(|ev| match e.pitch {
-                        Some(p) => ev.notes.iter().any(|n| n.pitch == p),
+                        Some(p) => ev.all_notes().any(|n| n.pitch == p),
                         None => ev.is_rest(),
                     })
             }
@@ -148,6 +153,7 @@ impl Editor {
             Selection::Measures { from, to } => {
                 staff_ok(from.0) && staff_ok(to.0) && from.1.max(to.1) < s.measures.len()
             }
+            Selection::Direction(id) => staff_ok(id.staff) && s.direction(id).is_some(),
         };
         if !keep {
             self.selection = Selection::None;
@@ -303,6 +309,8 @@ impl Editor {
         } else if let Selection::Measures { from, to } = self.selection {
             let staff = from.0.min(to.0);
             self.cursor = Loc { staff, measure: from.1.min(to.1), at: Frac::ZERO, voice: self.cursor.voice };
+        } else if let Selection::Direction(id) = self.selection {
+            self.cursor = Loc { staff: id.staff, measure: id.measure, at: Frac::ZERO, voice: self.cursor.voice };
         }
         self.extend = false;
         self.repair();
@@ -455,6 +463,7 @@ impl Editor {
             Selection::Note(e) => ((e.loc.staff, e.loc.measure), (e.loc.staff, e.loc.measure)),
             Selection::Span { from, to } => ((from.staff, from.measure), (to.staff, to.measure)),
             Selection::Measures { from, to } => (from, to),
+            Selection::Direction(id) => ((id.staff, id.measure), (id.staff, id.measure)),
         };
         let (a, b) = (from.0.min(to.0), from.0.max(to.0));
         let staves = self.view.staves(self.score()).into_iter().filter(|s| (a..=b).contains(s)).collect();
@@ -465,7 +474,7 @@ impl Editor {
     fn events(&self) -> Vec<Loc> {
         let s = self.score();
         match self.selection {
-            Selection::None => vec![],
+            Selection::None | Selection::Direction(_) => vec![],
             Selection::Note(e) => vec![e.loc],
             Selection::Span { from, to } => {
                 let mut out = vec![from];
@@ -499,7 +508,7 @@ impl Editor {
         if let Selection::Note(e) = self.selection {
             return e.pitch.map(|p| (e.loc, p)).into_iter().collect();
         }
-        let pitches = |l: Loc| self.score().event(l).map_or(&[][..], |e| &e.notes).iter().map(move |n| (l, n.pitch));
+        let pitches = |l: Loc| self.score().event(l).into_iter().flat_map(Event::all_notes).map(move |n| (l, n.pitch));
         self.events().into_iter().flat_map(pitches).collect()
     }
 
@@ -518,6 +527,11 @@ impl Editor {
             }
             Selection::Note(Elem { loc, pitch: Some(p) }) => {
                 self.edit(|t| t.toggle_pitch(loc, p));
+            }
+            Selection::Direction(id) => {
+                self.edit(|t| t.remove_direction(id));
+                // Another mark may have moved into its place.
+                self.selection = Selection::None;
             }
             _ => {
                 let locs = self.events();
@@ -641,6 +655,118 @@ impl Editor {
         }
     }
 
+    /// By staff, the time from the first selected note to the end of the last. Staves with no
+    /// notes are left out, unless that leaves nothing.
+    fn stretches(&self) -> Vec<Stretch> {
+        let s = self.score();
+        let mut out: Vec<Stretch> = Vec::new();
+        for l in self.events() {
+            let Some(e) = s.event(l).filter(|e| !e.is_rest()) else { continue };
+            let (from, to) = ((l.measure, l.at), (l.measure, l.at + e.dur.len()));
+            match out.iter_mut().find(|x| x.0 == l.staff) {
+                Some(x) => (x.1, x.2) = (x.1.min(from), x.2.max(to)),
+                None => out.push((l.staff, from, to)),
+            }
+        }
+        if let (true, Some((staves, ms))) = (out.is_empty() && self.has_selection(), self.block()) {
+            let (from, to) = match (self.selection, self.events()[..].last()) {
+                // Rests were chosen: keep to them.
+                (Selection::Note(_) | Selection::Span { .. }, Some(l)) => {
+                    let first = self.events()[0];
+                    let len = s.event(*l).map_or(Frac::ZERO, |e| e.dur.len());
+                    ((first.measure, first.at), (l.measure, l.at + len))
+                }
+                _ => ((ms.start, Frac::ZERO), (ms.end - 1, s.measures[ms.end - 1].len())),
+            };
+            out.extend(staves.into_iter().map(|staff| (staff, from, to)));
+        }
+        out
+    }
+
+    /// Puts a hairpin under the selection, or takes away the one that is there. A selected
+    /// hairpin changes shape.
+    pub fn hairpin(&mut self, shape: Hairpin) {
+        if let Selection::Direction(id) = self.selection {
+            if let Some(DirectionKind::Hairpin { len, .. }) = self.score().direction(id).map(|d| &d.kind) {
+                let len = *len;
+                self.edit(|t| t.set_direction(id, DirectionKind::Hairpin { shape, len }));
+            }
+            return;
+        }
+        let new: Vec<(StaffId, usize, Direction)> = self
+            .stretches()
+            .into_iter()
+            .map(|(staff, from, to)| {
+                let len = self.score().between(from, to);
+                (staff, from.0, Direction { at: from.1, kind: DirectionKind::Hairpin { shape, len } })
+            })
+            .collect();
+        let place = |s: &Score, (staff, measure, d): &(StaffId, usize, Direction)| {
+            let index = s.staff_measure(*staff, *measure).directions.iter().position(|x| x == d)?;
+            Some(DirectionId { staff: *staff, measure: *measure, index })
+        };
+        let there = new.iter().all(|n| place(self.score(), n).is_some());
+        self.edit(|t| {
+            for n in new {
+                match place(t.score(), &n) {
+                    Some(id) if there => t.remove_direction(id),
+                    Some(_) => {}
+                    None => t.add_direction(n.0, n.1, n.2),
+                }
+            }
+        });
+    }
+
+    /// Writes words at the start of the selection, or in place of the selected ones.
+    pub fn words(&mut self, kind: DirectionKind) {
+        if let Selection::Direction(id) = self.selection
+            && !matches!(self.score().direction(id), Some(Direction { kind: DirectionKind::Hairpin { .. }, .. }))
+        {
+            self.edit(|t| t.set_direction(id, kind));
+            // Changing between technique and expression can change its place among the marks.
+            self.selection = Selection::None;
+            return;
+        }
+        let places = self.stretches();
+        self.edit(|t| {
+            for (staff, (measure, at), _) in places {
+                t.add_direction(staff, measure, Direction { at, kind: kind.clone() });
+            }
+        });
+    }
+
+    /// The selected words, if that is what is selected.
+    pub fn selected_words(&self) -> Option<&DirectionKind> {
+        let Selection::Direction(id) = self.selection else { return None };
+        self.score().direction(id).map(|d| &d.kind).filter(|k| !matches!(k, DirectionKind::Hairpin { .. }))
+    }
+
+    /// Puts strokes on every selected note; pressing the same again takes them off.
+    pub fn tremolo(&mut self, strokes: u8) {
+        let mut locs = self.events();
+        locs.retain(|l| self.score().event(*l).is_some_and(|e| !e.is_rest()));
+        let there = locs.iter().all(|l| self.score().event(*l).is_some_and(|e| e.tremolo == strokes));
+        let strokes = if there { 0 } else { strokes };
+        self.edit(|t| locs.iter().for_each(|l| { t.set_tremolo(*l, strokes); }));
+    }
+
+    /// Alternates the selected note with the next, or parts two that alternate already.
+    pub fn tremolo_between(&mut self) {
+        let Some(loc) = self.events().first().copied() else { return };
+        let Some(e) = self.score().event(loc) else { return };
+        let strokes = if e.tremolo == 0 { 3 } else { e.tremolo };
+        let done = if e.alternate.is_empty() {
+            self.edit(|t| t.join_tremolo(loc, strokes))
+        } else {
+            self.edit(|t| t.part_tremolo(loc))
+        };
+        if !done {
+            self.notice = Some("This needs two different notes of the same length, side by side in one measure.".into());
+        } else if let Some(p) = self.score().event(loc).and_then(|e| e.notes.last()).map(|n| n.pitch) {
+            self.selection = Selection::Note(Elem { loc, pitch: Some(p) });
+        }
+    }
+
     pub fn copy(&mut self) {
         if let Some((staves, measures)) = self.block() {
             let n = measures.len();
@@ -679,6 +805,91 @@ mod tests {
     fn pitches(e: &Editor, part: usize, measure: usize) -> Vec<String> {
         let v = e.score().voice(staff(part), measure, e.cursor.voice);
         v.iter().map(|e| e.notes.iter().map(|n| n.pitch.to_string()).collect::<Vec<_>>().join("+")).collect()
+    }
+
+    fn enter(e: &mut Editor, part: usize, steps: &[Step]) {
+        e.selection = Selection::None;
+        e.cursor = Loc { staff: staff(part), measure: 0, voice: 0, at: Frac::ZERO };
+        e.start_writing();
+        steps.iter().for_each(|s| e.type_step(*s));
+        e.stop_writing();
+    }
+    fn directions(e: &Editor, part: usize, measure: usize) -> &[Direction] {
+        &e.score().staff_measure(staff(part), measure).directions
+    }
+    fn select_measures(e: &mut Editor, a: (usize, usize), b: (usize, usize)) {
+        e.selection = Selection::Measures { from: (staff(a.0), a.1), to: (staff(b.0), b.1) };
+    }
+
+    #[test]
+    fn a_hairpin_covers_the_notes_of_every_selected_staff_that_plays() {
+        let mut e = editor();
+        e.set_base(Base::Quarter);
+        enter(&mut e, 0, &[Step::C, Step::D, Step::E]);
+        select_measures(&mut e, (0, 0), (2, 1));
+        e.hairpin(Hairpin::Crescendo);
+        let pin = |shape| Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape, len: Frac::new(3, 4) } };
+        assert_eq!(directions(&e, 0, 0), [pin(Hairpin::Crescendo)]);
+        assert!(directions(&e, 1, 0).is_empty() && directions(&e, 2, 0).is_empty());
+        // The other shape takes its place, and the same again removes it.
+        e.hairpin(Hairpin::Diminuendo);
+        assert_eq!(directions(&e, 0, 0), [pin(Hairpin::Diminuendo)]);
+        e.hairpin(Hairpin::Diminuendo);
+        assert!(directions(&e, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn words_go_on_each_staff_and_can_be_changed_and_deleted() {
+        let mut e = editor();
+        enter(&mut e, 0, &[Step::C]);
+        enter(&mut e, 1, &[Step::C]);
+        select_measures(&mut e, (0, 0), (1, 0));
+        e.words(DirectionKind::Technique("con sord.".into()));
+        assert_eq!((directions(&e, 0, 0).len(), directions(&e, 1, 0).len()), (1, 1));
+        let id = DirectionId { staff: staff(1), measure: 0, index: 0 };
+        e.selection = Selection::Direction(id);
+        e.words(DirectionKind::Expression("dolce".into()));
+        assert_eq!(directions(&e, 1, 0)[0].kind, DirectionKind::Expression("dolce".into()));
+        e.selection = Selection::Direction(id);
+        e.delete();
+        assert!(directions(&e, 1, 0).is_empty());
+        assert_eq!((directions(&e, 0, 0).len(), e.selection), (1, Selection::None));
+        e.undo();
+        assert_eq!(directions(&e, 1, 0).len(), 1);
+    }
+
+    #[test]
+    fn marks_can_be_put_on_silence() {
+        let mut e = editor();
+        select_measures(&mut e, (0, 1), (0, 1));
+        e.words(DirectionKind::Technique("tacet".into()));
+        e.hairpin(Hairpin::Crescendo);
+        assert_eq!(directions(&e, 0, 1).len(), 2);
+        e.score().check().unwrap();
+    }
+
+    #[test]
+    fn both_sides_of_a_tremolo_can_be_edited() {
+        let mut e = editor();
+        enter(&mut e, 0, &[Step::C, Step::E]);
+        let loc = Loc { staff: staff(0), measure: 0, voice: 0, at: Frac::ZERO };
+        e.selection = Selection::Note(Elem { loc, pitch: Some("C5".parse().unwrap()) });
+        e.tremolo_between();
+        assert_eq!(e.notice, None);
+        e.selection = Selection::Note(Elem { loc, pitch: Some("E5".parse().unwrap()) });
+        e.step(1);
+        let shown = |e: &Editor| e.score().event(loc).unwrap().all_notes().map(|n| n.pitch.to_string()).collect::<Vec<_>>();
+        assert_eq!(shown(&e), ["C5", "F5"]);
+        assert_eq!(e.selection, Selection::Note(Elem { loc, pitch: Some("F5".parse().unwrap()) }));
+        // Deleting one side leaves a plain tremolo on the other.
+        e.delete();
+        assert_eq!(shown(&e), ["C5"]);
+        assert_eq!(e.score().event(loc).unwrap().tremolo, 3);
+        e.score().check().unwrap();
+        e.undo();
+        e.selection = Selection::Note(Elem { loc, pitch: Some("C5".parse().unwrap()) });
+        e.tremolo_between();
+        assert_eq!(pitches(&e, 0, 0)[..2], ["C5", "F5"]);
     }
 
     #[test]

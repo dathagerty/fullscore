@@ -1,4 +1,4 @@
-use crate::{Clef, Event, Header, MeasureInfo, Part, Score, StaffId, StaffMeasure};
+use crate::{Clef, Direction, Event, Header, MeasureInfo, Part, Score, StaffId, StaffMeasure};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The primitive changes. Applying one yields the one that undoes it, so undo needs no
@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub enum Op {
     Voice { staff: StaffId, measure: usize, voice: usize, events: Vec<Event> },
     Clef { staff: StaffId, measure: usize, clef: Option<Clef> },
+    Directions { staff: StaffId, measure: usize, directions: Vec<Direction> },
     Info { measure: usize, info: MeasureInfo },
     InsertMeasures { at: usize, columns: Vec<Column> },
     RemoveMeasures { at: usize, count: usize },
@@ -141,6 +142,15 @@ impl Tx<'_> {
                 let old = std::mem::replace(&mut self.staff_measure(staff, measure).clef, clef);
                 self.touch(measure..n);
                 Op::Clef { staff, measure, clef: old }
+            }
+            Op::Directions { staff, measure, directions } => {
+                let slot = &mut self.staff_measure(staff, measure).directions;
+                if *slot == directions {
+                    return;
+                }
+                let directions = std::mem::replace(slot, directions);
+                self.touch(measure..measure + 1);
+                Op::Directions { staff, measure, directions }
             }
             Op::Info { measure, info } => {
                 if self.score.measures[measure] == info {
