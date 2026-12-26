@@ -7,6 +7,7 @@ final class Touch: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
         app.launch()
     }
 
@@ -26,7 +27,7 @@ final class Touch: XCTestCase {
 
     /// The script around this looks at the file it leaves.
     func test1WritesANoteAndKeepsIt() {
-        let undo = find("⟲")
+        let undo = find("Undo")
         XCTAssertFalse(undo.isEnabled, "There is something to undo before anything was done")
         find("Write").tap()
         // Not every place is on a staff.
@@ -54,9 +55,12 @@ final class Touch: XCTestCase {
         for way in [UIDeviceOrientation.landscapeLeft, .portrait] {
             XCUIDevice.shared.orientation = way
             until("Filling the turned screen") {
-                let (all, undo, write) = (app.frame, find("⟲").frame, find("Write").frame)
+                let (all, fit, write, menu) = (app.frame, find("Fit").frame, find("Write").frame, find("Score menu").frame)
                 let turned = (all.width > all.height) == way.isLandscape
-                return turned && undo.maxX > all.width * 0.5 && undo.maxX <= all.width && write.maxY > all.height * 0.6 && write.maxY <= all.height
+                let filled = fit.maxX > all.width * 0.8 && fit.maxX <= all.width && write.maxY > all.height * 0.6 && write.maxY <= all.height
+                // A phone on its side has its camera beside the bars, not above them.
+                let clear = UIDevice.current.userInterfaceIdiom == .pad || (way.isLandscape ? menu.minX > 40 && menu.minY < 40 : menu.minX < 40)
+                return turned && filled && clear
             }
         }
     }

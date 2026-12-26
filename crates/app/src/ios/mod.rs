@@ -3,6 +3,8 @@
 pub mod files;
 
 use eframe::NativeOptions;
+use eframe::egui::epaint::MarginF32;
+use eframe::egui::{Context, RawInput, SafeAreaInsets};
 use eframe::egui_wgpu::WgpuSetup;
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
@@ -15,6 +17,7 @@ use objc2_ui_kit::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Duration;
 
 thread_local! {
     /// What winit draws into, and the scene that should show it: whichever comes first waits here.
@@ -93,6 +96,18 @@ pub fn set(options: &mut NativeOptions) {
             wanted
         });
     }
+}
+
+/// Says how far the screen's edges are taken up. egui asks for that too, but as soon as the screen
+/// turns, when UIKit doesn't know yet.
+pub fn keep_clear(ctx: &Context, input: &mut RawInput) {
+    let Some(window) = window() else { return };
+    let i = window.safeAreaInsets();
+    let now = SafeAreaInsets(MarginF32 { left: i.left as f32, right: i.right as f32, top: i.top as f32, bottom: i.bottom as f32 });
+    if input.screen_rect.is_some_and(|r| r != ctx.viewport_rect()) {
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+    input.safe_area_insets = Some(now);
 }
 
 /// Plays even when the device is set to silent, as music apps do, and along with other apps, so

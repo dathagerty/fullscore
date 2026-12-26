@@ -173,10 +173,10 @@ impl App {
     fn top_bar(&mut self, ui: &mut Ui) {
         let phone = ui.available_width() < PHONE;
         ui.horizontal_centered(|ui| {
-            ui.menu_button(RichText::new("☰").size(20.0), |ui| self.file_menu(ui)).response.on_hover_text("Score menu");
+            ui.menu_button(RichText::new("☰").size(20.0), |ui| self.file_menu(ui)).response.named("Score menu");
             self.play_button(ui);
             if !phone {
-                ui.menu_button("⏷", |ui| self.sound_menu(ui)).response.on_hover_text("How to play it");
+                ui.menu_button("⏷", |ui| self.sound_menu(ui)).response.named("How to play it");
                 let title = &self.ed.score().header.title;
                 let title = if title.is_empty() { "Untitled" } else { title };
                 ui.add_space(4.0);
@@ -189,10 +189,10 @@ impl App {
             ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
                 // Phones pinch instead; there is no room for buttons.
                 if !phone {
-                    if tool(ui, "+", false, true).on_hover_text("Zoom in").clicked() {
+                    if tool(ui, "+", false, true).named("Zoom in").clicked() {
                         self.zoom(ui, 1.25);
                     }
-                    if tool(ui, "−", false, true).on_hover_text("Zoom out").clicked() {
+                    if tool(ui, "−", false, true).named("Zoom out").clicked() {
                         self.zoom(ui, 0.8);
                     }
                 }
@@ -215,10 +215,10 @@ impl App {
                 self.view_menu(ui);
                 ui.separator();
                 let (undo, redo) = (self.ed.doc.can_undo(), self.ed.doc.can_redo());
-                if tool(ui, "⟳", false, redo).on_hover_text("Redo").clicked() {
+                if tool(ui, "⟳", false, redo).named("Redo").clicked() {
                     self.ed.redo();
                 }
-                if tool(ui, "⟲", false, undo).on_hover_text("Undo").clicked() {
+                if tool(ui, "⟲", false, undo).named("Undo").clicked() {
                     self.ed.undo();
                 }
             });
@@ -1089,6 +1089,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    #[cfg(target_os = "ios")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        crate::ios::keep_clear(ctx, input);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
@@ -1134,7 +1139,8 @@ impl eframe::App for App {
         if let Some(trouble) = self.playback.frame(&self.ed, &ctx) {
             self.ed.notice = Some(trouble);
         }
-        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
+        let sides = egui::Margin { left: edge[0], right: edge[1], ..Default::default() };
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PAPER).inner_margin(sides)).show(ui, |ui| {
             if !self.fitted {
                 self.fitted = true;
                 let whole = std::mem::take(&mut self.fit_whole);
@@ -1174,6 +1180,18 @@ fn tall(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     let room = ui.ctx().content_rect().height() - 40.0;
     ui.set_max_height(room);
     egui::ScrollArea::vertical().max_height(room).show(ui, contents);
+}
+
+trait Named {
+    /// Says what a button that shows only a sign is for: to screen readers, and under the mouse.
+    fn named(self, name: &str) -> Self;
+}
+
+impl Named for Response {
+    fn named(self, name: &str) -> Response {
+        self.ctx.accesskit_node_builder(self.id, |n| n.set_label(name));
+        self.on_hover_text(name)
+    }
 }
 
 fn tool(ui: &mut Ui, text: &str, on: bool, enabled: bool) -> Response {

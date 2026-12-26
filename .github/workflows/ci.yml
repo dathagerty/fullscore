@@ -47,9 +47,14 @@ jobs:
       - name: Clippy for iOS
         run: cargo clippy --locked -p fullscore --target aarch64-apple-ios -- -D warnings
 
-  ipad:
+  ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iPad, iPhone]
+    name: ${{ matrix.device }}
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
         with:
@@ -58,11 +63,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: .github/ipad.sh
+      - run: .github/ios.sh ${{ matrix.device }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: screen-ipad
+          name: screen-${{ matrix.device }}
           path: screens
           if-no-files-found: ignore
 
