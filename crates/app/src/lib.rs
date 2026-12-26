@@ -6,6 +6,7 @@ mod editor;
 mod files;
 #[cfg(target_os = "ios")]
 pub mod ios;
+mod keyboards;
 mod paint;
 mod playback;
 mod players;

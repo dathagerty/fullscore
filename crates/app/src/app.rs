@@ -3,6 +3,7 @@
 use crate::canvas::{Canvas, shortcuts};
 use crate::editor::{Editor, Paper, Selection};
 use crate::files::{self, Reply};
+use crate::keyboards::{self, Keyboards};
 use crate::paint::icon;
 use crate::playback::Playback;
 use crate::players::{Change, Players};
@@ -17,6 +18,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 const SAVED: &str = "score";
 const HEARS: &str = "hears";
 const ENSEMBLES: &str = "ensembles";
+const KEYBOARDS: &str = "keyboards";
 /// Below this width, the window is treated as a phone's.
 const PHONE: f32 = 600.0;
 
@@ -24,6 +26,7 @@ pub struct App {
     ed: Editor,
     canvas: Canvas,
     playback: Playback,
+    keyboards: Keyboards,
     piano: bool,
     octave: i32,
     /// The ratio being made up in the menu of tuplets.
@@ -84,6 +87,9 @@ impl App {
         let saved = cc.storage.and_then(|s| s.get_string(SAVED)).and_then(|t| from_json(&t).ok());
         let mut playback = Playback::new();
         playback.hears = cc.storage.and_then(|s| s.get_string(HEARS)).is_none_or(|t| t != "no");
+        let mut keyboards = Keyboards::new();
+        let wanted = cc.storage.and_then(|s| s.get_string(KEYBOARDS)).map_or(Keyboards::USUALLY, |t| t == "yes");
+        keyboards.use_them(wanted && Keyboards::possible(), &cc.egui_ctx);
         let (tx, rx) = channel();
         let ed = Editor::new(saved.unwrap_or_else(demo));
         App {
@@ -91,6 +97,7 @@ impl App {
             ed,
             canvas: Canvas::default(),
             playback,
+            keyboards,
             piano: false,
             octave: 4,
             odd: Tuplet { actual: 5, normal: 6 },
@@ -134,6 +141,29 @@ impl App {
                     Err(e) => self.ed.notice = Some(format!("Couldn't open {name}. {e}")),
                 },
                 Reply::Notice(n) => self.ed.notice = Some(n),
+            }
+        }
+    }
+
+    /// Writes or plays what is pressed on MIDI keyboards.
+    fn keys(&mut self, ctx: &egui::Context) {
+        for e in self.keyboards.events() {
+            match e {
+                keyboards::Event::Connected(name) => {
+                    let how = if self.ed.writing { "" } else { " Choose Write to write with it." };
+                    self.ed.notice = Some(format!("{name} is connected.{how}"));
+                }
+                keyboards::Event::Trouble(t) => {
+                    self.ed.notice = Some(t);
+                    self.keyboards.use_them(false, ctx);
+                }
+                keyboards::Event::Gone | keyboards::Event::AllUp => self.ed.keys_up(),
+                keyboards::Event::Up(k) => self.ed.key_up(k),
+                keyboards::Event::Down(_) if !matches!(self.dialog, Dialog::None) => {}
+                keyboards::Event::Down(k) => {
+                    self.ed.key_down(k);
+                    self.canvas.reveal |= self.ed.writing;
+                }
             }
         }
     }
@@ -257,6 +287,13 @@ impl App {
         ui.add_enabled(part, egui::Checkbox::new(&mut self.playback.only_shown, "Only the part shown"));
         ui.separator();
         ui.checkbox(&mut self.playback.hears, "Hear notes as you write");
+        if Keyboards::possible() {
+            let mut used = self.keyboards.used();
+            if ui.checkbox(&mut used, "Use MIDI keyboards").on_hover_text("Choose Write, then play. Keys held together make a chord.").changed() {
+                self.keyboards.use_them(used, ui.ctx());
+                self.ed.keys_up();
+            }
+        }
         ui.separator();
         let tip = "Any SoundFont file (.sf2 or .sf3) will do, until the app is closed";
         if ui.button("Use another SoundFont…").on_hover_text(tip).clicked() {
@@ -1204,6 +1241,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
+        self.keys(&ctx);
         #[cfg(target_os = "ios")]
         crate::ios::settle(&ctx);
         if !self.fitted && ctx.content_rect().width() < PHONE && self.ed.view.parts.len() > 1 && self.stored == self.ed.doc.version() && self.canvas.zoom == 8.0 {
@@ -1279,6 +1317,7 @@ impl eframe::App for App {
             self.stored = self.ed.doc.version();
             storage.set_string(SAVED, to_json(self.ed.score()));
         }
+        storage.set_string(KEYBOARDS, if self.keyboards.used() { "yes" } else { "no" }.into());
         storage.set_string(ENSEMBLES, ensembles_to_json(&self.ensembles));
         storage.set_string(HEARS, if self.playback.hears { "yes" } else { "no" }.into());
     }

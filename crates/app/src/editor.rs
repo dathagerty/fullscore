@@ -39,6 +39,9 @@ pub struct Editor {
     pub tuplet: Tuplet,
     pub rest: bool,
     pub chord: bool,
+    /// Keys held on a MIDI keyboard, and those written in the chord they have begun.
+    held: Vec<u8>,
+    struck: Vec<u8>,
     /// Notes are written as graces of those already there.
     pub grace: bool,
     /// The next selection extends the current one, as if shift were held.
@@ -93,6 +96,8 @@ impl Editor {
             tuplet: Tuplet::TRIPLET,
             rest: false,
             chord: false,
+            held: vec![],
+            struck: vec![],
             grace: false,
             extend: false,
             accidental: None,
@@ -501,6 +506,63 @@ impl Editor {
             let (key, _) = e.score().written_key(loc.staff.part, loc.measure, e.view.concert);
             (!e.instrument(loc).is_kit()).then(|| Pitch::from_midi(midi, key))
         });
+    }
+
+    /// A key pressed on a MIDI keyboard. While writing it is written, joining any that are still held
+    /// in one chord. Otherwise it is only heard.
+    pub fn key_down(&mut self, key: u8) {
+        if self.held.is_empty() {
+            self.struck.clear();
+        }
+        let joins = !self.struck.is_empty();
+        if !self.held.contains(&key) {
+            self.held.push(key);
+        }
+        if !self.writing || self.singing.is_some() {
+            self.struck.clear();
+            return self.sound_held();
+        }
+        if self.struck.contains(&key) {
+            // It is in the chord already.
+            return self.sound_held();
+        }
+        let drum = self.instrument(self.cursor).kit.iter().find(|d| d.key == key).map(|d| d.at);
+        let before = self.doc.version();
+        let chord = self.chord;
+        self.chord |= joins;
+        match drum {
+            Some(at) if self.on_kit() => self.type_drum(at),
+            _ if self.on_kit() => self.notice = Some(format!("{} has no sound on that key.", self.instrument(self.cursor).name)),
+            _ => self.type_key(key.into()),
+        }
+        self.chord = chord;
+        // Where the first of a chord didn't fit, the others mustn't join the note before.
+        if self.doc.version() != before {
+            self.struck.push(key);
+        }
+    }
+
+    pub fn key_up(&mut self, key: u8) {
+        self.held.retain(|k| *k != key);
+    }
+
+    pub fn keys_up(&mut self) {
+        self.held.clear();
+    }
+
+    /// Lets the held keys be heard on the instrument under the cursor.
+    fn sound_held(&mut self) {
+        let loc = self.cursor;
+        let (key, _) = self.score().written_key(loc.staff.part, loc.measure, self.view.concert);
+        let kit = &self.instrument(loc).kit;
+        let sounding = |k: &u8| match kit.is_empty() {
+            true => Some(self.to_sounding(loc, Pitch::from_midi((*k).into(), key))),
+            false => kit.iter().find(|d| d.key == *k).map(|d| d.at),
+        };
+        let pitches: Vec<Pitch> = self.held.iter().filter_map(sounding).collect();
+        if !pitches.is_empty() {
+            self.sounded = Some((loc, pitches));
+        }
     }
 
     /// Writes one of the sounds of unpitched percussion.
@@ -1478,6 +1540,47 @@ mod tests {
         e.type_step(Step::E);
         e.type_step(Step::G);
         assert_eq!(pitches(&e, 0, 0)[0], "C5+E5+G5");
+    }
+
+    #[test]
+    fn keys_held_together_make_a_chord_and_others_follow() {
+        let mut e = editor();
+        let heard = |e: &mut Editor| e.sounded.take().map_or(0, |s| s.1.len());
+        e.key_down(60);
+        e.key_down(64);
+        assert_eq!(heard(&mut e), 2, "played without writing, keys are only heard");
+        e.keys_up();
+        assert!(!e.doc.can_undo());
+        e.start_writing();
+        for k in [60, 67, 64] {
+            e.key_down(k);
+        }
+        e.key_up(64);
+        e.key_down(64);
+        assert_eq!(heard(&mut e), 3, "a key struck again is heard but doesn't leave the chord");
+        [60, 64, 67].iter().for_each(|k| e.key_up(*k));
+        e.key_down(62);
+        e.key_up(62);
+        e.key_down(64);
+        assert!(!e.chord);
+        assert_eq!(pitches(&e, 0, 0), ["C4+E4+G4", "D4", "E4", ""]);
+    }
+
+    #[test]
+    fn keys_of_a_drum_pad_write_the_sound_they_stand_for() {
+        let mut e = editor();
+        e.edit(|t| t.add_player(instrument("percussion").unwrap()));
+        let part = e.score().parts.iter().position(|p| p.instrument.is_kit()).unwrap();
+        e.cursor = Loc { staff: staff(part), measure: 0, voice: 0, at: Frac::ZERO };
+        e.start_writing();
+        e.cursor = Loc { staff: staff(part), ..e.cursor };
+        e.key_down(38);
+        e.keys_up();
+        let written = e.score().event(Loc { at: Frac::ZERO, ..e.cursor }).unwrap().notes[0].pitch;
+        assert_eq!(e.score().parts[part].instrument.drum(written).unwrap().key, 38);
+        let before = e.doc.version();
+        e.key_down(127);
+        assert!(e.notice.is_some() && e.doc.version() == before);
     }
 
     #[test]

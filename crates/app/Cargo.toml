@@ -27,6 +27,7 @@ winresource = "0.1"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "persistence", "wgpu"] }
 cpal = "0.18"
+midir = "0.11"
 log = "0.4"
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
@@ -53,7 +54,8 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
     "AddEventListenerOptions", "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioContextState", "AudioDestinationNode",
     "AudioNode", "AudioParam", "BaseAudioContext", "Document", "Element", "EventTarget", "GainNode", "HtmlCanvasElement", "HtmlElement",
-    "Response", "Window",
+    "MidiAccess", "MidiConnectionEvent", "MidiInput", "MidiInputMap", "MidiMessageEvent", "MidiPort", "MidiPortDeviceState", "MidiPortType",
+    "Navigator", "Response", "Window",
 ] }
 js-sys = "0.3"
 

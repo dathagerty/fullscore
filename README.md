@@ -31,6 +31,8 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Playback with sampled orchestral sounds, following dynamics, hairpins, articulations, slurs, tremolos, ornaments, tempo marks,
   fermatas, *pizz.* and *arco*, and mutes on trumpets. It starts from the selection, at any speed, for everyone or
   the part shown. Touch the score while it plays to go there. Any SoundFont file can replace the sounds.
+- Notes from a MIDI keyboard, with keys held together making a chord, and drum pads writing percussion. Browsers ask first, and
+  Safari has no MIDI.
 - Notes heard as they are written, moved or selected, with the instrument's own sound. This can be turned off.
 - PDF export of the score or any part, and MusicXML import and export. Import lists whatever it had to leave out.
 - MIDI export, with the score's barlines kept and its tempo marks, fermatas and dynamics as played.
@@ -38,7 +40,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 
 ## What doesn't, yet
 
-- MIDI input, a mixer
+- A mixer. Recording from a MIDI keyboard in time: notes from one are written one after another
 - Muted sounds for strings, horns and trombones: they play unmuted. A real tam-tam: a slowed cymbal stands in for it
 - Making up your own percussion setup (imported ones are kept)
 - More than two voices
