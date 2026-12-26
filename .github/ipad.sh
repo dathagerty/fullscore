@@ -18,7 +18,8 @@ bundle=target/xcode/Build/Products/Release-iphonesimulator/Fullscore.app
 plutil -p $bundle/Info.plist
 ls -l $bundle
 
-for kind in iPad iPhone; do
+try() {
+  kind=$1
   device=$(KIND=$kind python3 -c '
 import json, os, subprocess
 runtimes = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "-j", "devices", "available"]))["devices"]
@@ -48,4 +49,11 @@ print(max(found)[2])')
   sleep 5
   ls -l "$(xcrun simctl get_app_container "$device" $app data)/Library/Application Support/Fullscore/app.ron" || fail "It kept nothing"
   xcrun simctl shutdown "$device"
+}
+
+# Each by itself, so that one failing still shows how the other does.
+bad=0
+for kind in iPad iPhone; do
+  (try $kind) || bad=1
 done
+exit $bad

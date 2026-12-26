@@ -2,6 +2,8 @@
 
 pub mod files;
 
+use eframe::NativeOptions;
+use eframe::egui_wgpu::WgpuSetup;
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{ClassType, MainThreadMarker, Message, define_class};
@@ -12,7 +14,7 @@ use objc2_ui_kit::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::sync::Arc;
 
 thread_local! {
     /// What winit draws into, and the scene that should show it: whichever comes first waits here.
@@ -76,9 +78,21 @@ fn window() -> Option<Retained<UIWindow>> {
     VIEW.with_borrow(|v| v.as_ref()?.window())
 }
 
-/// Where the open score is kept between runs.
-pub fn storage() -> Option<PathBuf> {
-    std::env::home_dir().map(|h| h.join("Library/Application Support/Fullscore/app.ron"))
+pub fn set(options: &mut NativeOptions) {
+    // Where the open score is kept between runs.
+    options.persistence_path = std::env::home_dir().map(|h| h.join("Library/Application Support/Fullscore/app.ron"));
+    // The system decides on that.
+    options.persist_window = false;
+    options.viewport.inner_size = None;
+    // eframe asks for slightly more than an A10 or the simulator has, and nothing here needs it.
+    if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        let usual = setup.device_descriptor.clone();
+        setup.device_descriptor = Arc::new(move |adapter| {
+            let mut wanted = usual(adapter);
+            wanted.required_limits = wanted.required_limits.or_worse_values_from(&adapter.limits());
+            wanted
+        });
+    }
 }
 
 /// Plays even when the device is set to silent, as music apps do.

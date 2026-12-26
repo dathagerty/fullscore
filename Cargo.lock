@@ -1199,6 +1199,7 @@ dependencies = [
  "engrave",
  "interchange",
  "js-sys",
+ "log",
  "lyon_tessellation",
  "objc2 0.6.5",
  "objc2-avf-audio",

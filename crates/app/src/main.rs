@@ -1,8 +1,28 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// Without it nothing says why the app couldn't start: eframe logs that, and leaves.
+#[cfg(not(target_arch = "wasm32"))]
+struct Trouble;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl log::Log for Trouble {
+    fn enabled(&self, about: &log::Metadata) -> bool {
+        about.level() <= log::Level::Warn
+    }
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("{} {}: {}", record.level(), record.target(), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     use eframe::egui::{IconData, ViewportBuilder};
+    if log::set_logger(&Trouble).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
     // On Apple's systems the icon comes with the app bundle, and an empty one here leaves it alone.
     let icon = match cfg!(target_vendor = "apple") {
         true => IconData::default(),
@@ -18,7 +38,7 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "ios")]
     {
         fullscore_app::ios::begin();
-        options.persistence_path = fullscore_app::ios::storage();
+        fullscore_app::ios::set(&mut options);
     }
     let start = |cc: &eframe::CreationContext<'_>| {
         #[cfg(target_os = "ios")]
