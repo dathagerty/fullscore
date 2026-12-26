@@ -197,6 +197,15 @@ pub struct Join {
     line: bool,
 }
 
+/// A slur between two notes, or a phrase mark.
+struct Arc {
+    staff: StaffId,
+    voice: usize,
+    phrase: bool,
+    from: (usize, Frac),
+    to: (usize, Frac),
+}
+
 /// Where syllables start and end, by the moment they are sung.
 type Ends = BTreeMap<(usize, Frac), (f32, f32)>;
 
@@ -232,6 +241,7 @@ fn joins(score: &Score, staff: StaffId, out: &mut Vec<Join>) {
 /// What may go on from one system to the next.
 pub struct Spans {
     pub pins: Vec<Pin>,
+    arcs: Vec<Arc>,
     joins: Vec<Join>,
     /// Staves with words under them and all other marks above.
     sung: Vec<StaffId>,
@@ -242,7 +252,14 @@ impl Spans {
         let sung: Vec<StaffId> = staves.iter().copied().filter(|s| score.is_sung(*s)).collect();
         let mut all = Vec::new();
         sung.iter().for_each(|s| joins(score, *s, &mut all));
-        Spans { pins: hairpins(score, staves), joins: all, sung }
+        let mut arcs = Vec::new();
+        for (phrase, &staff) in [false, true].into_iter().flat_map(|p| staves.iter().map(move |s| (p, s))) {
+            for voice in 0..VOICES {
+                let slurs = score.slurs(staff, voice, phrase).into_iter();
+                arcs.extend(slurs.map(|(from, to)| Arc { staff, voice, phrase, from, to }));
+            }
+        }
+        Spans { pins: hairpins(score, staves), arcs, joins: all, sung }
     }
 }
 
@@ -269,7 +286,7 @@ impl Line<'_> {
 
             let first_slur = out.slurs.len();
             for voice in 0..VOICES {
-                self.slurs(row, voice, &xs, &mut out.slurs);
+                self.slurs(row, voice, &xs, &spans.arcs, &mut out.slurs);
             }
             let first_mark = out.marks.len();
             let slurs = &out.slurs[first_slur..];
@@ -750,30 +767,32 @@ impl Line<'_> {
         }
     }
 
-    fn slurs(&self, row: usize, voice: usize, xs: &[Vec<f32>], out: &mut Vec<Slur>) {
-        let mut open: Option<(usize, usize)> = None;
-        let mut continued = true;
-        for (u, unit) in self.units.iter().enumerate() {
-            for (i, c) in unit.eng.staves[row].chords.iter().enumerate().filter(|(_, c)| c.voice == voice) {
+    /// Slurs with an end on this system, or that go on right through it. Phrase marks come last, over
+    /// the rest.
+    fn slurs(&self, row: usize, voice: usize, xs: &[Vec<f32>], arcs: &[Arc], out: &mut Vec<Slur>) {
+        let chords = |u: usize| self.units[u].eng.staves[row].chords.iter().enumerate().filter(|(_, c)| c.voice == voice);
+        for u in 0..self.units.len() {
+            for (_, c) in chords(u) {
                 for (side, _) in c.grace_slurs.iter().enumerate().filter(|s| *s.1) {
                     out.extend(self.grace_slur(row, (u, c), side == 1, xs));
                 }
-                if c.slur_end {
-                    // An end with no start on this system came from the one before.
-                    if open.is_some() || continued {
-                        out.extend(self.slur(row, voice, open, Some((u, i)), xs));
-                    }
-                    open = None;
-                    continued = false;
-                }
-                if c.slur_start {
-                    open = Some((u, i));
-                    continued = false;
-                }
             }
         }
-        if open.is_some() {
-            out.extend(self.slur(row, voice, open, None, xs));
+        let first = self.units[0].measure;
+        let last = &self.units[self.units.len() - 1];
+        let end = last.measure + last.eng.span;
+        let find = |(measure, at): (usize, Frac)| {
+            let u = self.unit_of(measure)?;
+            chords(u).find(|(_, c)| c.at == at).map(|(i, _)| (u, i))
+        };
+        let mine = arcs.iter().filter(|a| (a.staff, a.voice) == (self.staves[row], voice));
+        let drawn = out.len();
+        for a in mine.filter(|a| a.from.0 < end && a.to.0 >= first) {
+            let ends = [a.from, a.to].map(|m| if (first..end).contains(&m.0) { find(m).map(Some) } else { Some(None) });
+            let [Some(from), Some(to)] = ends else { continue };
+            let inner = if a.phrase { &out[drawn..] } else { &[] };
+            let s = self.slur(row, voice, from, to, xs, inner);
+            out.extend(s);
         }
     }
 
@@ -819,6 +838,7 @@ impl Line<'_> {
         from: Option<(usize, usize)>,
         to: Option<(usize, usize)>,
         xs: &[Vec<f32>],
+        inner: &[Slur],
     ) -> Option<Slur> {
         let (a, b) = (from.unwrap_or((0, 0)), to.unwrap_or((self.units.len() - 1, usize::MAX)));
         let mut under: Vec<(f32, &Chord)> = Vec::new();
@@ -836,9 +856,16 @@ impl Line<'_> {
         let both = self.units[a.0].eng.staves[row].chords.iter().any(|c| c.voice != voice);
         let over = if both { voice == 0 } else { under.iter().any(|(_, c)| !c.up) };
         let edge = |c: &Chord| if over { c.top() - 0.4 } else { c.bottom() + 0.4 };
+        let sign = if over { -1.0 } else { 1.0 };
         let start = if from.is_some() { pt(f.0, edge(f.1)) } else { pt(self.x[0] + self.units[0].eng.lead - 1.5, edge(f.1)) };
         let end = if to.is_some() { pt(l.0, edge(l.1)) } else { pt(self.x[self.x.len() - 1] - 0.4, edge(l.1)) };
-        let sign = if over { -1.0 } else { 1.0 };
+        // Beyond the ends of slurs beneath it, where they share a note.
+        let clear = |p: Pt| {
+            let ends = inner.iter().flat_map(|s| [s.curve[0], s.curve[3]]).filter(|q| (q.x - p.x).abs() < 0.5);
+            ends.fold(p, |p, q| if (q.y - p.y).abs() < 1.0 { pt(p.x, q.y + sign * 0.9) } else { p })
+        };
+        let (start, end) = (clear(start), clear(end));
+        let arches: Vec<Pt> = inner.iter().flat_map(|s| (0..=8).map(|i| bezier(&s.curve, i as f32 / 8.0))).collect();
         let w = end.x - start.x;
         let mut h = (0.8 + w * 0.09).min(4.0);
         let curve = |h: f32| {
@@ -850,6 +877,9 @@ impl Line<'_> {
             let hits = under.iter().chain(&small).any(|(x, c)| {
                 let t = ((x - start.x) / w.max(0.1)).clamp(0.0, 1.0);
                 t > 0.02 && t < 0.98 && (bezier(&p, t).y - edge(c)) * sign < 0.0
+            });
+            let hits = hits || arches.iter().filter(|q| q.x > start.x + 0.5 && q.x < end.x - 0.5).any(|q| {
+                (bezier(&p, (q.x - start.x) / w.max(0.1)).y - q.y) * sign < 0.6
             });
             if !hits {
                 break;

@@ -1002,3 +1002,44 @@ fn the_mix_is_saved_but_is_no_edit() {
     doc.undo();
     assert!(show(&doc, V1, 0) == "-" && doc.score().parts[0].mix.loudness == -6);
 }
+
+#[test]
+fn a_slur_over_others_is_a_phrase_mark() {
+    let mut doc = doc(2, (4, 4));
+    doc.edit(|t| {
+        for measure in 0..2 {
+            for i in 0..4 {
+                t.enter(at(measure, i, 4), d("1/4"), &[p("C5")]);
+            }
+        }
+    });
+    let slurs = |doc: &Document| [false, true].map(|phrase| {
+        let beat = |p: Place| p.0 as i64 * 4 + (p.1 * Frac::new(4, 1)).num();
+        doc.score().slurs(V1, 0, phrase).into_iter().map(|(a, b)| (beat(a), beat(b))).collect::<Vec<_>>()
+    });
+    let toggle = |doc: &mut Document, a: i64, b: i64| {
+        let beat = |i: i64| at((i / 4) as usize, i % 4, 4);
+        doc.edit(|t| t.toggle_slur(beat(a), beat(b)))
+    };
+    // Two that meet, and one over both.
+    for (a, b) in [(0, 2), (2, 3), (0, 5)] {
+        assert!(toggle(&mut doc, a, b));
+    }
+    assert_eq!(slurs(&doc), [vec![(0, 2), (2, 3)], vec![(0, 5)]]);
+    assert!(!toggle(&mut doc, 0, 3), "a third over the first two");
+    assert_eq!(slurs(&doc), [vec![(0, 2), (2, 3)], vec![(0, 5)]]);
+    // Each can be taken away by itself.
+    assert!(toggle(&mut doc, 0, 2) && toggle(&mut doc, 2, 3));
+    assert_eq!(slurs(&doc), [vec![], vec![(0, 5)]]);
+    assert!(toggle(&mut doc, 0, 5));
+    // One written inside another goes beneath it.
+    assert!(toggle(&mut doc, 0, 5) && toggle(&mut doc, 1, 2) && toggle(&mut doc, 4, 7));
+    assert_eq!(slurs(&doc)[1], [(0, 5)]);
+    assert_eq!(slurs(&doc)[0], [(1, 2), (4, 7)]);
+    let saved = to_json(doc.score());
+    assert_eq!(&from_json(&saved).unwrap(), doc.score());
+    // A start left without its end doesn't take the end of a new one.
+    doc.edit(|t| t.delete(at(0, 2, 4)));
+    assert!(toggle(&mut doc, 0, 3));
+    assert_eq!(slurs(&doc)[0], [(0, 3), (4, 7)]);
+}

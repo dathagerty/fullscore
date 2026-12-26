@@ -37,7 +37,8 @@ Version 2 added `directions`, `tremolo` and `alternate`. Version 3 added repeats
 instruments, and the `percussion` clef. Version 6 added `ornament`, `arpeggio` and `gliss` to
 events, and the last four `artics`. Version 7 added `clefs` to a staff's measures. Version 8 added `lyrics` to
 events, and note values below `1/64`. Version 9 added `changes` to a part. Version 10 added dynamics among a
-staff's `directions`, and `n`, `pppp`, `ffff`, `sfp`, `sffz`, `fz`, `rf` and `rfz`, and `mix` to a part. Older files are valid version 10 files without them.
+staff's `directions`, and `n`, `pppp`, `ffff`, `sfp`, `sffz`, `fz`, `rf` and `rfz`, `phrase_start` and `phrase_end`,
+and `mix` to a part. Older files are valid version 10 files without them.
 
 `style`, beside `header`, says how the score looks. Its only field is `hide_empty`: when true, printed pages leave out
 instruments that rest for a whole system, but for the first system. It changes no music, so it needed no new version:
@@ -110,6 +111,7 @@ and lasts until the next. Changes inside the measure are in `clefs`, a list in t
 | `artics` | Any of `staccato`, `tenuto`, `accent`, `marcato`, `fermata`, `harmonic`, `up-bow`, `down-bow`, `breath`. A breath follows the note. |
 | `dynamic` | `n` (nothing), `pppp` to `ffff`, `fp`, `sfp`, `sf`, `sfz`, `sffz`, `fz`, `rf` or `rfz`, taking effect here. |
 | `slur_start`, `slur_end` | A slur starts or ends here. |
+| `phrase_start`, `phrase_end` | A second slur that lies over or across the others, such as a phrase mark, starts or ends here. |
 | `tremolo` | Strokes through the stem, 1 to 5. |
 | `alternate` | Pitches that `notes` alternates with, in a tremolo between two notes. `dur` is then the length of the whole tremolo, and both sides are written with that value. Needs a `tremolo`. |
 | `before`, `after` | Grace notes leading to this note, and leading away from it, as at the end of a trill. Rests have none. |

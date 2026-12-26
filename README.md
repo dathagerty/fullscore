@@ -13,7 +13,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Transposing instruments, stored at sounding pitch and shown as each player reads them, or all at concert pitch.
 - Touch entry: press the staff, slide to the pitch under a magnifier, lift to write. A second finger cancels and pans or
   pinches instead.
-- Keyboard and on-screen piano entry. Two voices per staff, chords, ties, slurs, any tuplet, dynamics, articulations.
+- Keyboard and on-screen piano entry. Two voices per staff, chords, ties, slurs and phrase marks over them, any tuplet, dynamics, articulations.
 - Hairpins, playing instructions and expression text over any selection, on every selected staff that plays; tremolos on one
   note or between two.
 - Trills, with a line that follows the note through ties and over systems, short trills, mordents and turns, with

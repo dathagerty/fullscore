@@ -538,6 +538,8 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             artics: if second { vec![] } else { e.artics.clone() },
             slur_start: e.slur_start && !second,
             slur_end: e.slur_end && second == pair,
+            phrase_start: e.phrase_start && !second,
+            phrase_end: e.phrase_end && second == pair,
             ..Event::rest(e.dur)
         };
         let edge = Edge { start: edge.start && !second, stop: edge.stop && second == pair };
@@ -554,7 +556,7 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         let trill = trill.flatten().filter(|t| t.0 || t.1);
         let spread = e.arpeggio.is_some() && !second;
         let marked = graced || slides || spread || trill.is_some() || first
-            && (!shown.artics.is_empty() || shown.slur_start || shown.slur_end || edge.start || edge.stop || e.tremolo > 0);
+            && (!shown.artics.is_empty() || shown.slur_start || shown.slur_end || shown.phrase_start || shown.phrase_end || edge.start || edge.stop || e.tremolo > 0);
         if stop || start || marked {
             x.open("notations");
             if stop {
@@ -780,12 +782,12 @@ fn graces(e: &Event, after: bool, pen: &Pen, voice: usize, staff: Option<usize>,
 }
 
 fn notations(e: &Event, voice: usize, edge: &Edge, x: &mut Xml) {
-    let number = voice + 1;
-    if e.slur_end {
-        x.line(&format!("<slur type=\"stop\" number=\"{number}\"/>"));
-    }
-    if e.slur_start {
-        x.line(&format!("<slur type=\"start\" number=\"{number}\"/>"));
+    // Those of grace notes have the numbers between.
+    for (phrase, number) in [(false, voice + 1), (true, 2 * VOICES + voice + 1)] {
+        let (start, end) = e.slur_ends(phrase);
+        for kind in [end.then_some("stop"), start.then_some("start")].into_iter().flatten() {
+            x.line(&format!("<slur type=\"{kind}\" number=\"{number}\"/>"));
+        }
     }
     if edge.start {
         x.line("<tuplet type=\"start\"/>");

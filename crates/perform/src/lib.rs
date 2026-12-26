@@ -432,17 +432,22 @@ fn tied_from(before: &Placed, here: &Placed, n: &score::Note) -> bool {
         && before.e.notes.iter().any(|x| x.tie && x.pitch == n.pitch)
 }
 
-/// Which events are joined to the next by a slur. The last under one is let go like any other. A
-/// slur whose end is not played, because a repeat went elsewhere, joins nothing.
+/// Which events are joined to the next by a slur. The last under one is let go like any other, even
+/// under a phrase mark that goes on. A slur whose end is not played, because a repeat went
+/// elsewhere, joins nothing.
 fn slurred(line: &[Placed]) -> Vec<bool> {
     let mut out = vec![false; line.len()];
-    let mut open = None;
-    for (i, p) in line.iter().enumerate() {
-        if p.e.slur_end && let Some(from) = open.take() {
-            out[from..i].fill(true);
-        }
-        if p.e.slur_start {
-            open = Some(i);
+    for phrase in [true, false] {
+        let mut open = None;
+        for (i, p) in line.iter().enumerate() {
+            let (start, end) = p.e.slur_ends(phrase);
+            if end && let Some(from) = open.take() {
+                out[from..i].fill(true);
+                out[i] &= phrase;
+            }
+            if start {
+                open = Some(i);
+            }
         }
     }
     out

@@ -63,8 +63,6 @@ pub struct Chord {
     pub other: Option<Box<Chord>>,
     /// Which way stems point, or would.
     pub up: bool,
-    pub slur_start: bool,
-    pub slur_end: bool,
     pub left: f32,
     pub right: f32,
     /// The ornament over the note, with the alterations it shows as written.
@@ -775,8 +773,6 @@ fn chord(
         tremolo: e.tremolo,
         other: None,
         up: voice == 0,
-        slur_start: e.slur_start,
-        slur_end: e.slur_end,
         left: 0.0,
         right: HEAD,
         ornament: e.ornament.map(|o| written(o, e, r.to_written)),

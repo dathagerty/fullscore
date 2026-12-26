@@ -597,6 +597,11 @@ pub struct Event {
     pub slur_start: bool,
     #[serde(default, skip_serializing_if = "is_default")]
     pub slur_end: bool,
+    /// A second slur over or across the others, such as a phrase mark.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub phrase_start: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub phrase_end: bool,
     /// Tremolo strokes, on top of any flags or beams.
     #[serde(default, skip_serializing_if = "is_default")]
     pub tremolo: u8,
@@ -635,6 +640,8 @@ impl Event {
             dynamic: None,
             slur_start: false,
             slur_end: false,
+            phrase_start: false,
+            phrase_end: false,
             tremolo: 0,
             alternate: vec![],
             before: Graces::default(),
@@ -644,6 +651,13 @@ impl Event {
             gliss: false,
             lyrics: vec![],
         }
+    }
+    /// Whether a slur starts here and whether one ends, among the usual ones or the phrase marks.
+    pub fn slur_ends(&self, phrase: bool) -> (bool, bool) {
+        if phrase { (self.phrase_start, self.phrase_end) } else { (self.slur_start, self.slur_end) }
+    }
+    pub fn slur_ends_mut(&mut self, phrase: bool) -> (&mut bool, &mut bool) {
+        if phrase { (&mut self.phrase_start, &mut self.phrase_end) } else { (&mut self.slur_start, &mut self.slur_end) }
     }
     pub fn syllable(&self, verse: u8) -> Option<&Syllable> {
         self.lyrics.iter().find(|s| s.verse == verse)
@@ -715,6 +729,9 @@ pub struct Loc {
     pub at: Frac,
 }
 
+/// A measure, and how far into it.
+pub type Place = (usize, Frac);
+
 impl Score {
     /// How loud a part is to be heard, 1 being as usual and 0 silent.
     pub fn gain(&self, part: usize) -> f32 {
@@ -765,6 +782,23 @@ impl Score {
         }
         let e = self.voice(loc.staff, measure, loc.voice).first()?;
         Some((Loc { measure, at: Frac::ZERO, ..loc }, e))
+    }
+    /// The slurs of a voice, or its phrase marks, by the notes at both ends. No two overlap.
+    pub fn slurs(&self, staff: StaffId, voice: usize, phrase: bool) -> Vec<(Place, Place)> {
+        let mut out = Vec::new();
+        let mut open = None;
+        for measure in 0..self.measures.len() {
+            for (at, e) in with_onsets(self.voice(staff, measure, voice)) {
+                let (start, end) = e.slur_ends(phrase);
+                if end {
+                    out.extend(open.take().map(|from| (from, (measure, at))));
+                }
+                if start {
+                    open = Some((measure, at));
+                }
+            }
+        }
+        out
     }
     /// The event before the one at `loc` in the same voice, crossing barlines.
     pub fn previous_event(&self, loc: Loc) -> Option<(Loc, &Event)> {

@@ -1115,6 +1115,7 @@ impl<'a> Reader<'a> {
                     a.event.alternate = std::mem::take(&mut r.event.notes);
                     a.event.notes.iter_mut().chain(&mut a.event.alternate).for_each(|n| n.tie = false);
                     a.event.slur_end |= r.event.slur_end;
+                    a.event.phrase_end |= r.event.phrase_end;
                     a.event.gliss = r.event.gliss;
                     let between = [std::mem::take(&mut a.event.after), std::mem::take(&mut r.event.before)];
                     between.iter().flat_map(|g| &g.notes).for_each(|_| self.lose("grace notes inside tremolos"));
@@ -1187,21 +1188,31 @@ impl<'a> Reader<'a> {
         });
         // The same one again is for another note of the chord.
         slurs.dedup();
-        let mut last: Option<Spot> = None;
-        for (from, to) in slurs {
-            let same = (from.2, &from.3) == (to.2, &to.3);
-            let clear = last.as_ref().is_none_or(|l| (l.2, &l.3) != (from.2, &from.3) || (l.0, l.1) <= (from.0, from.1));
-            if !same || !clear {
-                self.lose(if same { "slurs inside or across longer ones" } else { "slurs from one voice to another" });
+        // Where the last slur and the last phrase mark of a voice end.
+        let mut last: [Option<Spot>; 2] = [None, None];
+        let voice = |s: &Spot| (s.2, s.3.clone());
+        let time = |s: &Spot| (s.0, s.1);
+        for (i, (from, to)) in slurs.iter().enumerate() {
+            if voice(from) != voice(to) {
+                self.lose("slurs from one voice to another");
                 continue;
             }
-            for (spot, start) in [(&from, true), (&to, false)] {
+            // One that lies over others is best made a phrase mark.
+            let over = slurs[i + 1..].iter().take_while(|s| voice(&s.0) == voice(from) && time(&s.0) < time(to));
+            let over = over.filter(|s| voice(&s.1) == voice(from)).count() > 0;
+            let free = |phrase: &bool| last[usize::from(*phrase)].as_ref().is_none_or(|l| voice(l) != voice(from) || time(l) <= time(from));
+            let Some(phrase) = [over, !over].into_iter().find(free) else {
+                self.lose("slurs inside two others");
+                continue;
+            };
+            for (spot, start) in [(from, true), (to, false)] {
                 let list = bars.get_mut(spot.0).and_then(|b| b.get_mut(&(spot.2, spot.3.clone())));
                 if let Some(r) = list.and_then(|l| l.iter_mut().find(|r| r.at == spot.1)) {
-                    if start { r.event.slur_start = true } else { r.event.slur_end = true }
+                    let (starts, ends) = r.event.slur_ends_mut(phrase);
+                    if start { *starts = true } else { *ends = true }
                 }
             }
-            last = Some(to);
+            last[usize::from(phrase)] = Some(to.clone());
         }
     }
 
@@ -1312,6 +1323,8 @@ impl<'a> Reader<'a> {
                 if i == 0 {
                     e.slur_start = r.event.slur_start;
                     e.slur_end = r.event.slur_end;
+                    e.phrase_start = r.event.phrase_start;
+                    e.phrase_end = r.event.phrase_end;
                     e.before = r.event.before.clone();
                     e.lyrics = r.event.lyrics.clone();
                 }

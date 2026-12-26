@@ -188,6 +188,33 @@ fn slurs_of_two_voices_with_the_same_number_are_told_apart() {
 }
 
 #[test]
+fn slurs_inside_and_across_others_are_kept() {
+    let slur = |kinds: &[(&str, u8)]| {
+        let all: String = kinds.iter().map(|(t, n)| format!("<slur number=\"{n}\" type=\"{t}\"/>")).collect();
+        format!("<notations>{all}</notations>")
+    };
+    let read = |marks: [&[(&str, u8)]; 4]| {
+        let notes: String = marks.iter().map(|m| note("C", 2, "quarter", &slur(m))).collect();
+        from_musicxml(doc(&format!("<measure number=\"1\">{START}{notes}</measure>")).as_bytes()).unwrap()
+    };
+    let staff = StaffId { part: 0, staff: 0 };
+    let all = |i: &Import| {
+        let beat = |p: Place| (p.1 * Frac::new(4, 1)).num();
+        [false, true].map(|phrase| i.score.slurs(staff, 0, phrase).into_iter().map(|(a, b)| (beat(a), beat(b))).collect::<Vec<_>>())
+    };
+    let inside = read([&[("start", 1), ("start", 2)], &[("stop", 2), ("start", 2)], &[("stop", 2)], &[("stop", 1)]]);
+    assert_eq!(all(&inside), [vec![(0, 1), (1, 2)], vec![(0, 3)]]);
+    let across = read([&[("start", 1)], &[("start", 2)], &[("stop", 1)], &[("stop", 2)]]);
+    assert_eq!(all(&across), [vec![(1, 3)], vec![(0, 2)]]);
+    for i in [&inside, &across] {
+        assert_eq!(i.lost, Vec::<String>::new());
+        assert_eq!(back(&i.score).score, i.score);
+    }
+    let three = read([&[("start", 1), ("start", 2), ("start", 3)], &[("stop", 3)], &[("stop", 2)], &[("stop", 1)]]);
+    assert_eq!(three.lost, ["slurs inside two others (1)"]);
+}
+
+#[test]
 fn hairpins_written_twice_or_overlapping_are_sorted_out() {
     let wedge = |t: &str| format!("<direction><direction-type><wedge type=\"{t}\"/></direction-type></direction>");
     let back = "<backup><duration>8</duration></backup>";

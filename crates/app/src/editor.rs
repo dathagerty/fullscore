@@ -1161,7 +1161,7 @@ impl Editor {
             }
         };
         if !self.edit(|t| t.toggle_slur(from, to)) {
-            self.notice = Some("A slur needs a note at each end.".into());
+            self.notice = Some("A slur needs a note at each end, and no more than two can lie over each other.".into());
         }
     }
 

@@ -278,6 +278,36 @@ fn a_hairpin_stops_short_of_dynamics_and_goes_on_over_a_system_break() {
 }
 
 #[test]
+fn slurs_go_on_through_systems_and_phrase_marks_clear_them() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 6, TimeSig::new(4, 4), Key::new(0)));
+    let at = |measure, n| Loc { staff: StaffId { part: 0, staff: 0 }, measure, voice: 0, at: Frac::new(n, 4) };
+    doc.edit(|t| {
+        for measure in 0..6 {
+            for n in 0..4 {
+                t.enter(at(measure, n), Dur::new(Base::Quarter), &["C6".parse().unwrap()]);
+            }
+        }
+        t.toggle_slur(at(0, 0), at(0, 1));
+        t.toggle_slur(at(0, 2), at(0, 3));
+        t.toggle_slur(at(0, 0), at(5, 3));
+    });
+    let curves = |flow| {
+        let scene = Engraver::default().layout(&doc, &full(&doc), flow).draw(doc.score(), Rect::EVERYTHING);
+        let all = scene.items.iter().filter_map(|i| if let Shape::Curve { p, .. } = i.shape { Some(p) } else { None });
+        all.collect::<Vec<_>>()
+    };
+    let one = curves(Flow::Continuous);
+    assert_eq!(one.len(), 3);
+    // Up is less. The phrase mark is over both ends of the slurs beneath it.
+    let (first, phrase) = (one[0], one[2]);
+    assert!(phrase[0].y < first[0].y - 0.5 && phrase[1].y < first[1].y);
+    // A part of it on every system, also on those where it neither starts nor ends.
+    let systems = Engraver::default().layout(&doc, &full(&doc), Flow::Wrapped { width: 40.0 }).systems();
+    assert!(systems > 2);
+    assert_eq!(curves(Flow::Wrapped { width: 40.0 }).len(), 2 + systems);
+}
+
+#[test]
 fn dynamics_during_a_note_or_rest_have_room_and_can_be_touched() {
     let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
     let v = StaffId { part: 0, staff: 0 };

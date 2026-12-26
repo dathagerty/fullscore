@@ -140,6 +140,19 @@ fn sudden_accents_pass_and_forte_piano_drops() {
 }
 
 #[test]
+fn under_a_phrase_mark_each_slur_still_ends() {
+    let mut doc = blank(&["violin"], 1);
+    write(&mut doc, 0, &[("C5", "1/4"), ("D5", "1/4"), ("E5", "1/4"), ("F5", "1/4")]);
+    doc.edit(|t| {
+        t.toggle_slur(loc(0, 0, f(0, 1)), loc(0, 0, f(1, 4)));
+        t.toggle_slur(loc(0, 0, f(0, 1)), loc(0, 0, f(3, 4)));
+    });
+    let p = Performance::new(doc.score());
+    let joined: Vec<bool> = p.notes.windows(2).map(|n| n[0].end > n[1].start).collect();
+    assert_eq!(joined, [true, false, true]);
+}
+
+#[test]
 fn a_held_note_changes_loudness_on_a_later_beat() {
     let mut doc = blank(&["flute"], 2);
     write(&mut doc, 0, &[("C5", "1/1"), ("C5", "1/1")]);

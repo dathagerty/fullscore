@@ -63,6 +63,8 @@ fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
             p.dur = dur;
             p.slur_start &= first;
             p.slur_end &= last;
+            p.phrase_start &= first;
+            p.phrase_end &= last;
             p.artics.retain(|a| if a.ends() { last } else { first });
             p.gliss &= last;
             if !first {
@@ -436,6 +438,8 @@ impl Tx<'_> {
             e.dynamic = old.dynamic;
             e.slur_start = old.slur_start;
             e.slur_end = old.slur_end;
+            e.phrase_start = old.phrase_start;
+            e.phrase_end = old.phrase_end;
             e.lyrics = old.lyrics;
         })
     }
@@ -554,18 +558,49 @@ impl Tx<'_> {
         self.modify(loc, |e| e.notes.iter_mut().filter(|n| n.pitch == pitch).for_each(|n| n.tie = !n.tie))
     }
 
-    /// Slurs from one event to a later one in the same voice, or removes that slur.
+    /// Slurs from one event to a later one in the same voice, or removes that slur. Where it lies
+    /// over or across others it becomes a phrase mark. Fails if there would be three on one note.
     pub fn toggle_slur(&mut self, from: Loc, to: Loc) -> bool {
         let sounding = |l: Loc| self.score.event(l).is_some_and(|e| !e.is_rest());
         let ordered = (from.measure, from.at) < (to.measure, to.at);
         if from.staff != to.staff || from.voice != to.voice || !ordered || !sounding(from) || !sounding(to) {
             return false;
         }
-        let on = |s: &Score| {
-            s.event(from).is_some_and(|e| e.slur_start) && s.event(to).is_some_and(|e| e.slur_end)
-        };
-        let add = !on(self.score);
-        self.modify(from, |e| e.slur_start = add) && self.modify(to, |e| e.slur_end = add)
+        let new = ((from.measure, from.at), (to.measure, to.at));
+        let place = |(measure, at): Place| Loc { measure, at, ..from };
+        let all = [false, true].map(|phrase| self.score.slurs(from.staff, from.voice, phrase));
+        if let Some(level) = all.iter().position(|a| a.contains(&new)) {
+            self.set_slur((from, to), level == 1, false);
+            return true;
+        }
+        let crossed = all.map(|a| a.into_iter().filter(|s| s.0 < new.1 && s.1 > new.0).collect::<Vec<_>>());
+        match crossed {
+            [low, _] if low.is_empty() => self.set_slur((from, to), false, true),
+            [_, high] if !high.is_empty() => return false,
+            // A smaller one goes beneath the one that is there.
+            [low, _] if low.len() == 1 && low[0].0 <= new.0 && new.1 <= low[0].1 => {
+                let old = (place(low[0].0), place(low[0].1));
+                self.set_slur(old, false, false);
+                self.set_slur(old, true, true);
+                self.set_slur((from, to), false, true);
+            }
+            _ => self.set_slur((from, to), true, true),
+        }
+        true
+    }
+
+    /// Draws or takes away one slur. Ends in between that belong to none are cleared, or they
+    /// would become its own.
+    fn set_slur(&mut self, (from, to): (Loc, Loc), phrase: bool, on: bool) {
+        self.modify(from, |e| *e.slur_ends_mut(phrase).0 = on);
+        self.modify(to, |e| *e.slur_ends_mut(phrase).1 = on);
+        let mut at = from;
+        while let Some((next, e)) = self.score.next_event(at).filter(|n| (n.0.measure, n.0.at) < (to.measure, to.at)) {
+            if e.slur_ends(phrase) != (false, false) {
+                self.modify(next, |e| (*e.slur_ends_mut(phrase).0, *e.slur_ends_mut(phrase).1) = (false, false));
+            }
+            at = next;
+        }
     }
 
     /// Puts strokes through a note's stem, or takes them off with 0.
@@ -600,7 +635,7 @@ impl Tx<'_> {
         if a.dur.tuplet.is_some() || decompose(loc.at, whole, time, None).is_empty() {
             return false;
         }
-        let mut e = Event { dur, tremolo: strokes.clamp(1, MAX_STROKES), slur_end: a.slur_end || b.slur_end, after: b.after, gliss: b.gliss, ..a };
+        let mut e = Event { dur, tremolo: strokes.clamp(1, MAX_STROKES), slur_end: a.slur_end || b.slur_end, phrase_end: a.phrase_end || b.phrase_end, after: b.after, gliss: b.gliss, ..a };
         e.notes.iter_mut().for_each(|n| n.tie = false);
         e.alternate = b.notes.iter().map(|n| Note::new(n.pitch)).collect();
         self.splice(loc, whole, vec![e])
@@ -611,8 +646,8 @@ impl Tx<'_> {
         let Some(e) = self.score.event(loc).cloned().filter(|e| !e.alternate.is_empty()) else { return false };
         let len = e.dur.len();
         let Some(dur) = Dur::exactly(len / Frac::new(2, 1), None) else { return false };
-        let second = Event { slur_end: e.slur_end, after: e.after.clone(), gliss: e.gliss, ..Event::chord(dur, e.alternate.clone()) };
-        let first = Event { dur, tremolo: 0, alternate: vec![], slur_end: false, after: Graces::default(), gliss: false, ..e };
+        let second = Event { slur_end: e.slur_end, phrase_end: e.phrase_end, after: e.after.clone(), gliss: e.gliss, ..Event::chord(dur, e.alternate.clone()) };
+        let first = Event { dur, tremolo: 0, alternate: vec![], slur_end: false, phrase_end: false, after: Graces::default(), gliss: false, ..e };
         self.splice(loc, len, vec![first, second])
     }
 
@@ -1137,6 +1172,8 @@ fn strip(e: &mut Event) {
     e.artics.clear();
     e.slur_start = false;
     e.slur_end = false;
+    e.phrase_start = false;
+    e.phrase_end = false;
     e.tremolo = 0;
     e.alternate.clear();
     e.before = Graces::default();
