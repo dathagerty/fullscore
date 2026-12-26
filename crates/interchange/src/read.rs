@@ -155,9 +155,66 @@ type Spot = (usize, Frac, usize, String);
 #[derive(Default)]
 struct PartState {
     divisions: i64,
+    clock: Clock,
     transposition: Interval,
     fifths: i8,
     clefs: BTreeMap<usize, Clef>,
+}
+
+/// The shortest note, of which measures are made up.
+fn grid() -> Frac {
+    Frac::new(1, 64)
+}
+
+/// The time in the measure being read.
+///
+/// Files count time in whole units, so a triplet in units of 1/1024 is written 341, 342, 341. The
+/// count is kept to follow the file's moves back and forth, beside the time it stands for.
+#[derive(Default)]
+struct Clock {
+    at: Frac,
+    count: Frac,
+    /// The time every count reached so far stands for.
+    known: BTreeMap<Frac, Frac>,
+}
+
+impl Clock {
+    /// Goes on by a counted length, or by the exact one it stands for.
+    fn go(&mut self, counted: Frac, exact: Option<Frac>) {
+        self.known.entry(self.count).or_insert(self.at);
+        self.count += counted;
+        self.at = match exact {
+            // Do not let fractions grow without end in a file that makes no sense.
+            Some(len) if (self.at + len).den() <= 1 << 24 => self.at + len,
+            _ => self.time_of(self.count, self.at + counted),
+        };
+    }
+
+    fn back(&mut self, counted: Frac) {
+        self.known.entry(self.count).or_insert(self.at);
+        let count = (self.count - counted).max(Frac::ZERO);
+        self.at = self.time_of(count, self.at - counted);
+        self.count = count;
+    }
+
+    /// The time at a distance from here, which may be negative.
+    fn beside(&self, counted: Frac) -> Frac {
+        let count = self.count + counted;
+        if counted.is_zero() {
+            self.at
+        } else if count <= Frac::ZERO {
+            Frac::ZERO
+        } else {
+            self.time_of(count, self.at + counted)
+        }
+    }
+
+    /// The time a count stands for, where `near` is that time if nothing on the way was rounded.
+    fn time_of(&self, count: Frac, near: Frac) -> Frac {
+        let plain = |f: &Frac| f.is_multiple_of(grid());
+        let known = self.known.get(&count).copied();
+        known.or_else(|| [near, count].into_iter().find(plain)).unwrap_or(count)
+    }
 }
 
 struct Reader<'a> {
@@ -228,7 +285,7 @@ impl<'a> Reader<'a> {
             let mut st = PartState { divisions: 1, ..Default::default() };
             for (m, node) in part.iter().enumerate() {
                 implicit[m] |= node.attribute("implicit") == Some("yes");
-                let mut at = Frac::ZERO;
+                st.clock = Clock::default();
                 for n in node.children() {
                     if n.has_tag_name("attributes") {
                         attributes(n, &mut st);
@@ -247,8 +304,8 @@ impl<'a> Reader<'a> {
                             }
                         }
                     }
-                    at = advance(n, at, &st);
-                    lens[m] = lens[m].max(at);
+                    advance(n, &mut st);
+                    lens[m] = lens[m].max(st.clock.at);
                 }
             }
         }
@@ -261,9 +318,9 @@ impl<'a> Reader<'a> {
                 let (len, full) = (lens[m], info.time.len());
                 if len > full {
                     // Overfull: lengthen the measure rather than lose notes.
-                    let grid = Frac::new(1, 64);
-                    i.actual = Some(if len.is_dyadic() { len } else { len.floor_to(grid) + grid });
-                } else if len < full && len > Frac::ZERO && len.is_dyadic() && (implicit[m] || m == 0 || self.parts.len() > 1) {
+                    let whole = len.floor_to(grid());
+                    i.actual = Some(if whole == len { len } else { whole + grid() });
+                } else if len < full && len > Frac::ZERO && len.is_multiple_of(grid()) && (implicit[m] || m == 0 || self.parts.len() > 1) {
                     i.actual = Some(len);
                 }
                 i
@@ -324,7 +381,8 @@ impl<'a> Reader<'a> {
         for (m, node) in nodes.iter().enumerate() {
             let mut bar: BTreeMap<(usize, String), Vec<Raw>> = BTreeMap::new();
             let full = score.measures[m].len();
-            let (mut at, mut last) = (Frac::ZERO, Frac::ZERO);
+            st.clock = Clock::default();
+            let mut last = Frac::ZERO;
             // A change stated part-way through the previous measure takes effect here.
             for (s, c) in &st.clefs {
                 if clefs.get(s) != Some(c) && *s <= staves && m > 0 {
@@ -333,6 +391,7 @@ impl<'a> Reader<'a> {
             }
             clefs = st.clefs.clone();
             for n in node.children() {
+                let at = st.clock.at;
                 match n.tag_name().name() {
                     "attributes" => {
                         let before = st.transposition;
@@ -365,8 +424,8 @@ impl<'a> Reader<'a> {
                     "figured-bass" => self.lose("figured bass figures"),
                     _ => {}
                 }
-                at = advance(n, at, &st);
-                if at.den() > 1 << 24 {
+                advance(n, &mut st);
+                if st.clock.at.den() > 1 << 24 {
                     return Err(bad(format!("measure {} has impossible rhythms", m + 1)));
                 }
             }
@@ -401,10 +460,11 @@ impl<'a> Reader<'a> {
             let pitch = self.pitch(n, st, part, m, score);
             return self.grace(n, g, pitch, (m, at, staff, voice), slurs);
         }
-        let len = length(n, st);
-        if len <= Frac::ZERO {
+        let counted = length(n, st);
+        if counted <= Frac::ZERO {
             return;
         }
+        let len = written(n, st).unwrap_or(counted);
         let pitch = self.pitch(n, st, part, m, score);
         let tie = all(n, "tie").any(|t| t.attribute("type") == Some("start"));
         let dur = duration(n).filter(|d| d.len() == len);
@@ -627,8 +687,8 @@ impl<'a> Reader<'a> {
         let offset = number(n, "offset").unwrap_or(0.0).clamp(-((1 << 24) as f64), (1 << 24) as f64);
         let offset = Frac::new(offset.round() as i64, st.divisions * 4);
         // Smaller than any note, it only nudges the symbol on the page.
-        let nudge = offset < Frac::new(1, 64) && offset > Frac::new(-1, 64);
-        let moment = (if nudge { at } else { at + offset }).max(Frac::ZERO).min(score.measures[m].len());
+        let nudge = offset < grid() && offset > Frac::ZERO - grid();
+        let moment = tidy(if nudge { at } else { st.clock.beside(offset) }).min(score.measures[m].len());
         let mut italic = false;
         let mut words = Vec::new();
         let mut quarters = None;
@@ -733,14 +793,14 @@ impl<'a> Reader<'a> {
             }
             self.lose("overlapping hairpins, shortened");
             if start < from {
-                let len = score.between(start, from);
+                let len = tidy(score.between(start, from)).max(grid());
                 let list = &mut score.parts[part].staves[staff.staff].measures[id.measure].directions;
                 list[id.index].kind = DirectionKind::Hairpin { shape: other, len };
             } else {
                 to = start;
             }
         }
-        let len = score.between(from, to);
+        let len = tidy(score.between(from, to));
         if len > Frac::ZERO {
             self.mark(from, staff, DirectionKind::Hairpin { shape, len }, score);
         }
@@ -1009,18 +1069,37 @@ fn spell(at: Frac, len: Frac, time: TimeSig) -> Option<Vec<Dur>> {
     (durs.iter().map(|d| d.len()).sum::<Frac>() == len).then_some(durs)
 }
 
+/// Simplifies the time or length of a mark if it is too fine for the file format to state.
+fn tidy(at: Frac) -> Frac {
+    if at.den() > 4096 { at.floor_to(grid()) } else { at }
+}
+
 fn length(n: Node, st: &PartState) -> Frac {
     let d = number(n, "duration").unwrap_or(0.0).clamp(0.0, (1 << 24) as f64);
     Frac::new(d.round() as i64, st.divisions * 4)
 }
 
-/// The time after an element, given the time before it.
-fn advance(n: Node, at: Frac, st: &PartState) -> Frac {
+/// The exact length of a note, if its value is not a whole number of units and the file had to
+/// round it.
+fn written(n: Node, st: &PartState) -> Option<Frac> {
+    let unit = Frac::new(1, st.divisions * 4);
+    let len = duration(n)?.len();
+    let counted = length(n, st);
+    let off = (len - counted).max(counted - len);
+    (!len.is_multiple_of(unit) && off < unit && off + off <= len).then_some(len)
+}
+
+/// Moves the time past an element.
+fn advance(n: Node, st: &mut PartState) {
+    let counted = length(n, st);
     match n.tag_name().name() {
-        "note" if child(n, "chord").is_none() && child(n, "grace").is_none() => at + length(n, st),
-        "forward" => at + length(n, st),
-        "backup" => (at - length(n, st)).max(Frac::ZERO),
-        _ => at,
+        "note" if child(n, "chord").is_none() && child(n, "grace").is_none() => {
+            let exact = written(n, st);
+            st.clock.go(counted, exact);
+        }
+        "forward" => st.clock.go(counted, None),
+        "backup" => st.clock.back(counted),
+        _ => {}
     }
 }
 

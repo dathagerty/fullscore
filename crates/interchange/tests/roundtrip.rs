@@ -362,3 +362,59 @@ fn a_phrase_from_a_grace_note_is_kept() {
     assert!(v[0].before.slur && v[0].slur_start && v[1].slur_end);
     assert_eq!(i.lost, Vec::<String>::new());
 }
+
+/// A note of a tuplet, with the length the file counts for it.
+fn counted(step: &str, voice: u8, units: u32, kind: &str, tuplet: (u8, u8)) -> String {
+    format!(
+        "<note><pitch><step>{step}</step><octave>5</octave></pitch><duration>{units}</duration><voice>{voice}</voice><type>{kind}</type>\
+         <time-modification><actual-notes>{}</actual-notes><normal-notes>{}</normal-notes></time-modification></note>",
+        tuplet.0, tuplet.1
+    )
+}
+
+fn onsets(i: &Import, voice: usize) -> Vec<String> {
+    let v = &i.score.parts[0].staves[0].measures[0].voices[voice];
+    with_onsets(v).filter(|(_, e)| !e.is_rest()).map(|(at, _)| at.to_string()).collect()
+}
+
+#[test]
+fn tuplets_with_rounded_lengths_are_read_exactly() {
+    let start = START.replace("<divisions>2<", "<divisions>1024<");
+    let triplet = |voice, units: [u32; 3]| units.map(|u| counted("C", voice, u, "eighth", (3, 2))).concat();
+    let quarter = |voice: u8| note("D", 1024, "quarter", "").replace("<voice>1<", &format!("<voice>{voice}<"));
+    let move_by = |way: &str, units: u32| format!("<{way}><duration>{units}</duration></{way}>");
+    let hairpin = |kind: &str| format!("<direction><direction-type><wedge type=\"{kind}\"/></direction-type><offset>341</offset></direction>");
+    let inner = [
+        // The last does not make up for the others, so the count runs behind from here on.
+        triplet(1, [341, 341, 341]),
+        quarter(1),
+        hairpin("crescendo"),
+        triplet(1, [341, 342, 341]),
+        [205, 205, 204, 205, 205].map(|u| counted("E", 1, u, "16th", (5, 4))).concat(),
+        hairpin("stop"),
+        // The second voice begins after a triplet's rest that is only a move forward.
+        move_by("backup", 4095),
+        move_by("forward", 341),
+        counted("A", 2, 341, "eighth", (3, 2)),
+        counted("A", 2, 341, "eighth", (3, 2)),
+        quarter(2),
+    ]
+    .concat();
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{start}{inner}</measure>")).as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let first = ["0/1", "1/12", "1/6", "1/4", "1/2", "7/12", "2/3", "3/4", "4/5", "17/20", "9/10", "19/20"];
+    assert_eq!(onsets(&i, 0), first);
+    assert_eq!(onsets(&i, 1), ["1/12", "1/6", "1/4"]);
+    assert_eq!(i.score.measures[0].actual, None);
+    // What was read can also be saved.
+    assert!(from_json(&to_json(&i.score)).unwrap() == i.score);
+}
+
+#[test]
+fn a_length_the_file_could_have_stated_is_believed() {
+    // Two eighths swung by the file, and a whole rest that only means the measure.
+    let start = START.replace("<divisions>2<", "<divisions>24<");
+    let swung = [note("C", 16, "eighth", ""), note("D", 8, "eighth", ""), note("E", 72, "half", "<dot/>")].concat();
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{start}{swung}</measure>")).as_bytes()).unwrap();
+    assert_eq!(onsets(&i, 0), ["0/1", "1/6", "1/4"]);
+}
