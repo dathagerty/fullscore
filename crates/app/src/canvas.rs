@@ -45,6 +45,8 @@ pub struct Canvas {
     pub ranges: bool,
     /// Bring the cursor to the start of the window.
     pub go: bool,
+    /// The selected mark is to be opened, to change what it says.
+    pub opens: bool,
     /// Keep the playing position in view. Off once the user has moved it out.
     pub follow: bool,
     pub painter: Painter,
@@ -86,6 +88,7 @@ impl Default for Canvas {
             reveal: false,
             ranges: true,
             go: false,
+            opens: false,
             follow: false,
             painter: Painter::default(),
             mesh: None,
@@ -451,6 +454,7 @@ impl Canvas {
                 MarkId::Slur(id) => Selection::Slur(id),
                 MarkId::Heading(id) => Selection::Heading(id),
             };
+            self.opens = double;
         } else if let (None, Some((loc, verse))) = (hit, words) {
             // The first tap selects the note, and the next opens its words.
             if matches!(ed.selection, Selection::Note(e) if e.loc == loc) {
@@ -794,6 +798,9 @@ fn shortcut(ui: &Ui, ed: &mut Editor, canvas: &mut Canvas) {
             egui::Event::Paste(_) => ed.paste(),
             _ => {}
         }
+    }
+    if matches!(ed.selection, Selection::Heading(_) | Selection::Direction(_)) && hit(M::NONE, Key::Enter) {
+        canvas.opens = true;
     }
     if hit(M::NONE, Key::R) {
         ed.repeat();

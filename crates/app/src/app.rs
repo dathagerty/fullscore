@@ -93,6 +93,8 @@ enum Dialog {
     Pace { measure: usize, at: Frac, len: Frac, text: String, way: PaceWords, to: Option<f32>, old: bool },
     /// Paper for the full score or one part, and whether every part is to have the same.
     Pages { part: Option<usize>, pages: Pages, all: bool },
+    /// What a rehearsal mark says.
+    Rehearsal { measure: usize, text: String },
     /// Words for the selection: whether they are expression, and what they say.
     Words { expression: bool, text: String },
     /// The chord symbol at a place, as it is read there.
@@ -1073,6 +1075,61 @@ impl App {
         }
     }
 
+    fn edit_words(&mut self) {
+        let (expression, text) = match self.ed.selected_words() {
+            Some(DirectionKind::Expression(t)) => (true, t.clone()),
+            Some(DirectionKind::Technique(t)) => (false, t.clone()),
+            _ => (false, String::new()),
+        };
+        self.dialog = Dialog::Words { expression, text };
+    }
+
+    /// The tempo at a moment, or a new one.
+    fn edit_tempo(&mut self, measure: usize, at: Frac) {
+        let there = self.ed.score().measures[measure].paces().into_iter().filter(|t| t.at == at);
+        let old = there.map(|t| t.kind).find_map(|p| if let Pace::Mark(t) = p { Some(t) } else { None });
+        let t = old.unwrap_or(Tempo { text: String::new(), quarters: 100.0 });
+        self.dialog = Dialog::Tempo { measure, at, text: t.text, quarters: t.quarters };
+    }
+
+    /// The change of tempo at a moment, or a new one of some length.
+    fn edit_pace(&mut self, measure: usize, at: Frac, len: Frac) {
+        let (mut text, mut way, mut to, mut old) = ("rit.".to_string(), PaceWords::Slower, None, None);
+        for p in self.ed.score().measures[measure].paces().into_iter().filter(|t| t.at == at) {
+            match p.kind {
+                Pace::Back(t) => (text, way, old) = (t, PaceWords::Back, Some(len)),
+                Pace::Gradual(g) => (text, way, to, old) = (g.text, if g.faster { PaceWords::Faster } else { PaceWords::Slower }, g.to, Some(g.len)),
+                Pace::Mark(_) => {}
+            }
+        }
+        // One that is there keeps its length.
+        self.dialog = Dialog::Pace { measure, at, len: old.unwrap_or(len), text, way, to, old: old.is_some() };
+    }
+
+    fn edit_rehearsal(&mut self, measure: usize) {
+        let text = self.ed.score().measures[measure].rehearsal.clone().unwrap_or_default();
+        self.dialog = Dialog::Rehearsal { measure, text };
+    }
+
+    /// Lets what the selected mark says be changed, if it says anything.
+    fn open_mark(&mut self) {
+        match self.ed.selection {
+            Selection::Heading(HeadingId { measure, heading }) => match heading {
+                Heading::Rehearsal => self.edit_rehearsal(measure),
+                Heading::Tempo => self.edit_tempo(measure, Frac::ZERO),
+                Heading::Pace { at, .. } => {
+                    let paces = self.ed.score().measures[measure].paces();
+                    let mark = paces.iter().any(|t| Heading::of(t.at, &t.kind) == heading && matches!(t.kind, Pace::Mark(_)));
+                    if mark { self.edit_tempo(measure, at) } else { self.edit_pace(measure, at, Frac::new(1, 1)) }
+                }
+                _ => {}
+            },
+            Selection::Direction(_) if self.ed.selected_words().is_some() => self.edit_words(),
+            Selection::Direction(id) if matches!(self.ed.score().direction(id), Some(Direction { kind: DirectionKind::Chord(_), .. })) => self.chord_symbols(),
+            _ => {}
+        }
+    }
+
     fn words_menu(&mut self, ui: &mut Ui) {
         ui.set_max_width(300.0);
         if ui.add_enabled(self.ed.can_sing(), Button::new("Lyrics…")).on_hover_text("Words under the notes (Ctrl+L)").clicked() {
@@ -1100,14 +1157,8 @@ impl App {
             self.ed.pedal();
             ui.close();
         }
-        let words = self.ed.selected_words().cloned();
-        if ui.button(if words.is_some() { "Edit words…" } else { "Your own words…" }).clicked() {
-            let (expression, text) = match words {
-                Some(DirectionKind::Expression(t)) => (true, t),
-                Some(DirectionKind::Technique(t)) => (false, t),
-                _ => (false, String::new()),
-            };
-            self.dialog = Dialog::Words { expression, text };
+        if ui.button(if self.ed.selected_words().is_some() { "Edit words…" } else { "Your own words…" }).clicked() {
+            self.edit_words();
             ui.close();
         }
         let technique = |s: &str| DirectionKind::Technique(s.into());
@@ -1318,29 +1369,21 @@ impl App {
         }
         // Where the selection starts, if that is known to the note.
         let ((tm, tat), end) = self.ed.time_selected().unwrap_or(((m, Frac::ZERO), (m, info.len())));
-        let there: Vec<Pace> = self.ed.score().measures[tm].paces().into_iter().filter(|t| t.at == tat).map(|t| t.kind).collect();
         if ui.button("Tempo…").on_hover_text("From the selected note on").clicked() {
-            let old = there.iter().find_map(|p| if let Pace::Mark(t) = p { Some(t.clone()) } else { None });
-            let t = old.unwrap_or(Tempo { text: String::new(), quarters: 100.0 });
-            self.dialog = Dialog::Tempo { measure: tm, at: tat, text: t.text, quarters: t.quarters };
+            self.edit_tempo(tm, tat);
         }
         if ui.button("Rit., accel., a tempo…").on_hover_text("Over the selected notes").clicked() {
             let len = self.ed.score().between((tm, tat), end);
-            let (mut text, mut way, mut to, mut old) = ("rit.".to_string(), PaceWords::Slower, None, None);
-            for p in there {
-                match p {
-                    Pace::Back(t) => (text, way, old) = (t, PaceWords::Back, Some(len)),
-                    Pace::Gradual(g) => (text, way, to, old) = (g.text, if g.faster { PaceWords::Faster } else { PaceWords::Slower }, g.to, Some(g.len)),
-                    Pace::Mark(_) => {}
-                }
-            }
-            // One that is there keeps its length.
-            self.dialog = Dialog::Pace { measure: tm, at: tat, len: old.unwrap_or(len), text, way, to, old: old.is_some() };
+            self.edit_pace(tm, tat, len);
         }
         let marked = info.rehearsal.is_some();
         if ui.button(if marked { "Remove rehearsal mark" } else { "Add rehearsal mark" }).clicked() {
             let mark = next_mark(self.ed.score(), m);
             self.ed.edit(|x| x.set_info(m, |i| i.rehearsal = if marked { None } else { Some(mark) }));
+        }
+        if marked && ui.button("Change rehearsal mark…").clicked() {
+            self.edit_rehearsal(m);
+            ui.close();
         }
         let last = self.ed.block().map_or(m, |b| b.1.end - 1);
         ui.menu_button("Repeats and endings", |ui| tall(ui, |ui| self.repeat_menu(ui, m..last + 1)));
@@ -1547,6 +1590,7 @@ impl App {
             Dialog::Tempo { .. } => "Tempo",
             Dialog::Pace { .. } => "Change of tempo",
             Dialog::Pages { .. } => "Page setup",
+            Dialog::Rehearsal { .. } => "Rehearsal mark",
             Dialog::Words { .. } => "Text",
             Dialog::Chord { .. } => "Chord symbol",
             Dialog::Lost(_) => "Some markings were left out",
@@ -1633,6 +1677,20 @@ impl App {
                         if ok {
                             let h = h.clone();
                             self.ed.edit(|t| t.set_header(h));
+                        }
+                        open = false;
+                    }
+                }
+                Dialog::Rehearsal { measure, text } => {
+                    let r = field(ui, "Such as A, 12 or Trio", text);
+                    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.memory(|m| m.focused().is_none()) && !entered {
+                        r.request_focus();
+                    }
+                    if let Some(ok) = confirm(ui, "Apply").or(entered.then_some(true)) {
+                        if ok {
+                            let text = Some(text.trim().to_string()).filter(|t| !t.is_empty());
+                            self.ed.edit(|x| x.set_info(*measure, |i| i.rehearsal = text));
                         }
                         open = false;
                     }
@@ -2124,6 +2182,9 @@ impl eframe::App for App {
             }
             self.canvas.show(ui, &mut self.ed, self.playback.playhead());
         });
+        if std::mem::take(&mut self.canvas.opens) {
+            self.open_mark();
+        }
         self.ed.sing_where_selected();
         self.dialogs(&ctx);
         self.toast(&ctx);

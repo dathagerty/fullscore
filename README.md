@@ -135,6 +135,7 @@ starts, and makes the release with them attached.
 | `/` | Add a grace note to the selected note; while writing, make the notes that follow grace notes of the last one |
 | `+` `-` | Sharp, flat |
 | `T` / `S` | Tie, slur |
+| Enter | Change what the selected tempo, rehearsal mark, chord symbol or text says; the same as tapping it twice |
 | `R` | Write what is selected again, right after it |
 | `X` | Flip the stems of the selected notes, or put them back |
 | Ctrl/Cmd `K` | Type chord symbols from the selected note on; Enter goes to the next |
