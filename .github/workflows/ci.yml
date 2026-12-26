@@ -107,6 +107,15 @@ jobs:
           pattern: desktop-*
           path: files
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "Fullscore ${GITHUB_REF_NAME#v}" --notes-file .github/release-notes.md --generate-notes files/*
+      # It is there already if the tag was made by drafting a release on the website, or on a re-run.
+      - run: |
+          if notes=$(gh release view "$GITHUB_REF_NAME" --json body --jq .body); then
+            [ -n "$notes" ] || gh release edit "$GITHUB_REF_NAME" --notes-file .github/release-notes.md
+            gh release upload "$GITHUB_REF_NAME" files/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "Fullscore ${GITHUB_REF_NAME#v}" \
+              --notes-file .github/release-notes.md --generate-notes
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
