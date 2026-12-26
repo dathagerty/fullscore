@@ -5,7 +5,7 @@ use perform::{Manner, Note, Performance, Track, Unfolded};
 use score::*;
 use std::collections::BTreeMap;
 
-/// Ticks in a quarter note: divides 64th notes and their triplets evenly.
+/// Ticks in a quarter note: divides 256th notes and the triplets of 64ths evenly.
 const QUARTER: u16 = 960;
 /// Ticks between steps of a swell.
 const STEP: u32 = 60;

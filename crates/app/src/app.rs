@@ -453,7 +453,7 @@ impl App {
                 }
             }
             ui.separator();
-            if self.glyph(ui, '\u{E1E7}', 52.0, self.ed.shown_dur().dots > 0, self.ed.shown_dur().base != Base::N64, "Dotted (.)").clicked() {
+            if self.glyph(ui, '\u{E1E7}', 52.0, self.ed.shown_dur().dots > 0, self.ed.shown_dur().base < Base::N64, "Dotted (.)").clicked() {
                 self.ed.toggle_dot();
             }
             self.tuplet_buttons(ui);

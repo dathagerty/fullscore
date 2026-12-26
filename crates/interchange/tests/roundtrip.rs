@@ -619,3 +619,26 @@ fn tuplets_of_any_ratio_survive_the_trip() {
         assert_eq!(i.score.parts[0].staves, doc.score().parts[0].staves, "{dur}");
     }
 }
+
+#[test]
+fn notes_stacked_on_another_take_its_voice_and_length() {
+    let low = "<note><chord/><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>eighth</type></note>";
+    let first = note("E", 2, "quarter", "").replace("<voice>1</voice>", "<voice>3</voice>");
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{first}{low}{}</measure>", note("G", 6, "half", "<dot/>"))).as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let voices = &i.score.parts[0].staves[0].measures[0].voices;
+    let chord = voices.iter().flatten().find(|e| e.notes.len() == 2).expect("one chord");
+    assert_eq!(chord.dur, Dur::new(Base::Quarter));
+}
+
+#[test]
+fn the_shortest_notes_survive_the_trip() {
+    let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap()], 1, TimeSig::new(2, 4), Key::new(0)));
+    let mut loc = Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::ZERO };
+    for base in [Base::N128, Base::N128, Base::N256, Base::N256, Base::N128, Base::N64] {
+        loc = doc.edit(|t| t.enter(loc, Dur::new(base), &[Pitch::new(Step::C, 0, 5)])).unwrap();
+    }
+    let i = back(doc.score());
+    assert_eq!(i.lost, Vec::<String>::new());
+    assert_eq!(i.score.parts[0].staves, doc.score().parts[0].staves);
+}

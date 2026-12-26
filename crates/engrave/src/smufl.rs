@@ -112,6 +112,8 @@ pub fn rest(b: Base, lines: u8) -> (char, f32) {
         Base::N16 => ('\u{E4E7}', 2.0),
         Base::N32 => ('\u{E4E8}', 2.0),
         Base::N64 => ('\u{E4E9}', 2.0),
+        Base::N128 => ('\u{E4EA}', 2.0),
+        Base::N256 => ('\u{E4EB}', 2.0),
     }
 }
 

@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 7,
+  "version": 8,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -35,7 +35,7 @@ Fields at their default (empty, false, none) may be left out. Readers must refus
 Version 2 added `directions`, `tremolo` and `alternate`. Version 3 added repeats, endings and jumps to
 `measures`. Version 4 added `before` and `after` to events. Version 5 added `kit` and `lines` to
 instruments, and the `percussion` clef. Version 6 added `ornament`, `arpeggio` and `gliss` to
-events, and the last four `artics`. Version 7 added `clefs` to a staff's measures. Older files are valid version 7 files without them.
+events, and the last four `artics`. Version 7 added `clefs` to a staff's measures. Version 8 added note values below `1/64`. Older files are valid version 8 files without them.
 
 `style`, beside `header`, says how the score looks. Its only field is `hide_empty`: when true, printed pages leave out
 instruments that rest for a whole system, but for the first system. It changes no music, so it needed no new version:
@@ -96,7 +96,7 @@ and lasts until the next. Changes inside the measure are in `clefs`, a list in t
 
 | Field | Meaning |
 | --- | --- |
-| `dur` | Note value as a fraction of a whole note, `2/1` to `1/64`; then a `.` per dot (at most 3); then `:3/2` for three in the time of two. For example `"1/8."` or `"1/8:3/2"`. |
+| `dur` | Note value as a fraction of a whole note, `2/1` to `1/256`; then a `.` per dot (at most 3); then `:3/2` for three in the time of two. For example `"1/8."` or `"1/8:3/2"`. |
 | `notes` | Its pitches, lowest first. None means a rest. |
 | `artics` | Any of `staccato`, `tenuto`, `accent`, `marcato`, `fermata`, `harmonic`, `up-bow`, `down-bow`, `breath`. A breath follows the note. |
 | `dynamic` | `ppp` to `fff`, `fp`, `sf` or `sfz`, taking effect here. |

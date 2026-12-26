@@ -7,8 +7,8 @@ use std::fmt;
 const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
 /// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing;
-/// 7 added clef changes inside a measure.
-const VERSION: u32 = 7;
+/// 7 added clef changes inside a measure; 8 added notes shorter than a 64th.
+const VERSION: u32 = 8;
 
 #[derive(Serialize)]
 struct Out<'a> {

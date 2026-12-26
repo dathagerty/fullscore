@@ -607,12 +607,12 @@ impl Editor {
     pub fn set_base(&mut self, base: Base) {
         // Dots on the shortest value would need shorter ones still.
         let now = self.shown_dur();
-        let dots = if base == Base::N64 { 0 } else { now.dots };
+        let dots = if base >= Base::N64 { 0 } else { now.dots };
         self.set_dur(Dur { base, dots, ..now });
     }
     pub fn toggle_dot(&mut self) {
         let now = self.shown_dur();
-        if now.base != Base::N64 {
+        if now.base < Base::N64 {
             self.set_dur(Dur { dots: u8::from(now.dots == 0), ..now });
         }
     }

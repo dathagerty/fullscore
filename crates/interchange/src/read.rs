@@ -181,11 +181,13 @@ pub struct PartState {
     transposition: Interval,
     fifths: i8,
     pub clefs: BTreeMap<usize, Clef>,
+    /// The staff, voice and length of the last note that others can be stacked on.
+    stem: Option<(usize, String, Frac)>,
 }
 
 /// The shortest note, of which measures are made up.
 fn grid() -> Frac {
-    Frac::new(1, 64)
+    Base::N256.len()
 }
 
 /// The time in the measure being read.
@@ -441,7 +443,7 @@ impl<'a> Reader<'a> {
                     "note" => {
                         let chord = child(n, "chord").is_some();
                         let start = if chord { last } else { at };
-                        self.note(n, start, &st, (part, m, staves), score, &mut bar, &mut slurs, &mut marks);
+                        self.note(n, start, &mut st, (part, m, staves), score, &mut bar, &mut slurs, &mut marks);
                         last = start;
                     }
                     "direction" => self.direction(n, at, &st, (part, m, staves), score, &mut marks),
@@ -476,7 +478,7 @@ impl<'a> Reader<'a> {
         &mut self,
         n: Node,
         at: Frac,
-        st: &PartState,
+        st: &mut PartState,
         (part, m, staves): (usize, usize, usize),
         score: &Score,
         bar: &mut BTreeMap<(usize, String), Vec<Raw>>,
@@ -491,7 +493,8 @@ impl<'a> Reader<'a> {
             self.lose("unusual noteheads, shown as ordinary ones");
         }
         let staff = number(n, "staff").map_or(0, |s| (s as usize).clamp(1, staves) - 1);
-        let voice = text(n, "voice").unwrap_or_else(|| "1".into());
+        let stem = st.stem.clone().filter(|_| child(n, "chord").is_some());
+        let voice = text(n, "voice").or_else(|| stem.as_ref().map(|s| s.1.clone())).unwrap_or_else(|| "1".into());
         if let Some(g) = child(n, "grace") {
             let pitch = self.pitch(n, st, part, m, score);
             return self.grace(n, g, pitch, (m, at, staff, voice), slurs);
@@ -500,7 +503,12 @@ impl<'a> Reader<'a> {
         if counted <= Frac::ZERO {
             return;
         }
-        let len = written(n, st).unwrap_or(counted);
+        let mut len = written(n, st).unwrap_or(counted);
+        // Notes on one stem last as long as the first, whatever they say.
+        match stem.filter(|s| s.0 == staff && s.1 == voice) {
+            Some(s) => len = s.2,
+            None => st.stem = Some((staff, voice.clone(), len)),
+        }
         let pitch = self.pitch(n, st, part, m, score);
         let tie = all(n, "tie").any(|t| t.attribute("type") == Some("start"));
         let dur = duration(n).filter(|d| d.len() == len);
@@ -1194,7 +1202,7 @@ fn rests(out: &mut Vec<Event>, from: Frac, to: Frac, time: TimeSig) -> Option<()
 fn spell(at: Frac, len: Frac, time: TimeSig) -> Option<Vec<Dur>> {
     let odd = len.den() >> len.den().trailing_zeros();
     let durs = if odd == 1 && at.is_dyadic() {
-        if !(at + len).is_multiple_of(Frac::new(1, 64)) || !at.is_multiple_of(Frac::new(1, 64)) {
+        if !(at + len).is_multiple_of(grid()) || !at.is_multiple_of(grid()) {
             return None;
         }
         Dur::exactly(len, None).map(|d| vec![d]).unwrap_or_else(|| decompose(at, len, time, None))
@@ -1243,7 +1251,7 @@ fn advance(n: Node, st: &mut PartState) {
 
 /// The value a note is written with, out of any tuplet.
 fn value(n: Node) -> Option<Dur> {
-    let names = ["breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th"];
+    let names = ["breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th", "128th", "256th"];
     let kind = text(n, "type")?;
     let base = Base::ALL[names.iter().position(|x| *x == kind)?];
     let dots = u8::try_from(all(n, "dot").count()).ok()?;
@@ -1316,7 +1324,7 @@ fn time(t: Node) -> Option<TimeSig> {
 }
 
 fn metronome(n: Node) -> Option<f32> {
-    let names = ["breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th"];
+    let names = ["breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th", "128th", "256th"];
     let unit = text(n, "beat-unit")?;
     let base = Base::ALL[names.iter().position(|x| *x == unit)?];
     let dots = all(n, "beat-unit-dot").count().min(3) as u8;

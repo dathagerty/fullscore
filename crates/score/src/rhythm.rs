@@ -13,12 +13,14 @@ pub enum Base {
     N16,
     N32,
     N64,
+    N128,
+    N256,
 }
 
 impl Base {
-    pub const ALL: [Base; 8] = [
+    pub const ALL: [Base; 10] = [
         Base::Breve, Base::Whole, Base::Half, Base::Quarter, Base::Eighth, Base::N16, Base::N32,
-        Base::N64,
+        Base::N64, Base::N128, Base::N256,
     ];
     pub fn len(self) -> Frac {
         match self {

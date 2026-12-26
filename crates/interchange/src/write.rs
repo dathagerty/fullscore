@@ -618,7 +618,7 @@ fn ornament(e: &Event, starts: bool, stops: bool, number: usize, to_written: Int
 }
 
 fn kind(b: Base) -> &'static str {
-    ["breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th"][b as usize]
+    ["breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th", "128th", "256th"][b as usize]
 }
 
 /// Writes notes for one part.
