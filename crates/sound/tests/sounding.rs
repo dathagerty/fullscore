@@ -415,3 +415,49 @@ fn a_measure_is_counted_before_the_music_starts() {
     p.seek(0.0);
     assert_eq!(taps(&play(&mut p, whole as f32)), 0);
 }
+
+#[test]
+fn a_passage_goes_around_in_time_until_let_go() {
+    // Four different notes, four seconds each, of which the second is to be heard again and again.
+    let mut doc = piece(&["flute"], "A5", 4);
+    let names = ["A4", "C5", "E5", "G5"];
+    for (measure, name) in names.iter().enumerate() {
+        let at = Loc { staff: StaffId { part: 0, staff: 0 }, measure, voice: 0, at: Frac::ZERO };
+        doc.edit(|t| t.enter(at, "1/1".parse().unwrap(), &[name.parse().unwrap()]));
+    }
+    let mut p = player(&doc);
+    // Which of them is heard after some seconds.
+    let heard = |p: &mut Player, skip: f32| {
+        play(p, skip);
+        let x = play(p, 0.5);
+        let strength = |hertz: f32| {
+            let turn = |i: usize| i as f32 * hertz / RATE * std::f32::consts::TAU;
+            let (a, b) = x.iter().enumerate().fold((0.0, 0.0), |(a, b), (i, f)| (a + f[0] * turn(i).cos(), b + f[0] * turn(i).sin()));
+            a * a + b * b
+        };
+        let all = [440.0, 523.25, 659.26, 783.99].map(strength);
+        names[(0..4).max_by(|a, b| all[*a].total_cmp(&all[*b])).unwrap()]
+    };
+    p.set_passage(Some((4.0, 8.0)));
+    p.seek(4.0);
+    for _ in 0..3 {
+        assert_eq!(heard(&mut p, 1.0), "C5");
+        play(&mut p, 2.5);
+    }
+    // Twelve seconds on, it is back where it began, to within a hundredth.
+    assert!((p.now() - 4.0).abs() < 0.01 || (p.now() - 8.0).abs() < 0.01, "{}", p.now());
+    p.set_passage(None);
+    let after = if p.now() < 5.0 { 5.0 } else { 1.0 };
+    assert_eq!(heard(&mut p, after), "E5");
+
+    // With the end of the piece in it, it never finishes. Told so late, it goes back at once.
+    p.set_passage(Some((12.0, 16.0)));
+    p.seek(12.0);
+    play(&mut p, 9.0);
+    assert!(!p.is_finished() && (12.9..13.1).contains(&p.now()), "{}", p.now());
+    p.set_passage(Some((0.0, 4.0)));
+    assert_eq!(heard(&mut p, 1.0), "A4");
+    p.set_passage(None);
+    play(&mut p, 25.0);
+    assert!(p.is_finished());
+}

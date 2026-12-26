@@ -30,6 +30,7 @@ struct Desk {
     speed: f64,
     levels: Vec<f32>,
     metronome: bool,
+    passage: Option<(f64, f64)>,
     /// Seconds it takes the device to play one frame.
     frame: f32,
     /// What played before, still fading out.
@@ -81,7 +82,7 @@ impl Output {
             let mut d = lock(&self.desk);
             d.fade(OVERLAP);
             (d.turn, d.speed, d.frame) = (d.turn + 1, s.speed, 1.0 / rate);
-            (d.levels, d.metronome) = (s.levels.clone(), s.metronome);
+            (d.levels, d.metronome, d.passage) = (s.levels.clone(), s.metronome, s.passage);
             (d.finished, d.heard) = (false, None);
             d.turn
         };
@@ -89,7 +90,7 @@ impl Output {
         std::thread::spawn(move || {
             let mut player = Player::new(s.bank.clone(), s.what, rate);
             player.set_levels(|t| s.levels[t]);
-            let needs = player.needs(s.from);
+            let needs = player.needs(s.passage.map_or(s.from, |p| p.0.min(s.from)));
             let mut waiting = Some(player);
             let mut begin = || {
                 let Some(mut player) = waiting.take() else { return true };
@@ -101,6 +102,7 @@ impl Output {
                     player.set_speed(d.speed);
                     player.set_levels(|t| d.levels[t]);
                     player.set_metronome(d.metronome);
+                    player.set_passage(d.passage);
                     d.player = Some(player);
                 }
                 d.turn == turn
@@ -145,6 +147,14 @@ impl Output {
         d.metronome = on;
         if let Some(p) = &mut d.player {
             p.set_metronome(on);
+        }
+    }
+
+    pub fn set_passage(&mut self, passage: Option<(f64, f64)>) {
+        let mut d = lock(&self.desk);
+        d.passage = passage;
+        if let Some(p) = &mut d.player {
+            p.set_passage(passage);
         }
     }
 

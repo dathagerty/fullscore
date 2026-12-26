@@ -22,6 +22,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 /// Where the open score was kept before there was a shelf, and still is where a browser has no room for one.
 const SAVED: &str = "score";
 const HEARS: &str = "hears";
+const LOOPS: &str = "loops";
 const METRONOME: &str = "metronome";
 const COUNTS_IN: &str = "counts-in";
 const RANGES: &str = "ranges";
@@ -149,6 +150,7 @@ impl App {
         let mut canvas = Canvas::default();
         canvas.ranges = cc.storage.and_then(|s| s.get_string(RANGES)).is_none_or(|t| t != "no");
         playback.set_metronome(on(METRONOME));
+        playback.loops = on(LOOPS);
         playback.counts_in = on(COUNTS_IN);
         playback.hears = cc.storage.and_then(|s| s.get_string(HEARS)).is_none_or(|t| t != "no");
         let mut keyboards = Keyboards::new();
@@ -444,6 +446,7 @@ impl App {
             self.playback.set_metronome(clicks);
         }
         ui.checkbox(&mut self.playback.counts_in, "Count a measure first");
+        ui.checkbox(&mut self.playback.loops, "Loop what is selected").on_hover_text("Play the selected measures or notes over and over");
         let part = self.ed.view.parts.len() < self.ed.score().parts.len();
         ui.add_enabled(part, egui::Checkbox::new(&mut self.playback.only_shown, "Only the part shown"));
         let score = self.ed.score();
@@ -2144,7 +2147,7 @@ impl eframe::App for App {
         }
         storage.set_string(KEYBOARDS, if self.keyboards.used() { "yes" } else { "no" }.into());
         storage.set_string(ENSEMBLES, ensembles_to_json(&self.ensembles));
-        for (key, on) in [(METRONOME, self.playback.metronome()), (COUNTS_IN, self.playback.counts_in)] {
+        for (key, on) in [(METRONOME, self.playback.metronome()), (COUNTS_IN, self.playback.counts_in), (LOOPS, self.playback.loops)] {
             storage.set_string(key, if on { "yes" } else { "no" }.into());
         }
         storage.set_string(RANGES, if self.canvas.ranges { "yes" } else { "no" }.into());

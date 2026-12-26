@@ -243,6 +243,15 @@ impl Performance {
         Some(self.clock.seconds_at(played, at))
     }
 
+    /// From when to when a passage of the score is first played, repeats in it included as far as
+    /// they come before its last measure is first reached.
+    pub fn passage(&self, from: (usize, Frac), to: (usize, Frac)) -> Option<(f64, f64)> {
+        let first = self.order.iter().position(|m| *m == from.0)?;
+        let last = first + self.order[first..].iter().position(|m| *m == to.0)?;
+        let (start, end) = (self.clock.seconds_at(first, from.1), self.clock.seconds_at(last, to.1));
+        (end - start > 0.1).then_some((start, end))
+    }
+
     /// When the last note has been let go, or the music written ends if that is later.
     pub fn end(&self) -> f64 {
         self.notes.iter().map(|n| n.end).fold(0.0, f64::max)

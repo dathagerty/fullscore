@@ -54,6 +54,8 @@ pub struct Player {
     clicking: bool,
     clicks: Vec<Click>,
     count: Option<Count>,
+    /// What to play over and over, from when to when.
+    passage: Option<(f64, f64)>,
 }
 
 /// One tap of the metronome.
@@ -139,6 +141,7 @@ impl Player {
             clicking: false,
             clicks: Vec::new(),
             count: None,
+            passage: None,
             bank,
             what,
         }
@@ -154,6 +157,10 @@ impl Player {
     /// Whether a metronome sounds along with the music.
     pub fn set_metronome(&mut self, on: bool) {
         self.clicking = on;
+    }
+    /// Goes back to the start of a passage whenever its end is reached, or with `None` plays on.
+    pub fn set_passage(&mut self, passage: Option<(f64, f64)>) {
+        self.passage = passage;
     }
     /// Whether it is still counting before starting to play.
     pub fn is_counting(&self) -> bool {
@@ -173,7 +180,7 @@ impl Player {
     }
     /// Whether the last note has died away.
     pub fn is_finished(&self) -> bool {
-        self.next == self.what.notes.len() && self.quiet > TAIL
+        self.passage.is_none() && self.next == self.what.notes.len() && self.quiet > TAIL
     }
 
     /// Goes to a place, joining notes already being held there.
@@ -187,6 +194,19 @@ impl Player {
         self.stand(seconds);
         let (beats, length) = self.what.count_in(self.now);
         self.count = Some(Count { beats, length, now: 0.0 });
+    }
+
+    /// From the end of a passage to its start in time, letting go of what is held.
+    fn go_back(&mut self, start: f64) {
+        for s in &mut self.voices {
+            let end = if self.what.tracks[s.track].kit { s.end } else { s.end.min(self.now) };
+            s.end = end + start - self.now;
+        }
+        // Those now over are let go before others are joined.
+        self.voices.iter_mut().filter(|s| s.end <= start).for_each(|s| s.voice.release());
+        self.now = start;
+        self.next = self.what.notes.partition_point(|n| n.start < start - 1e-6);
+        self.join(|_| true);
     }
 
     fn stand(&mut self, seconds: f64) {
@@ -272,6 +292,13 @@ impl Player {
 
     fn advance(&mut self) {
         let whole = BLOCK as f64 / f64::from(self.rate) * self.speed;
+        // To the nearest block, so as to stay in time.
+        let end = self.passage.map_or(f64::INFINITY, |p| p.1);
+        if let Some((start, end)) = self.passage.filter(|_| self.count.is_none())
+            && self.now + whole / 2.0 >= end
+        {
+            self.go_back(start);
+        }
         let what = self.what.clone();
         let due = |beats: &[Beat], now: f64| -> Vec<Click> {
             let begun = |t: f64| beats.partition_point(|b| b.at < t - 1e-6);
@@ -300,7 +327,7 @@ impl Player {
             new.retain(|t| self.voices.iter().all(|s| s.track != *t));
             self.join(|t| new.contains(&t));
         }
-        while let Some(n) = what.notes.get(self.next).filter(|n| step > 0.0 && n.start < self.now + step) {
+        while let Some(n) = what.notes.get(self.next).filter(|n| step > 0.0 && n.start < (self.now + step).min(end - 1e-6)) {
             self.start(n);
             self.next += 1;
         }

@@ -47,6 +47,8 @@ struct Start {
     metronome: bool,
     /// Whether to count a measure first.
     count_in: bool,
+    /// What to play over and over.
+    passage: Option<(f64, f64)>,
 }
 
 /// A moment in the score, as a measure and whole notes into it.
@@ -69,6 +71,8 @@ pub struct Playback {
     metronome: bool,
     /// Whether a measure is counted before playing.
     pub counts_in: bool,
+    /// Whether what is selected is played over and over.
+    pub loops: bool,
     /// Notes to be heard as soon as there are sounds, and when they were written.
     wanted: Option<(Arc<Performance>, f64)>,
     /// Whether some are being heard now.
@@ -95,6 +99,8 @@ struct Now {
     /// How loud each track was last said to be.
     levels: Vec<f32>,
     count_in: bool,
+    /// What it was last told to play over and over.
+    passage: Option<(f64, f64)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -128,6 +134,22 @@ fn start_of(ed: &Editor) -> Option<(usize, Frac)> {
     }
 }
 
+/// What would be played over and over: whole measures or notes selected, but not a single one.
+fn passage_of(ed: &Editor, what: &Performance) -> Option<(f64, f64)> {
+    let s = ed.score();
+    match ed.selection {
+        Selection::Measures { .. } => {
+            let (_, m) = ed.block()?;
+            what.passage((m.start, Frac::ZERO), (m.end - 1, s.measures[m.end - 1].len()))
+        }
+        Selection::Span { from, to } => {
+            let last = if (to.measure, to.at) < (from.measure, from.at) { from } else { to };
+            what.passage(start_of(ed)?, (last.measure, last.at + s.event(last)?.dur.len()))
+        }
+        _ => None,
+    }
+}
+
 impl Playback {
     pub fn new() -> Playback {
         let (tx, rx) = channel();
@@ -140,6 +162,7 @@ impl Playback {
             hears: true,
             metronome: false,
             counts_in: false,
+            loops: false,
             wanted: None,
             hearing: false,
             now: None,
@@ -193,6 +216,7 @@ impl Playback {
             state: State::Wanted,
             levels: vec![],
             count_in,
+            passage: None,
         });
     }
 
@@ -259,7 +283,7 @@ impl Playback {
             && let Some((what, _)) = self.wanted.take()
         {
             // With no loudspeaker the play button says so; writing goes on in silence.
-            self.hearing = self.out.start(Start { bank, what, from: 0.0, speed: 1.0, levels: vec![1.0], metronome: false, count_in: false }).is_ok();
+            self.hearing = self.out.start(Start { bank, what, from: 0.0, speed: 1.0, levels: vec![1.0], metronome: false, count_in: false, passage: None }).is_ok();
         }
         if self.hearing {
             match self.out.status() {
@@ -328,12 +352,19 @@ impl Playback {
             }
             n.levels = levels;
         }
+        let passage = passage_of(ed, &n.what).filter(|_| self.loops);
+        if n.passage != passage {
+            if n.state != State::Wanted {
+                self.out.set_passage(passage);
+            }
+            n.passage = passage;
+        }
         if n.state == State::Wanted {
             let bank = self.bank(ctx)?;
             let n = self.now.as_mut()?;
             let levels = n.levels.clone();
             self.hearing = false;
-            if let Err(e) = self.out.start(Start { bank, what: n.what.clone(), from: n.at, speed: f64::from(self.speed), levels, metronome: self.metronome, count_in: n.count_in }) {
+            if let Err(e) = self.out.start(Start { bank, what: n.what.clone(), from: n.at, speed: f64::from(self.speed), levels, metronome: self.metronome, count_in: n.count_in, passage: n.passage }) {
                 self.stop();
                 return Some(e);
             }
@@ -344,7 +375,8 @@ impl Playback {
         match self.out.status() {
             Status::Preparing => {}
             Status::At(s) => {
-                n.at = s;
+                // The end may be passed a little before word comes of going back.
+                n.at = n.passage.filter(|p| s >= p.1).map_or(s, |p| p.0 + (s - p.1).min(p.1 - p.0 - 1e-6));
                 n.state = State::Playing;
             }
             Status::Finished => self.stop(),
@@ -431,5 +463,28 @@ mod tests {
         ed.edit(|t| t.set_info(0, |i| i.rehearsal = Some("A".into())));
         assert_eq!(p.frame(&ed, &ctx), None);
         assert!(p.playhead().is_none());
+    }
+
+    #[test]
+    fn only_more_than_one_note_is_played_over_and_over() {
+        let mut ed = editor();
+        let staff = StaffId { part: 0, staff: 0 };
+        let what = Performance::new(ed.score());
+        let whole = what.clock.pace(0.0);
+        assert_eq!(passage_of(&ed, &what), None);
+        ed.selection = Selection::Measures { from: (staff, 2), to: (staff, 1) };
+        assert_eq!(passage_of(&ed, &what), Some((whole, whole * 3.0)));
+        ed.selection = Selection::None;
+        ed.cursor = Loc { staff, measure: 0, voice: 0, at: Frac::ZERO };
+        ed.start_writing();
+        for step in [Step::C, Step::D, Step::E] {
+            ed.type_step(step);
+        }
+        ed.stop_writing();
+        let at = |n| Loc { staff, measure: 0, voice: 0, at: Frac::new(n, 4) };
+        ed.selection = Selection::Span { from: at(2), to: at(1) };
+        let what = Performance::new(ed.score());
+        let (measure, from) = (what.passage((0, Frac::ZERO), (0, Frac::new(1, 1))).unwrap().1, passage_of(&ed, &what).unwrap());
+        assert_eq!(from, (measure / 4.0, measure * 0.75));
     }
 }

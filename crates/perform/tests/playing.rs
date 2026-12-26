@@ -666,3 +666,16 @@ fn a_whole_measure_is_counted_and_what_comes_before_the_start() {
     doc.edit(|t| t.set_length(0, f(1, 4)));
     assert_eq!(count(&doc, 0.0), (7, 2, 7.0), "one two three four, one two three");
 }
+
+#[test]
+fn a_passage_takes_in_the_repeats_within_it() {
+    let mut doc = blank(&["flute"], 4);
+    doc.edit(|t| t.set_info(1, |i| i.repeat_end = Some(2)));
+    let p = Performance::new(doc.score());
+    let measures = |from, to| p.passage((from, Frac::ZERO), (to, f(1, 1)));
+    assert_eq!(measures(1, 1), Some((4.0, 8.0)));
+    // Played as 1 2 1 2 3 4.
+    assert_eq!(measures(0, 2), Some((0.0, 20.0)));
+    assert_eq!(measures(3, 3), Some((20.0, 24.0)));
+    assert_eq!(p.passage((1, f(1, 2)), (1, f(1, 2))), None);
+}

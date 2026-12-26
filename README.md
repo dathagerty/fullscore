@@ -47,7 +47,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Continuous score, wrapped parts for small screens, and pages as they will print, with or without the staves that rest for a whole system. A new key or time is announced at the end of the line before.
 - Playback with sampled orchestral sounds, following dynamics, hairpins, articulations, slurs, tremolos, ornaments, tempo marks,
   fermatas, *pizz.* and *arco*, mutes, *sul tasto* and *sul pont.* It starts from the selection, at any speed, with a metronome and a measure counted first if wanted, for everyone or
-  the part shown. Touch the score while it plays to go there. Any SoundFont file can replace the sounds.
+  the part shown. Touch the score while it plays to go there, or have what is selected go around and around. Any SoundFont file can replace the sounds.
 - A mixer to turn parts up or down, mute them or hear them alone, even while playing. It is saved with the score.
 - Notes from a MIDI keyboard, with keys held together making a chord, and drum pads writing percussion. Browsers ask first, and
   Safari has no MIDI.

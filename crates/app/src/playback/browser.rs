@@ -115,9 +115,10 @@ impl Output {
         player.set_levels(|t| s.levels[t]);
         player.set_speed(s.speed);
         player.set_metronome(s.metronome);
+        player.set_passage(s.passage);
         d.speed = s.speed;
         d.fade(f64::from(OVERLAP));
-        let needs = player.needs(s.from).into();
+        let needs = player.needs(s.passage.map_or(s.from, |p| p.0.min(s.from))).into();
         d.playing = Some(Playing { bank: s.bank, player, needs, from: s.from, count_in: s.count_in, begun: false, volume, until: 0.0, marks: VecDeque::new() });
         Ok(())
     }
@@ -150,6 +151,14 @@ impl Output {
     pub fn set_metronome(&mut self, on: bool) {
         if let Some(p) = &mut self.0.borrow_mut().playing {
             p.player.set_metronome(on);
+        }
+    }
+
+    pub fn set_passage(&mut self, passage: Option<(f64, f64)>) {
+        if let Some(p) = &mut self.0.borrow_mut().playing {
+            p.player.set_passage(passage);
+            let from = if p.begun { p.player.now() } else { p.from };
+            p.needs = p.player.needs(passage.map_or(from, |p| p.0.min(from))).into();
         }
     }
 
