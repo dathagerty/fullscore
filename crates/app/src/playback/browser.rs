@@ -111,7 +111,7 @@ impl Output {
         let volume = audio.create_gain().map_err(|_| "This browser can't play sound.")?;
         let _ = volume.connect_with_audio_node(&audio.destination());
         let mut player = Player::new(s.bank.clone(), s.what, audio.sample_rate());
-        player.hear(|t| s.heard[t]);
+        player.set_levels(|t| s.levels[t]);
         player.set_speed(s.speed);
         d.speed = s.speed;
         d.fade(f64::from(OVERLAP));
@@ -133,6 +133,15 @@ impl Output {
         d.speed = speed;
         if let Some(p) = &mut d.playing {
             p.player.set_speed(speed);
+        }
+    }
+
+    pub fn set_levels(&mut self, levels: &[f32]) {
+        let mut d = self.0.borrow_mut();
+        if let Some(p) = &mut d.playing {
+            p.player.set_levels(|t| levels[t]);
+            // Others may be needed sooner now.
+            p.needs = p.player.needs(if p.begun { p.player.now() } else { p.from }).into();
         }
     }
 

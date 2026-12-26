@@ -67,6 +67,8 @@ enum Dialog {
     Instruments(Players),
     /// What a player takes up in the middle of the score.
     Takes(Takes),
+    /// How loud each part is played.
+    Mixer,
     /// The scores on the shelf, once they are known, and which is about to be deleted.
     Shelf { all: Option<Vec<shelf::Entry>>, deleting: Option<usize> },
     Header(Header),
@@ -129,7 +131,7 @@ impl App {
         let mut ed = Editor::new(score.unwrap_or_else(demo));
         ed.notice = trouble;
         App {
-            stored: if moving { UNSAVED } else { ed.doc.version() },
+            stored: if moving { UNSAVED } else { ed.doc.saved() },
             beat: None,
             shelf,
             place,
@@ -193,10 +195,10 @@ impl App {
 
     /// Puts the open score on the shelf if it has changed.
     fn keep(&mut self) {
-        if self.stored == self.ed.doc.version() || !self.shelf.works() {
+        if self.stored == self.ed.doc.saved() || !self.shelf.works() {
             return;
         }
-        self.stored = self.ed.doc.version();
+        self.stored = self.ed.doc.saved();
         let s = self.ed.score();
         let title = &s.header.title;
         let renamed = self.place.as_ref().is_none_or(|p| p.1 != *title);
@@ -219,7 +221,7 @@ impl App {
                         let title = s.header.title.clone();
                         self.load(s);
                         self.place = Some((id, title));
-                        self.stored = self.ed.doc.version();
+                        self.stored = self.ed.doc.saved();
                     }
                     Err(e) => self.ed.notice = Some(format!("Couldn't open the score. {e}")),
                 },
@@ -243,9 +245,9 @@ impl App {
     /// Leaves the open score for another without keeping it.
     fn leave(&mut self) {
         self.place = None;
-        self.stored = self.ed.doc.version();
+        self.stored = self.ed.doc.saved();
         self.load(demo());
-        self.stored = self.ed.doc.version();
+        self.stored = self.ed.doc.saved();
     }
 
     /// Writes or plays what is pressed on MIDI keyboards.
@@ -388,6 +390,12 @@ impl App {
         });
         let part = self.ed.view.parts.len() < self.ed.score().parts.len();
         ui.add_enabled(part, egui::Checkbox::new(&mut self.playback.only_shown, "Only the part shown"));
+        let score = self.ed.score();
+        let silent = (0..score.parts.len()).filter(|p| score.gain(*p) == 0.0).count();
+        if ui.button(if silent == 0 { "Mixer…".into() } else { format!("Mixer… ({silent} silent)") }).clicked() {
+            self.dialog = Dialog::Mixer;
+            ui.close();
+        }
         ui.separator();
         ui.checkbox(&mut self.playback.hears, "Hear notes as you write");
         if Keyboards::possible() {
@@ -529,7 +537,7 @@ impl App {
         ui.separator();
         if ui.button("Open the demonstration score").clicked() {
             self.load(demo());
-            self.stored = self.ed.doc.version();
+            self.stored = self.ed.doc.saved();
         }
     }
 
@@ -1223,6 +1231,7 @@ impl App {
             Dialog::New(_) => "New score",
             Dialog::Shelf { .. } => "My scores",
             Dialog::Takes(_) => "Change instrument",
+            Dialog::Mixer => "Mixer",
             Dialog::Header(_) => "Title and composer",
             Dialog::Tempo { .. } => "Tempo",
             Dialog::Words { .. } => "Text",
@@ -1273,6 +1282,7 @@ impl App {
                         }
                     }
                 }
+                Dialog::Mixer => open = self.mixer(ui),
                 Dialog::Instruments(players) => {
                     let now: Vec<Instrument> = self.ed.score().parts.iter().map(|p| p.instrument.clone()).collect();
                     let out = players.show(ui, &now);
@@ -1344,6 +1354,56 @@ impl App {
         if open && !modal.should_close() {
             self.dialog = dialog;
         }
+    }
+
+    /// How loud each part is played. Says whether to go on showing it.
+    fn mixer(&mut self, ui: &mut Ui) -> bool {
+        let height = ui.ctx().content_rect().height() * 0.55;
+        let score = self.ed.score();
+        // Names cut off would leave two clarinets looking the same.
+        let brief = ui.available_width() < 400.0;
+        let name = |i: &Instrument| if brief && !i.short.is_empty() { i.short.clone() } else { i.name.clone() };
+        let row = |(i, p): (usize, &Part)| (name(&p.instrument), p.mix, score.gain(i) == 0.0);
+        let rows: Vec<(String, Mix, bool)> = score.parts.iter().enumerate().map(row).collect();
+        ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+            for (part, (name, old, silent)) in rows.iter().enumerate() {
+                let mut mix = *old;
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), TOUCH), Flow::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    // Clear of the scroll bar.
+                    ui.add_space(6.0);
+                    if tool(ui, "Solo", mix.solo, true).on_hover_text("Hear only this, and others set to solo").named(&format!("{name}: solo")).clicked() {
+                        mix.solo = !mix.solo;
+                    }
+                    if tool(ui, "Mute", mix.mute, true).named(&format!("{name}: mute")).clicked() {
+                        mix.mute = !mix.mute;
+                    }
+                    ui.add_space(4.0);
+                    if tool(ui, "+", false, mix.loudness < Mix::LOUDEST).named(&format!("{name}: louder")).clicked() {
+                        mix.loudness += LOUDER;
+                    }
+                    let says = if mix.loudness > 0 { format!("+{}", mix.loudness) } else { mix.loudness.to_string().replace('-', "−") };
+                    ui.add_sized([30.0, TOUCH], egui::Label::new(says)).on_hover_text("Decibels louder or softer than usual");
+                    if tool(ui, "–", false, mix.loudness > Mix::SOFTEST).named(&format!("{name}: softer")).clicked() {
+                        mix.loudness -= LOUDER;
+                    }
+                    let color = if *silent { theme::FAINT } else { theme::TEXT };
+                    ui.with_layout(Flow::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(name).color(color)).truncate()));
+                });
+                mix.loudness = mix.loudness.clamp(Mix::SOFTEST, Mix::LOUDEST);
+                self.ed.doc.set_mix(part, mix);
+            }
+        });
+        ui.add_space(8.0);
+        let mut stay = true;
+        ui.horizontal(|ui| {
+            self.play_button(ui);
+            if ui.add_enabled(rows.iter().any(|r| !r.1.is_plain()), Button::new("Everyone as usual")).clicked() {
+                (0..rows.len()).for_each(|p| self.ed.doc.set_mix(p, Mix::default()));
+            }
+            stay = !ui.button("Close").clicked();
+        });
+        stay
     }
 
     /// The list of all scores. Says whether to go on showing it.
@@ -1529,8 +1589,8 @@ impl eframe::App for App {
                     storage.remove_string(SAVED);
                 }
             }
-        } else if self.stored != self.ed.doc.version() {
-            self.stored = self.ed.doc.version();
+        } else if self.stored != self.ed.doc.saved() {
+            self.stored = self.ed.doc.saved();
             storage.set_string(SAVED, to_json(self.ed.score()));
         }
         storage.set_string(KEYBOARDS, if self.keyboards.used() { "yes" } else { "no" }.into());
@@ -1553,6 +1613,9 @@ fn tall(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     ui.set_max_height(room);
     egui::ScrollArea::vertical().max_height(room).show(ui, contents);
 }
+
+/// What a tap in the mixer changes the loudness by, in decibels: clearly heard, but not much.
+const LOUDER: i8 = 3;
 
 /// Height of a score in the list.
 const ROW: f32 = 52.0;

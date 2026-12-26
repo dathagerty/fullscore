@@ -8,7 +8,7 @@ const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
 /// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing;
 /// 7 added clef changes inside a measure; 8 added lyrics, and notes
-/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, and more of them.
+/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, and how loud each part is heard.
 const VERSION: u32 = 10;
 
 #[derive(Serialize)]
@@ -136,6 +136,9 @@ impl Score {
         }
         for p in &self.parts {
             let name = &p.instrument.name;
+            if !(Mix::SOFTEST..=Mix::LOUDEST).contains(&p.mix.loudness) {
+                return Err(format!("{name} is to be played impossibly loud or soft"));
+            }
             if p.staves.is_empty() {
                 return Err(format!("{name} has no staves"));
             }

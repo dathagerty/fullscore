@@ -204,10 +204,10 @@ fn playing_can_start_in_the_middle_of_a_held_note() {
     let doc = piece(&["horn-f", "harp"], "C4", 2);
     let mut p = player(&doc);
     p.seek(2.0);
-    p.hear(|t| t == 1);
+    p.set_levels(|t| if t == 1 { 1.0 } else { 0.0 });
     p.seek(2.0);
     assert!(loudness(&play(&mut p, 1.0)) < 1e-6, "a harp's note is not plucked again");
-    p.hear(|_| true);
+    p.set_levels(|_| 1.0);
     p.seek(2.0);
     assert!(loudness(&play(&mut p, 1.0)) > 0.003);
     assert!((p.now() - 3.0).abs() < 0.01);
@@ -301,5 +301,39 @@ fn every_instrument_has_a_sound_of_its_own() {
         let program = u16::from(i.program);
         let wanted = if i.is_kit() { vec![(128, program)] } else { vec![(17, program), (0, program), (21, program)] };
         assert!(wanted.iter().any(|w| have.contains(w)), "{} has nothing to play it", i.name);
+    }
+}
+
+#[test]
+fn parts_can_be_turned_down_and_brought_in_while_playing() {
+    let doc = piece(&["horn-f", "flute"], "C5", 2);
+    let mut p = player(&doc);
+    p.set_levels(|t| if t == 0 { 1.0 } else { 0.0 });
+    p.seek(0.0);
+    let wanted = p.needs(0.0);
+    let later = wanted.iter().position(|n| n.at.is_infinite()).unwrap();
+    assert!(later > 0 && wanted[later..].iter().all(|n| n.at.is_infinite()), "the flute's come last");
+    // The same without a change.
+    let mut same = player(&doc);
+    same.set_levels(|t| if t == 0 { 1.0 } else { 0.0 });
+    same.seek(0.0);
+    let before = loudness(&play(&mut same, 2.0)[seconds(1.5, 2.0)]);
+    play(&mut p, 1.0);
+    p.set_levels(|t| if t == 0 { 0.5 } else { 0.0 });
+    let change = play(&mut p, 1.0);
+    let after = loudness(&change[seconds(0.5, 1.0)]);
+    assert!((after / before - 0.5).abs() < 0.1, "{before} to {after}");
+    // The flute joins its note that has gone on for two seconds, and the horn goes.
+    p.set_levels(|t| t as f32);
+    let flute = play(&mut p, 1.0);
+    assert!(loudness(&flute[seconds(0.5, 1.0)]) > 0.003);
+    p.set_levels(|_| 0.0);
+    let end = play(&mut p, 1.5);
+    assert!(loudness(&end[seconds(1.0, 1.5)]) < loudness(&flute) / 20.0, "only the room is left");
+    // No clicks: nothing jumps by much more than notes themselves do.
+    let jump = |x: &[[f32; 2]]| x.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max);
+    let usual = jump(&change[seconds(0.5, 1.0)]).max(jump(&flute[seconds(0.5, 1.0)]));
+    for x in [&change, &flute, &end] {
+        assert!(jump(x) < usual * 3.0, "{} against {usual}", jump(x));
     }
 }

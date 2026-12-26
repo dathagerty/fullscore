@@ -1,4 +1,7 @@
-use crate::{Clef, ClefChange, Direction, Event, Header, Instrument, InstrumentChange, MeasureInfo, Part, Score, StaffId, StaffMeasure, Style};
+use crate::{
+    Clef, ClefChange, Direction, Event, Header, Instrument, InstrumentChange, MeasureInfo, Mix, Part, Score, StaffId,
+    StaffMeasure, Style,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The primitive changes. Applying one yields the one that undoes it, so undo needs no
@@ -42,6 +45,8 @@ pub struct Document {
     undo: Vec<Vec<Op>>,
     redo: Vec<Vec<Op>>,
     version: u64,
+    /// Changes with how the parts are heard.
+    mixed: u64,
 }
 
 fn fresh() -> u64 {
@@ -53,7 +58,7 @@ impl Document {
     /// `score` must be well formed, as from [`Score::new`] or [`from_json`](crate::from_json).
     pub fn new(score: Score) -> Self {
         let revs = score.measures.iter().map(|_| fresh()).collect();
-        Document { score, revs, undo: vec![], redo: vec![], version: fresh() }
+        Document { score, revs, undo: vec![], redo: vec![], version: fresh(), mixed: 0 }
     }
     pub fn score(&self) -> &Score {
         &self.score
@@ -62,9 +67,20 @@ impl Document {
     pub fn revs(&self) -> &[u64] {
         &self.revs
     }
-    /// Changes whenever anything does.
+    /// Changes whenever the music does.
     pub fn version(&self) -> u64 {
         self.version
+    }
+    /// Changes whenever anything that is saved does.
+    pub fn saved(&self) -> u64 {
+        self.version.max(self.mixed)
+    }
+    /// Sets how a part is heard. This is no edit: undoing goes past it, and playing goes on.
+    pub fn set_mix(&mut self, part: usize, mix: Mix) {
+        if let Some(p) = self.score.parts.get_mut(part).filter(|p| p.mix != mix) {
+            p.mix = mix;
+            self.mixed = fresh();
+        }
     }
     /// Runs an edit as one undo step.
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut Tx) -> R) -> R {

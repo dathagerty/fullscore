@@ -195,7 +195,35 @@ pub struct Part {
     /// Where the player takes up another, or the first again. In order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<InstrumentChange>,
+    #[serde(default, skip_serializing_if = "Mix::is_plain")]
+    pub mix: Mix,
     pub staves: Vec<Staff>,
+}
+
+/// How a part is heard when the score is played. Its notation is the same whatever this is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mix {
+    /// Louder or softer than usual, in decibels.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub loudness: i8,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mute: bool,
+    /// Whether only this part and others like it are heard.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub solo: bool,
+}
+
+fn is_zero(n: &i8) -> bool {
+    *n == 0
+}
+
+impl Mix {
+    pub const SOFTEST: i8 = -30;
+    pub const LOUDEST: i8 = 12;
+    pub fn is_plain(&self) -> bool {
+        *self == Mix::default()
+    }
 }
 
 /// Another instrument from the start of a measure on, never the first one. It has as many staves.
@@ -212,7 +240,7 @@ impl Part {
             .iter()
             .map(|_| Staff { measures: vec![StaffMeasure::default(); measures] })
             .collect();
-        Part { instrument, changes: vec![], staves }
+        Part { instrument, changes: vec![], mix: Mix::default(), staves }
     }
     fn change_before(&self, measure: usize) -> Option<&InstrumentChange> {
         self.changes[..self.changes.partition_point(|c| c.measure <= measure)].last()
@@ -688,6 +716,12 @@ pub struct Loc {
 }
 
 impl Score {
+    /// How loud a part is to be heard, 1 being as usual and 0 silent.
+    pub fn gain(&self, part: usize) -> f32 {
+        let mix = self.parts[part].mix;
+        let heard = if self.parts.iter().any(|p| p.mix.solo) { mix.solo } else { !mix.mute };
+        if heard { 10f32.powf(f32::from(mix.loudness) / 20.0) } else { 0.0 }
+    }
     pub fn new(title: &str, instruments: Vec<Instrument>, measures: usize, time: TimeSig, key: Key) -> Self {
         let mut infos = vec![MeasureInfo::new(time, key); measures.max(1)];
         if let Some(last) = infos.last_mut() {

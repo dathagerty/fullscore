@@ -38,6 +38,7 @@ impl Unfolded {
             Part {
                 instrument: first.clone(),
                 changes: (0..order.len()).filter(changed).map(change).collect(),
+                mix: p.mix,
                 staves: p.staves.iter().map(staff).collect(),
             }
         };

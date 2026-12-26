@@ -978,3 +978,27 @@ fn impossible_changes_of_instrument_are_refused() {
     }
     assert!(from_json(&good.replace("[\"alto\"]", "[\"alto\",\"bass\"]")).is_err());
 }
+
+#[test]
+fn the_mix_is_saved_but_is_no_edit() {
+    let mut doc = doc(1, (4, 4));
+    let plain = to_json(doc.score());
+    assert!(!plain.contains("mix"));
+    doc.edit(|t| t.enter(at(0, 0, 1), d("1/4"), &[p("C5")]));
+    let (version, saved) = (doc.version(), doc.saved());
+    doc.set_mix(0, Mix { loudness: -6, ..Mix::default() });
+    assert!(doc.version() == version && doc.saved() != saved, "to be saved, but nothing to draw or play anew");
+    let gains = |doc: &Document| [0, 1].map(|p| (doc.score().gain(p) * 10.0).round());
+    assert_eq!(gains(&doc), [5.0, 10.0]);
+    doc.set_mix(1, Mix { mute: true, ..Mix::default() });
+    assert_eq!(gains(&doc), [5.0, 0.0]);
+    // Solo counts for more than mute, and silences the others.
+    doc.set_mix(1, Mix { mute: true, solo: true, ..Mix::default() });
+    assert_eq!(gains(&doc), [0.0, 10.0]);
+    let saved = to_json(doc.score());
+    assert_eq!(&from_json(&saved).unwrap(), doc.score());
+    assert!(from_json(&saved.replace("-6", "-60")).is_err());
+    // Undoing takes back the note and leaves the mix.
+    doc.undo();
+    assert!(show(&doc, V1, 0) == "-" && doc.score().parts[0].mix.loudness == -6);
+}

@@ -42,7 +42,8 @@ struct Start {
     what: Arc<Performance>,
     from: f64,
     speed: f64,
-    heard: Vec<bool>,
+    /// How loud each track is to be, 1 being as usual.
+    levels: Vec<f32>,
 }
 
 /// A moment in the score, as a measure and whole notes into it.
@@ -85,6 +86,8 @@ struct Now {
     cursor: Loc,
     at: f64,
     state: State,
+    /// How loud each track was last said to be.
+    levels: Vec<f32>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -176,6 +179,7 @@ impl Playback {
             cursor: ed.cursor,
             at,
             state: State::Wanted,
+            levels: vec![],
         });
     }
 
@@ -225,7 +229,7 @@ impl Playback {
             && let Some((what, _)) = self.wanted.take()
         {
             // With no loudspeaker the play button says so; writing goes on in silence.
-            self.hearing = self.out.start(Start { bank, what, from: 0.0, speed: 1.0, heard: vec![true] }).is_ok();
+            self.hearing = self.out.start(Start { bank, what, from: 0.0, speed: 1.0, levels: vec![1.0] }).is_ok();
         }
         if self.hearing {
             match self.out.status() {
@@ -284,13 +288,22 @@ impl Playback {
             }
         }
         ctx.request_repaint();
-        if self.now.as_ref()?.state == State::Wanted {
+        let n = self.now.as_mut()?;
+        let shown = |part| !self.only_shown || ed.view.parts.contains(&part);
+        let level = |part| if shown(part) { ed.score().gain(part) } else { 0.0 };
+        let levels: Vec<f32> = n.what.tracks.iter().map(|t| level(t.staff.part)).collect();
+        if n.levels != levels {
+            if n.state != State::Wanted {
+                self.out.set_levels(&levels);
+            }
+            n.levels = levels;
+        }
+        if n.state == State::Wanted {
             let bank = self.bank(ctx)?;
             let n = self.now.as_mut()?;
-            let shown = |part| !self.only_shown || ed.view.parts.contains(&part);
-            let heard = n.what.tracks.iter().map(|t| shown(t.staff.part)).collect();
+            let levels = n.levels.clone();
             self.hearing = false;
-            if let Err(e) = self.out.start(Start { bank, what: n.what.clone(), from: n.at, speed: f64::from(self.speed), heard }) {
+            if let Err(e) = self.out.start(Start { bank, what: n.what.clone(), from: n.at, speed: f64::from(self.speed), levels }) {
                 self.stop();
                 return Some(e);
             }

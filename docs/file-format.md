@@ -37,7 +37,7 @@ Version 2 added `directions`, `tremolo` and `alternate`. Version 3 added repeats
 instruments, and the `percussion` clef. Version 6 added `ornament`, `arpeggio` and `gliss` to
 events, and the last four `artics`. Version 7 added `clefs` to a staff's measures. Version 8 added `lyrics` to
 events, and note values below `1/64`. Version 9 added `changes` to a part. Version 10 added dynamics among a
-staff's `directions`, and `n`, `pppp`, `ffff`, `sfp`, `sffz`, `fz`, `rf` and `rfz`. Older files are valid version 10 files without them.
+staff's `directions`, and `n`, `pppp`, `ffff`, `sfp`, `sffz`, `fz`, `rf` and `rfz`, and `mix` to a part. Older files are valid version 10 files without them.
 
 `style`, beside `header`, says how the score looks. Its only field is `hide_empty`: when true, printed pages leave out
 instruments that rest for a whole system, but for the first system. It changes no music, so it needed no new version:
@@ -80,6 +80,9 @@ semitones. `program` is a General MIDI program counted from zero. `family` is on
 Where the player takes up another instrument, or goes back to one, the part has it in `changes`, a list in order such as
 `[{ "measure": 12, "instrument": { … } }]`. It is played from the start of that measure, counted from zero and never the first.
 It has as many clefs as the first instrument, and they apply from there until the staves have others.
+
+`mix` is how the part is heard when the score is played: `loudness` in decibels from -30 to 12, where 0 is as usual, and `mute` and
+`solo`, which are true or left out. If any part is `solo`, only those that are will be heard.
 
 An instrument without pitch has a `kit`, a list of its sounds, at most 128. Each has:
 

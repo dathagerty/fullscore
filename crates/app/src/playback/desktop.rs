@@ -28,6 +28,7 @@ struct Desk {
     /// Counts starts and stops, so that a late preparation knows it is no longer wanted.
     turn: u64,
     speed: f64,
+    levels: Vec<f32>,
     /// Seconds it takes the device to play one frame.
     frame: f32,
     /// What played before, still fading out.
@@ -79,21 +80,25 @@ impl Output {
             let mut d = lock(&self.desk);
             d.fade(OVERLAP);
             (d.turn, d.speed, d.frame) = (d.turn + 1, s.speed, 1.0 / rate);
+            d.levels = s.levels.clone();
             (d.finished, d.heard) = (false, None);
             d.turn
         };
         let desk = self.desk.clone();
         std::thread::spawn(move || {
             let mut player = Player::new(s.bank.clone(), s.what, rate);
-            player.hear(|t| s.heard[t]);
+            player.set_levels(|t| s.levels[t]);
             let needs = player.needs(s.from);
             let mut waiting = Some(player);
             let mut begin = || {
                 let Some(mut player) = waiting.take() else { return true };
+                let levels = lock(&desk).levels.clone();
+                player.set_levels(|t| levels[t]);
                 player.seek(s.from);
                 let mut d = lock(&desk);
                 if d.turn == turn {
                     player.set_speed(d.speed);
+                    player.set_levels(|t| d.levels[t]);
                     d.player = Some(player);
                 }
                 d.turn == turn
@@ -122,6 +127,14 @@ impl Output {
         d.speed = speed;
         if let Some(p) = &mut d.player {
             p.set_speed(speed);
+        }
+    }
+
+    pub fn set_levels(&mut self, levels: &[f32]) {
+        let mut d = lock(&self.desk);
+        d.levels = levels.to_vec();
+        if let Some(p) = &mut d.player {
+            p.set_levels(|t| levels[t]);
         }
     }
 
