@@ -1,3 +1,4 @@
+use crate::chords;
 use crate::kits::{self, Sounds};
 use crate::signs::Signs;
 use roxmltree::{Document, Node, ParsingOptions};
@@ -532,7 +533,7 @@ impl<'a> Reader<'a> {
                     "direction" => self.direction(n, at, &st, (part, m, staves), score, &mut marks),
                     "barline" => self.barline(n, m, score),
                     "sound" => self.signs.sound(n, at, m, score),
-                    "harmony" => self.lose("chord symbols"),
+                    "harmony" => self.harmony(n, at, &st, (part, m, staves), score),
                     "figured-bass" => self.lose("figured bass figures"),
                     _ => {}
                 }
@@ -955,6 +956,55 @@ impl<'a> Reader<'a> {
         Some(Pitch::new(step(text(u, "display-step")).unwrap_or(Step::B), 0, octave(number(u, "display-octave"))))
     }
 
+    /// A chord symbol, with what it adds and leaves out written after its kind.
+    fn harmony(&mut self, n: Node, at: Frac, st: &PartState, (part, m, staves): (usize, usize, usize), score: &mut Score) {
+        let staff = number(n, "staff").map_or(0, |s| (s as usize).clamp(1, staves) - 1);
+        let moment = moment(n, at, st, score.measures[m].len());
+        let tone = |what: &str| {
+            let t = child(n, what)?;
+            let step = text(t, &format!("{what}-step"))?.trim().chars().next().and_then(Step::from_letter)?;
+            Some(Tone { step, alter: number(t, &format!("{what}-alter")).unwrap_or(0.0).round().clamp(-2.0, 2.0) as i8 })
+        };
+        let kind = child(n, "kind");
+        let name = text(n, "kind").unwrap_or_default();
+        if name == "none" {
+            return self.mark((m, moment), StaffId { part, staff }, DirectionKind::Technique("N.C.".into()), score);
+        }
+        let said = kind.and_then(|k| k.attribute("text"));
+        let mut after = said.or_else(|| chords::printed(&name)).unwrap_or(&name).to_string();
+        for d in all(n, "degree").filter(|d| d.attribute("print-object") != Some("no")) {
+            let value = text(d, "degree-value").unwrap_or_default();
+            // Often the text has it already.
+            if said.is_some_and(|t| t.contains(&value)) {
+                continue;
+            }
+            let sign = match number(d, "degree-alter").unwrap_or(0.0) as i32 {
+                1.. => "#",
+                0 => "",
+                _ => "b",
+            };
+            after += &match (text(d, "degree-type").as_deref(), sign) {
+                (Some("subtract"), _) => format!("omit{value}"),
+                (_, "") => format!("add{value}"),
+                _ => format!("{sign}{value}"),
+            };
+        }
+        let (key, to_written) = score.written_key(part, m, false);
+        let usual = key.fifths == st.fifths && st.transposition == score.parts[part].at(m).transposition;
+        let to_sound = if usual { to_written.inverse() } else { st.transposition };
+        match tone("root").and_then(|root| Harmony::new(root, &after, tone("bass"))) {
+            Some(h) => {
+                // One at a time.
+                let there = score.parts[part].staves[staff].measures[m].directions.iter().any(|d| d.at == moment && matches!(d.kind, DirectionKind::Chord(_)));
+                if there {
+                    return self.lose("second chord symbols at one moment");
+                }
+                self.mark((m, moment), StaffId { part, staff }, DirectionKind::Chord(h.transpose(to_sound)), score);
+            }
+            None => self.lose("chord symbols"),
+        }
+    }
+
     fn direction(
         &mut self,
         n: Node,
@@ -965,12 +1015,7 @@ impl<'a> Reader<'a> {
         marks: &mut Marks,
     ) {
         let staff = number(n, "staff").map_or(0, |s| (s as usize).clamp(1, staves) - 1);
-        // Marks may stand away from the note they are written beside.
-        let offset = number(n, "offset").unwrap_or(0.0).clamp(-((1 << 24) as f64), (1 << 24) as f64);
-        let offset = Frac::new(offset.round() as i64, st.divisions * 4);
-        // Smaller than any note, it only nudges the symbol on the page.
-        let nudge = offset < grid() && offset > Frac::ZERO - grid();
-        let moment = tidy(if nudge { at } else { st.clock.beside(offset) }).min(score.measures[m].len());
+        let moment = moment(n, at, st, score.measures[m].len());
         let mut italic = false;
         let mut words = Vec::new();
         let mut quarters = None;
@@ -1344,6 +1389,15 @@ impl<'a> Reader<'a> {
         rests(&mut out, at, full, time)?;
         Some(out)
     }
+}
+
+/// When a mark is meant for: it may stand away from the note it is written beside.
+fn moment(n: Node, at: Frac, st: &PartState, len: Frac) -> Frac {
+    let offset = number(n, "offset").unwrap_or(0.0).clamp(-((1 << 24) as f64), (1 << 24) as f64);
+    let offset = Frac::new(offset.round() as i64, st.divisions * 4);
+    // Smaller than any note, it only nudges the symbol on the page.
+    let nudge = offset < grid() && offset > Frac::ZERO - grid();
+    tidy(if nudge { at } else { st.clock.beside(offset) }).min(len)
 }
 
 fn add_mark(e: &mut Event, a: Articulation) {

@@ -1,7 +1,7 @@
 //! The window: bars of controls around the canvas, and dialogs.
 
 use crate::canvas::{Canvas, beat_name, shortcuts};
-use crate::editor::{Editor, Paper, Selection};
+use crate::editor::{Editor, Paper, Selection, Spot};
 use crate::files::{self, Reply};
 use crate::kit::Kit;
 use crate::keyboards::{self, Keyboards};
@@ -78,6 +78,8 @@ enum Dialog {
     Tempo { measure: usize, text: String, quarters: f32 },
     /// Words for the selection: whether they are expression, and what they say.
     Words { expression: bool, text: String },
+    /// The chord symbol at a place, as it is read there.
+    Chord { at: Spot, text: String },
     /// What an imported file held that the score can't.
     Lost(Vec<String>),
 }
@@ -852,10 +854,20 @@ impl App {
         }
     }
 
+    fn chord_symbols(&mut self) {
+        if let Some(at) = self.ed.chord_place() {
+            self.dialog = Dialog::Chord { at, text: self.ed.chord_at(at) };
+        }
+    }
+
     fn words_menu(&mut self, ui: &mut Ui) {
         ui.set_max_width(300.0);
         if ui.add_enabled(self.ed.can_sing(), Button::new("Lyrics…")).on_hover_text("Words under the notes (Ctrl+L)").clicked() {
             self.ed.sing();
+            ui.close();
+        }
+        if ui.add_enabled(self.ed.chord_place().is_some(), Button::new("Chord symbols…")).on_hover_text("Over the staff (Ctrl+K)").clicked() {
+            self.chord_symbols();
             ui.close();
         }
         let words = self.ed.selected_words().cloned();
@@ -1245,6 +1257,7 @@ impl App {
             Dialog::Header(_) => "Title and composer",
             Dialog::Tempo { .. } => "Tempo",
             Dialog::Words { .. } => "Text",
+            Dialog::Chord { .. } => "Chord symbol",
             Dialog::Lost(_) => "Some markings were left out",
         };
         let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
@@ -1349,6 +1362,39 @@ impl App {
                         }
                         open = false;
                     }
+                }
+                Dialog::Chord { at, text } => {
+                    let r = field(ui, "Such as Am7, F#7b9 or C/E", text);
+                    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.memory(|m| m.focused().is_none()) && !entered {
+                        r.request_focus();
+                    }
+                    let read = text.parse::<Harmony>();
+                    let fine = read.is_ok() || text.trim().is_empty();
+                    // Always as tall, so that nothing moves while typing.
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(40.0);
+                        ui.label(RichText::new(read.map_or(String::new(), |h| h.text())).font(theme::title_font(28.0)));
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let next = ui.add_enabled(fine, Button::new(RichText::new("Next note").strong()).fill(theme::ACCENT));
+                        let next = next.on_hover_text("Enter").clicked() || entered && fine;
+                        let done = ui.add_enabled(fine, Button::new("Done")).clicked();
+                        if next || done {
+                            self.ed.set_chord(*at, text);
+                        }
+                        if ui.button("Cancel").clicked() || done {
+                            open = false;
+                        }
+                        if next {
+                            match self.ed.chord_after(*at) {
+                                Some(to) => (*at, *text) = (to, self.ed.chord_at(to)),
+                                None => open = false,
+                            }
+                            self.canvas.reveal = true;
+                        }
+                    });
                 }
                 Dialog::Tempo { measure, text, quarters } => {
                     field(ui, "Marking, such as Allegro", text);
@@ -1579,6 +1625,9 @@ impl eframe::App for App {
             }
             if command(egui::Key::O) {
                 files::open(self.tx.clone(), ctx.clone());
+            }
+            if command(egui::Key::K) {
+                self.chord_symbols();
             }
             if command(egui::Key::L) {
                 self.ed.sing();

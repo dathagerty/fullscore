@@ -11,6 +11,7 @@
 //! All mutation goes through [`Document::edit`], which records inverse operations for undo and
 //! bumps a revision per touched measure so that layout can be incremental.
 
+mod chord;
 mod demo;
 mod document;
 mod drums;
@@ -24,6 +25,7 @@ mod pitch;
 mod rhythm;
 mod route;
 
+pub use chord::{Harmony, Tone};
 pub use demo::demo;
 pub use document::{Document, Op, Tx};
 pub use drums::{Drum, Head, MOST_DRUMS, ORCHESTRAL, Sound, sounds};

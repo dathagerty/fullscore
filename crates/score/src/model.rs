@@ -1,7 +1,7 @@
-use crate::{Clef, Dur, Frac, Instrument, Interval, Key, Pitch, Step};
+use crate::{Clef, Dur, Frac, Harmony, Instrument, Interval, Key, Pitch, Step};
 use serde::{Deserialize, Serialize};
 
-/// Independent rhythmic layers per staff. Voice 0 has stems up when both are used.
+/// Independent rhythmic layers per staff. Where several are used, stems of the first and third go up.
 pub const VOICES: usize = 4;
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
@@ -316,6 +316,8 @@ pub enum DirectionKind {
     Dynamic(Dynamic),
     /// Character, such as `dolce`: italic, beside the dynamics.
     Expression(String),
+    /// A chord symbol, above the staff.
+    Chord(Harmony),
     /// Lasts for `len`, which may run over barlines.
     Hairpin { shape: Hairpin, len: Frac },
 }
@@ -324,10 +326,11 @@ impl Direction {
     /// The order marks are kept in: by time, then hairpins last.
     pub fn order(&self) -> (Frac, u8) {
         let kind = match self.kind {
-            DirectionKind::Technique(_) => 0,
-            DirectionKind::Dynamic(_) => 1,
-            DirectionKind::Expression(_) => 2,
-            DirectionKind::Hairpin { .. } => 3,
+            DirectionKind::Chord(_) => 0,
+            DirectionKind::Technique(_) => 1,
+            DirectionKind::Dynamic(_) => 2,
+            DirectionKind::Expression(_) => 3,
+            DirectionKind::Hairpin { .. } => 4,
         };
         (self.at, kind)
     }

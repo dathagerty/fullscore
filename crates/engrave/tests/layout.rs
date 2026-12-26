@@ -1061,3 +1061,42 @@ fn four_voices_keep_out_of_each_others_way() {
         }
     }
 }
+
+#[test]
+fn chord_symbols_stand_on_one_line_with_room_between() {
+    let mut doc = Document::new(Score::new("", vec![instrument("clarinet-bb").unwrap()], 4, TimeSig::new(4, 4), Key::new(0)));
+    let staff = StaffId { part: 0, staff: 0 };
+    doc.edit(|t| {
+        for measure in 0..3 {
+            for q in 0..4 {
+                let at = Frac::new(q, 4);
+                let kind = DirectionKind::Chord("Ebmaj7#11/Bb".parse().unwrap());
+                t.add_direction(staff, measure, Direction { at, kind });
+                // Low and high notes, a long one, and then nothing at all.
+                if measure == 0 || measure == 1 && q == 0 {
+                    let dur = Dur::new(if measure == 0 { Base::Quarter } else { Base::Whole });
+                    t.enter(Loc { staff, measure, voice: 0, at }, dur, &[["C4", "G6"][q as usize % 2].parse().unwrap()]);
+                }
+            }
+        }
+        t.add_direction(staff, 0, Direction { at: Frac::ZERO, kind: DirectionKind::Technique("solo".into()) });
+    });
+    let scene = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous).draw(doc.score(), Rect::EVERYTHING);
+    let mut marks: BTreeMap<(usize, usize), Rect> = BTreeMap::new();
+    for i in &scene.items {
+        let Some(id) = i.direction else { continue };
+        let b = bounds(i);
+        let r = marks.entry((id.measure, id.index)).or_insert(b);
+        *r = Rect::new(r.min.x.min(b.min.x), r.min.y.min(b.min.y), r.max.x.max(b.max.x), r.max.y.max(b.max.y));
+    }
+    assert_eq!(marks.len(), 13);
+    let all: Vec<&Rect> = marks.values().collect();
+    for (n, a) in all.iter().enumerate() {
+        assert!(all[..n].iter().all(|b| !a.intersects(b)), "{n}: {all:?}");
+    }
+    let heads = scene.items.iter().filter(|i| i.elem.is_some()).map(bounds);
+    assert!(heads.clone().all(|h| all.iter().all(|m| !m.intersects(&h))));
+    // As a clarinet reads them, a tone higher: F.
+    let first = scene.items.iter().find(|i| i.direction.is_some_and(|d| (d.measure, d.index) == (0, 0))).unwrap();
+    assert!(matches!(first.shape, Shape::Glyph { ch: 'F', .. }));
+}

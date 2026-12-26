@@ -97,6 +97,8 @@ pub struct Words {
 
 /// The size of lyrics.
 pub const SUNG: f32 = 2.2;
+/// The size of chord symbols.
+pub const CHORD: f32 = 2.8;
 /// The least room between two words, and between syllables with a hyphen.
 const SPACE: f32 = 0.6;
 const HYPHEN: f32 = 1.2;
@@ -598,14 +600,19 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
         out.hairpins.push((begin, end, width * share));
     };
     for d in &content.directions {
-        match d.kind {
-            DirectionKind::Hairpin { len, .. } if d.at + len <= s.measures[m].len() => {
-                room(d.at, d.at + len, 3.4 + half(d.at) + half(d.at + len));
+        match &d.kind {
+            DirectionKind::Hairpin { len, .. } if d.at + *len <= s.measures[m].len() => {
+                room(d.at, d.at + *len, 3.4 + half(d.at) + half(d.at + *len));
             }
             DirectionKind::Dynamic(_) => {
                 if let Some(before) = louds.iter().map(|l| l.0).filter(|t| *t < d.at).max() {
                     room(before, d.at, half(before) + half(d.at) + 0.8);
                 }
+            }
+            DirectionKind::Chord(h) => {
+                let len = s.measures[m].len();
+                let next = content.directions.iter().filter(|o| o.at > d.at && matches!(o.kind, DirectionKind::Chord(_))).map(|o| o.at);
+                room(d.at, next.min().unwrap_or(len), text_width(Face::Roman, &h.transpose(r.to_written).text(), CHORD) + 0.9);
             }
             _ => {}
         }

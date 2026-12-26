@@ -4,7 +4,7 @@
 
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::Unit;
-use crate::measure::{Chord, SUNG, goes_up};
+use crate::measure::{CHORD, Chord, SUNG, goes_up};
 use crate::scene::{Pt, pt};
 use crate::smufl::{self, CODA, HEAD, SEGNO, SMALL, WAVE_STEP, barline};
 use score::*;
@@ -21,6 +21,7 @@ const GAP: f32 = 0.4;
 pub enum Sign {
     Dynamic(char),
     Words(Face, String),
+    Chord(String),
     /// Half the opening at the left and right ends.
     Hairpin(f32, f32),
     Ornament(Ornate),
@@ -70,6 +71,7 @@ impl Mark {
             Sign::Ornament(o) => self.y - o.reach().0,
             Sign::Breath => self.y - 1.0,
             Sign::Rule => self.y,
+            Sign::Chord(_) => self.y - 2.2,
             _ => self.y - 1.7,
         }
     }
@@ -273,6 +275,8 @@ pub struct Line<'a> {
     pub stretch: f32,
     /// Measure numbers stand over every barline.
     pub numbered: bool,
+    /// Whether everyone reads concert pitch.
+    pub concert: bool,
 }
 
 impl Line<'_> {
@@ -564,10 +568,35 @@ impl Line<'_> {
         out.into_iter()
     }
 
+    /// Chord symbols over the staff, all of a system on one line.
+    fn chords(&self, row: usize, xs: &[Vec<f32>], around: Around, louds: &[Mark]) -> Vec<Mark> {
+        let staff = self.staves[row];
+        let mut out: Vec<Mark> = Vec::new();
+        let mut line = -1.4f32;
+        for (u, unit) in self.units.iter().enumerate() {
+            let to_written = self.score.written_key(staff.part, unit.measure, self.concert).1;
+            for (index, d) in self.score.staff_measure(staff, unit.measure).directions.iter().enumerate() {
+                let DirectionKind::Chord(h) = &d.kind else { continue };
+                let text = h.transpose(to_written).text();
+                let x0 = self.x[u] + unit.eng.x_at(d.at, &xs[u]);
+                let x1 = x0 + text_width(Face::Roman, &text, CHORD);
+                let m = Mark { row, x0, x1, y: 0.0, sign: Sign::Chord(text), id: Some(DirectionId { staff, measure: unit.measure, index }) };
+                let mut roof = self.reach(row, (x0, x1), xs, around).0;
+                if self.numbered && row == 0 {
+                    roof = roof.min(self.over_numbers((self.unit_at(x0), self.unit_at(x1)), (x0, x1)));
+                }
+                line = louds.iter().filter(|o| o.overlaps(&m)).fold(line.min(roof - 0.8), |y, o| y.min(o.top() - 0.8));
+                out.push(m);
+            }
+        }
+        out.iter_mut().for_each(|m| m.y = line);
+        out
+    }
+
     /// Words over the staff, each above whatever it would touch.
     fn above(&self, row: usize, xs: &[Vec<f32>], around: Around, louds: &[Mark], out: &mut Vec<Mark>) {
         let staff = self.staves[row];
-        let mut done: Vec<Mark> = Vec::new();
+        let mut done = self.chords(row, xs, around, louds);
         for (u, unit) in self.units.iter().enumerate() {
             let at = |at| self.x[u] + unit.eng.x_at(at, &xs[u]);
             let mut all: Vec<(f32, String, Option<DirectionId>)> = Vec::new();

@@ -848,3 +848,43 @@ fn voices_go_where_the_file_has_their_stems() {
     assert_eq!(steps(0), [Some(Step::G), None, Some(Step::E), Some(Step::C)]);
     assert_eq!(steps(1), [Some(Step::G), None, None, Some(Step::C)]);
 }
+
+#[test]
+fn chord_symbols_survive_the_trip() {
+    let i = ["clarinet-bb", "piano"].map(|i| instrument(i).unwrap()).to_vec();
+    let mut doc = Document::new(Score::new("", i, 2, TimeSig::new(4, 4), Key::new(-3)));
+    doc.edit(|t| {
+        for (part, chords) in [["C", "F#m7b5/A", "Bbmaj7", "Eb(b5)"], ["G7#9", "Csus4", "D6/9", "Abdim7/Gb"]].into_iter().enumerate() {
+            for (n, h) in chords.into_iter().enumerate() {
+                // In the middle of a note, too, and in a measure of rest.
+                let d = Direction { at: Frac::new(n as i64 % 2 * 3, 4), kind: DirectionKind::Chord(h.parse().unwrap()) };
+                t.add_direction(StaffId { part, staff: part }, n / 2, d);
+            }
+            t.enter(Loc { staff: StaffId { part, staff: part }, measure: 0, voice: 0, at: Frac::ZERO }, Dur::new(Base::Whole), &["C4".parse().unwrap()]);
+        }
+    });
+    let i = back(doc.score());
+    assert_eq!(i.lost, Vec::<String>::new());
+    assert_eq!(i.score.parts, doc.score().parts);
+    // As the clarinet reads them, with the names of their kinds.
+    let x = to_musicxml(doc.score());
+    assert!(x.contains("<root><root-step>G</root-step><root-alter>1</root-alter></root><kind text=\"m7b5\">half-diminished</kind><bass><bass-step>B</bass-step></bass>"));
+}
+
+#[test]
+fn chords_are_named_when_a_file_only_says_their_kind() {
+    let harmony = |s: &str| format!("<harmony><root><root-step>C</root-step></root>{s}</harmony>");
+    let h = [
+        harmony("<kind>minor-seventh</kind>") + &note("C", 2, "quarter", ""),
+        harmony("<kind>dominant</kind><degree><degree-value>9</degree-value><degree-alter>-1</degree-alter><degree-type>add</degree-type></degree>") + &note("C", 2, "quarter", ""),
+        harmony("<kind text=\"7omit3\">dominant</kind><degree><degree-value>3</degree-value><degree-type>subtract</degree-type></degree>") + &note("C", 2, "quarter", ""),
+        harmony("<kind>none</kind>") + &note("C", 2, "quarter", ""),
+    ];
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{}</measure>", h.concat())).as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let got: Vec<String> = i.score.parts[0].staves[0].measures[0].directions.iter().map(|d| match &d.kind {
+        DirectionKind::Chord(h) => h.to_string(),
+        k => format!("{k:?}"),
+    }).collect();
+    assert_eq!(got, ["Cm7", "C7b9", "C7omit3", "Technique(\"N.C.\")"]);
+}

@@ -243,7 +243,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":11"#, r#""version":12"#),
+        (r#""version":12"#, r#""version":13"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -272,6 +272,7 @@ fn marks(doc: &Document) -> Vec<String> {
         DirectionKind::Dynamic(k) => format!("{m}:{} {}", d.at, k.name()),
         DirectionKind::Hairpin { len, .. } => format!("{m}:{} < {len}", d.at),
         DirectionKind::Technique(t) | DirectionKind::Expression(t) => format!("{m}:{} {t}", d.at),
+        DirectionKind::Chord(h) => format!("{m}:{} {h}", d.at),
     };
     (0..s.measures.len())
         .flat_map(|m| s.staff_measure(V1, m).directions.iter().map(move |d| show(m, d)))
@@ -381,7 +382,7 @@ fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
     for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#, r#""version":8"#, r#""version":9"#] {
-        let old = new.replacen(r#""version":11"#, version, 1);
+        let old = new.replacen(r#""version":12"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -625,7 +626,7 @@ fn files_from_when_there_were_two_voices_open() {
     assert_eq!(text.matches(one).count(), 1);
     // They always held both.
     let end = text.find("]]").expect("the end of the voices");
-    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":11"#, r#""version":9"#);
+    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":12"#, r#""version":9"#);
     assert_eq!(from_json(&old).unwrap(), *doc.score());
 }
 
@@ -1132,4 +1133,44 @@ fn a_slur_over_others_is_a_phrase_mark() {
     doc.edit(|t| t.delete(at(0, 2, 4)));
     assert!(toggle(&mut doc, 0, 3));
     assert_eq!(slurs(&doc)[0], [(0, 3), (4, 7)]);
+}
+
+#[test]
+fn chord_symbols_are_read_and_printed() {
+    let read = |s: &str| s.parse::<Harmony>().map(|h| (h.to_string(), h.text()));
+    for (typed, kept, printed) in [
+        ("C", "C", "C"),
+        ("bbmaj7", "Bbmaj7", "B♭maj7"),
+        ("F♯m7b5/C#", "F#m7b5/C#", "F♯m7♭5/C♯"),
+        ("Ebsus4", "Ebsus4", "E♭sus4"),
+        ("C6/9", "C6/9", "C6/9"),
+        ("G7#9/B", "G7#9/B", "G7♯9/B"),
+        ("Dm / F", "Dm/F", "Dm/F"),
+    ] {
+        assert_eq!(read(typed), Ok((kept.into(), printed.into())), "{typed}");
+        assert_eq!(read(kept).unwrap().0, kept);
+    }
+    for bad in ["", "H7", "?", "C and very much more after it"] {
+        assert!(read(bad).is_err(), "{bad}");
+    }
+    // The sign of the kind isn't taken for that of the root.
+    let c = Tone { step: Step::C, alter: 0 };
+    let odd = Harmony::new(c, "b5", None).unwrap();
+    assert_eq!(odd.to_string().parse(), Ok(odd));
+}
+
+#[test]
+fn chord_symbols_are_transposed_with_the_notes() {
+    let mut doc = with_kit("snare-drum");
+    let put = |t: &mut Tx, h: &str| t.add_direction(V1, 0, Direction { at: Frac::ZERO, kind: DirectionKind::Chord(h.parse().unwrap()) });
+    doc.edit(|t| put(t, "Am7"));
+    // Another at the same moment takes its place.
+    doc.edit(|t| put(t, "F#m7/C#"));
+    doc.edit(|t| t.transpose(&[V1], 0..1, Interval { diatonic: 1, chromatic: 1 }));
+    let marks = &doc.score().staff_measure(V1, 0).directions;
+    assert_eq!(marks.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), [DirectionKind::Chord("Gm7/D".parse().unwrap())]);
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+    // Never with two sharps or flats.
+    let g: Harmony = "G#7".parse().unwrap();
+    assert_eq!(g.transpose(Interval { diatonic: 0, chromatic: 1 }).to_string(), "A7");
 }

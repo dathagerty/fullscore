@@ -16,6 +16,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Keyboard and on-screen piano entry. Up to four voices per staff, chords, ties, slurs and phrase marks over them, any tuplet, dynamics, articulations.
 - Hairpins, playing instructions and expression text over any selection, on every selected staff that plays; tremolos on one
   note or between two.
+- Chord symbols, transposed for each player like the notes.
 - Trills, with a line that follows the note through ties and over systems, short trills, mordents and turns, with
   accidentals for the notes they use. Spread chords, glissandos, bowings, harmonics and breaths.
 - Lyrics in up to twelve verses, with hyphens and lines that follow the notes. Type them straight through, or paste a whole
@@ -112,6 +113,7 @@ starts, and makes the release with them attached.
 | `/` | Add a grace note to the selected note; while writing, make the notes that follow grace notes of the last one |
 | `+` `-` | Sharp, flat |
 | `T` / `S` | Tie, slur |
+| Ctrl/Cmd `K` | Type chord symbols from the selected note on; Enter goes to the next |
 | Ctrl/Cmd `L` | Type lyrics from the selected note on. A space or hyphen goes to the next note, `_` holds the word, `~` joins two on one note, `↑` `↓` change verse, Esc ends |
 | `<` `>` | Crescendo, diminuendo; again to remove |
 | `↑` `↓` | Move by a semitone, or to the next percussion sound; with Ctrl/Cmd, by an octave |

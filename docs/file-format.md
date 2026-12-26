@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 11,
+  "version": 12,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -39,7 +39,8 @@ events, and the last four `artics`. Version 7 added `clefs` to a staff's measure
 events, and note values below `1/64`. Version 9 added `changes` to a part. Version 10 added dynamics among a
 staff's `directions`, and `n`, `pppp`, `ffff`, `sfp`, `sffz`, `fz`, `rf` and `rfz`, `phrase_start` and `phrase_end`,
 and `mix` to a part. Version 11 allows more than two `voices`; it leaves out empty ones at the end, where older files always
-have two. Older files are valid version 11 files.
+have two. Version 12 added
+`chord` to `directions`. Older files are valid version 12 files.
 
 `style`, beside `header`, says how the score looks. Its only field is `hide_empty`: when true, printed pages leave out
 instruments that rest for a whole system, but for the first system. It changes no music, so it needed no new version:
@@ -150,5 +151,6 @@ fraction of a whole note. Each has one of:
 | Field | Meaning |
 | --- | --- |
 | `technique` | A playing instruction such as `"pizz."` or `"a2"`, written upright above the staff. |
+| `chord` | A chord symbol such as `"F#m7/C#"`: the root, what is written after it, and after a stroke the bass. Like notes, it is kept as it sounds. |
 | `expression` | Words such as `"dolce"`, written in italics below the staff. |
 | `hairpin` | `shape` is `crescendo` or `diminuendo`; `len` is how long it lasts, as a fraction of a whole note, and may cross into later measures. |

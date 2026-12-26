@@ -310,7 +310,7 @@ impl Layout {
 
     fn marks(&self, score: &Score, staves: &[StaffId], units: &[Unit], x: &[f32], stretch: f32, spans: &Spans) -> Marks {
         let numbered = matches!(self.flow, Flow::Continuous);
-        Line { score, staves, units, x, stretch, numbered }.place(spans)
+        Line { score, staves, units, x, stretch, numbered, concert: self.view.concert }.place(spans)
     }
 
     fn wrapped(&mut self, pass: &mut Pass, width: f32, height: f32, margin: f32) {

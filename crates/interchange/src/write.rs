@@ -1,3 +1,4 @@
+use crate::chords;
 use score::*;
 use std::fmt::Write as _;
 
@@ -118,6 +119,7 @@ fn hairpins(s: &Score) -> Vec<Hair> {
 
 /// What is printed by a staff's marks in one measure: when, and the element that says it, in
 /// order, with the ends of hairpins before the starts of others.
+/// Chord symbols have elements of their own, and here no placement.
 fn staff_marks(s: &Score, id: StaffId, m: usize, hairpins: &[Hair]) -> Vec<(Frac, &'static str, String)> {
     let number = id.staff + 1;
     let mut out = Vec::new();
@@ -138,11 +140,22 @@ fn staff_marks(s: &Score, id: StaffId, m: usize, hairpins: &[Hair]) -> Vec<(Frac
             DirectionKind::Expression(t) => {
                 out.push((d.at, "below", format!("<words font-style=\"italic\">{}</words>", escape(t))));
             }
+            DirectionKind::Chord(h) => out.push((d.at, "", harmony(&h.transpose(s.written_key(id.part, m, false).1)))),
             DirectionKind::Hairpin { .. } => {}
         }
     }
     out.sort_by_key(|d| d.0);
     out
+}
+
+/// What is inside a `harmony` element.
+fn harmony(h: &Harmony) -> String {
+    let tone = |t: Tone, what: &str| {
+        let alter = if t.alter == 0 { String::new() } else { format!("<{what}-alter>{}</{what}-alter>", t.alter) };
+        format!("<{what}><{what}-step>{}</{what}-step>{alter}</{what}>", t.step.letter())
+    };
+    let bass = h.bass.map_or(String::new(), |b| tone(b, "bass"));
+    format!("{}<kind text=\"{}\">{}</kind>{bass}", tone(h.root, "root"), escape(&h.kind), chords::name(&h.kind))
 }
 
 /// The id of a sound: that of an instrument among those of its part, or one of its kit.
@@ -340,13 +353,19 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
             let mut marks = if v == 0 { staff_marks(s, *id, m, hairpins) } else { vec![] }.into_iter().peekable();
             let mut mark_until = |from: Frac, to: Frac, x: &mut Xml| {
                 while let Some((at, placement, what)) = marks.next_if(|k| k.0 < to || to == from) {
-                    x.open(&format!("direction placement=\"{placement}\""));
-                    x.line(&format!("<direction-type>{what}</direction-type>"));
+                    let chord = placement.is_empty();
+                    if chord {
+                        x.open("harmony");
+                        x.line(&what);
+                    } else {
+                        x.open(&format!("direction placement=\"{placement}\""));
+                        x.line(&format!("<direction-type>{what}</direction-type>"));
+                    }
                     if at != from {
                         x.text("offset", units(at) - units(from));
                     }
                     staff.iter().for_each(|n| x.text("staff", n));
-                    x.close("direction");
+                    x.close(if chord { "harmony" } else { "direction" });
                 }
             };
             if events.is_empty() {

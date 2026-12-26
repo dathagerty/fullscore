@@ -657,7 +657,7 @@ impl Tx<'_> {
     }
 
     /// Adds a mark to a staff. A hairpin takes the place of any it would overlap, and a dynamic that
-    /// of another at the same moment.
+    /// or chord symbol that of another at the same moment.
     pub fn add_direction(&mut self, staff: StaffId, measure: usize, d: Direction) {
         if let DirectionKind::Hairpin { len, .. } = d.kind {
             for id in self.score.hairpins_during(staff, (measure, d.at), len).into_iter().rev() {
@@ -665,8 +665,8 @@ impl Tx<'_> {
             }
         }
         let mut all = self.score.staff_measure(staff, measure).directions.clone();
-        if matches!(d.kind, DirectionKind::Dynamic(_)) {
-            all.retain(|o| o.at != d.at || !matches!(o.kind, DirectionKind::Dynamic(_)));
+        if matches!(d.kind, DirectionKind::Dynamic(_) | DirectionKind::Chord(_)) {
+            all.retain(|o| o.at != d.at || std::mem::discriminant(&o.kind) != std::mem::discriminant(&d.kind));
         }
         if !all.contains(&d) {
             all.push(d);
@@ -755,6 +755,12 @@ impl Tx<'_> {
                         }
                     }
                     self.apply(Op::Voice { staff: s, measure: m, voice: v, events });
+                }
+                let mut marks = self.score.staff_measure(s, m).directions.clone();
+                let mut chords = marks.iter_mut().filter_map(|d| if let DirectionKind::Chord(h) = &mut d.kind { Some(h) } else { None }).peekable();
+                if chords.peek().is_some() {
+                    chords.for_each(|h| *h = h.transpose(by));
+                    self.set_directions(s, m, marks);
                 }
             }
             for m in measures.start.saturating_sub(1)..measures.end {

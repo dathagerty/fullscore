@@ -68,6 +68,9 @@ struct LayoutKey {
     width: f32,
 }
 
+/// A moment on a staff.
+pub type Spot = (StaffId, usize, Frac);
+
 /// Time on one staff, from one (measure, offset) to another.
 type Stretch = (StaffId, (usize, Frac), (usize, Frac));
 
@@ -1253,6 +1256,72 @@ impl Editor {
         }
     }
 
+    /// Where a chord symbol would go: at the start of the selection, on its top staff, or where the
+    /// selected one is.
+    pub fn chord_place(&self) -> Option<Spot> {
+        if let Selection::Direction(id) = self.selection
+            && let Some(Direction { at, kind: DirectionKind::Chord(_) }) = self.score().direction(id)
+        {
+            return Some((id.staff, id.measure, *at));
+        }
+        let (staff, (measure, at), _) = self.stretches().into_iter().next()?;
+        Some((staff, measure, at))
+    }
+
+    /// From what sounds to what the player of a staff reads.
+    fn as_read(&self, (staff, measure, _): Spot) -> Interval {
+        self.score().written_key(staff.part, measure, self.view.concert).1
+    }
+
+    /// The chord symbol somewhere as it is read, or nothing.
+    pub fn chord_at(&self, spot: Spot) -> String {
+        let (staff, measure, at) = spot;
+        let mut there = self.score().staff_measure(staff, measure).directions.iter().filter(|d| d.at == at);
+        let h = there.find_map(|d| if let DirectionKind::Chord(h) = &d.kind { Some(h) } else { None });
+        h.map_or(String::new(), |h| h.transpose(self.as_read(spot)).to_string())
+    }
+
+    /// Writes a chord symbol as it is read, or removes the one there if the text is empty.
+    pub fn set_chord(&mut self, spot: Spot, text: &str) {
+        let (staff, measure, at) = spot;
+        if text.trim() == self.chord_at(spot) {
+            return;
+        }
+        let new = text.parse::<Harmony>().map(|h| h.transpose(self.as_read(spot).inverse()));
+        if new.is_err() && !text.trim().is_empty() {
+            return;
+        }
+        let mut there = self.score().staff_measure(staff, measure).directions.iter();
+        let old = there.position(|d| d.at == at && matches!(d.kind, DirectionKind::Chord(_)));
+        self.edit(|t| {
+            if let Some(index) = old {
+                t.remove_direction(DirectionId { staff, measure, index });
+            }
+            if let Ok(h) = new {
+                t.add_direction(staff, measure, Direction { at, kind: DirectionKind::Chord(h) });
+            }
+        });
+        if matches!(self.selection, Selection::Direction(_)) {
+            self.selection = Selection::None;
+        }
+    }
+
+    /// The next place a note or rest starts on the same staff, in any voice, which it selects.
+    pub fn chord_after(&mut self, (staff, measure, at): Spot) -> Option<Spot> {
+        let s = self.score();
+        let next = (measure..s.measures.len()).find_map(|m| {
+            let starts = (0..VOICES).flat_map(|voice| with_onsets(s.voice(staff, m, voice)).map(move |(at, _)| Loc { staff, measure: m, voice, at }));
+            // An empty measure has one place, its start.
+            let empty = s.staff_measure(staff, m).is_silent().then_some(Loc { staff, measure: m, voice: 0, at: Frac::ZERO });
+            starts.chain(empty).filter(|l| (m, l.at) > (measure, at)).min_by_key(|l| (l.at, l.voice))
+        })?;
+        self.selection = match s.event(next) {
+            Some(e) => Selection::Note(Elem::new(next, e.notes.last().map(|n| n.pitch))),
+            None => Selection::None,
+        };
+        Some((staff, next.measure, next.at))
+    }
+
     /// The selected words, if that is what is selected.
     pub fn selected_words(&self) -> Option<&DirectionKind> {
         let Selection::Direction(id) = self.selection else { return None };
@@ -1349,6 +1418,34 @@ fn add_grace(g: &mut Graces, id: GraceId, pitch: Pitch) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chord_symbols_are_written_as_they_are_read() {
+        let i = ["clarinet-bb", "violin"].map(|i| instrument(i).unwrap()).to_vec();
+        let mut e = Editor::new(Score::new("", i, 2, TimeSig::new(4, 4), Key::new(0)));
+        let loc = |q| Loc { staff: staff(0), measure: 0, voice: 0, at: Frac::new(q, 4) };
+        let c: Pitch = "C5".parse().unwrap();
+        e.edit(|t| [0, 2].map(|q| t.enter(loc(q), Dur::new(Base::Half), &[c])));
+        e.select(Elem::new(loc(0), Some(c)), false);
+        let first = e.chord_place().unwrap();
+        e.set_chord(first, "f#m7/C#");
+        assert_eq!(e.chord_at(first), "F#m7/C#");
+        // A clarinet sounds a tone lower.
+        let marks = |e: &Editor| e.score().staff_measure(staff(0), 0).directions.iter().map(|d| d.kind.clone()).collect::<Vec<_>>();
+        assert_eq!(marks(&e), [DirectionKind::Chord("Em7/B".parse().unwrap())]);
+        e.view.concert = true;
+        assert_eq!(e.chord_at(first), "Em7/B");
+        let second = e.chord_after(first).unwrap();
+        assert_eq!((second.1, second.2), (0, Frac::new(1, 2)));
+        let third = e.chord_after(second).unwrap();
+        assert_eq!((third.1, third.2), (1, Frac::ZERO));
+        assert_eq!(e.chord_after(third), None);
+        // What is no chord changes nothing, and an empty text removes it.
+        e.set_chord(first, "?");
+        assert_eq!(e.chord_at(first), "Em7/B");
+        e.set_chord(first, " ");
+        assert_eq!(marks(&e), []);
+    }
 
     fn editor() -> Editor {
         let i = ["violin", "clarinet-bb", "harp"].iter().filter_map(|i| instrument(i)).collect();

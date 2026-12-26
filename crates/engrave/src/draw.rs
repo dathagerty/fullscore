@@ -3,7 +3,7 @@
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::{Flow, Layout, NAME_SIZE, System, Unit};
 use crate::marks::{Above, HOOK, Mark, Ornate, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height};
-use crate::measure::{Beam, CLEF_CHANGE, Chord, SUNG, Spread, StaffEng, self};
+use crate::measure::{Beam, CHORD, CLEF_CHANGE, Chord, SUNG, Spread, StaffEng, self};
 use crate::scene::{Elem, MUSIC, Pt, Rect, Scene, Shape, pt};
 use crate::smufl::*;
 use score::*;
@@ -145,6 +145,7 @@ impl Layout {
             match &m.sign {
                 Sign::Dynamic(g) => out.music(*g, m.x0 - music_bounds(*g).min.x, y, 1.0, None),
                 Sign::Words(face, text) => out.text(*face, text, m.x0, y, WORDS, 0.0),
+                Sign::Chord(text) => out.text(Face::Roman, text, m.x0, y, CHORD, 0.0),
                 Sign::Syllable(text, loc, _) => {
                     out.text(Face::Roman, text, m.x0, y, SUNG, 0.0);
                     out.items[first..].iter_mut().for_each(|i| i.elem = Some(Elem::new(*loc, None)));
