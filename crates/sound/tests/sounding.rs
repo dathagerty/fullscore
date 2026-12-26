@@ -269,6 +269,26 @@ fn every_drum_makes_a_sound_of_its_own() {
 }
 
 #[test]
+fn there_is_a_sound_for_every_one_to_choose_from() {
+    for program in [0, ORCHESTRAL] {
+        let mut heard: Vec<(&str, Vec<[f32; 2]>)> = Vec::new();
+        for s in sounds(program) {
+            let mut doc = piece(&["snare-drum"], "B4", 1);
+            let old = doc.score().parts[0].instrument.clone();
+            let mut new = Instrument { program, ..old.clone() };
+            new.kit[0].key = s.key;
+            assert!(new.free_place(s.at.parse::<Pitch>().unwrap().diatonic(), None).is_some(), "{}", s.name);
+            doc.edit(|t| t.set_kit(0, &old, new, &[]));
+            dynamic(&mut doc, 0, Dynamic::F);
+            let x = play(&mut player(&doc), 0.5);
+            assert!(loudness(&x) > 0.003, "{}: {}", s.name, loudness(&x));
+            assert!(heard.iter().all(|(name, y)| *name != s.name && *y != x), "{}", s.name);
+            heard.push((s.name, x));
+        }
+    }
+}
+
+#[test]
 fn drums_ring_on_but_a_hi_hat_shuts() {
     let mut doc = piece(&["drum-set"], "G#5", 1);
     doc.edit(|t| t.set_info(0, |i| i.tempo = Some(Tempo { text: String::new(), quarters: 240.0 })));

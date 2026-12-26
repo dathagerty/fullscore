@@ -25,7 +25,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Over 80 instruments, and ready-made ensembles from string quartet to brass band and large orchestra. Add, remove, reorder and
   rename players, and save the result as an ensemble of your own to start other scores with.
 - Percussion without pitch: instruments on one line, or a whole section or drum set on five, with noteheads to tell sounds
-  apart. Written by touch, by letter or by name.
+  apart. Written by touch, by letter or by name. Choose which sounds a player has, and how each is written.
 - Repeats, first and second endings, segno, coda, *Fine*, and every kind of *D.C.* and *D.S.* Playback and MIDI follow them.
 - Continuous score, wrapped parts for small screens, and pages as they will print, with or without the staves that rest for a whole system. A new key or time is announced at the end of the line before.
 - Playback with sampled orchestral sounds, following dynamics, hairpins, articulations, slurs, tremolos, ornaments, tempo marks,
@@ -44,7 +44,6 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 
 - Recording from a MIDI keyboard in time: notes from one are written one after another
 - Muted sounds for strings, horns and trombones: they play unmuted. A real tam-tam: a slowed cymbal stands in for it
-- Making up your own percussion setup (imported ones are kept)
 - More than two voices
 - Manual layout adjustment
 - An iPhone and iPad app in the App Store: you have to build it yourself, on a Mac

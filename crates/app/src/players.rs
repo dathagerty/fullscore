@@ -1,6 +1,8 @@
 //! The list of a score's instruments, to add to, reorder and rename, and the user's own ensembles.
 
 use crate::app::{Named, field};
+use crate::kit::{self, Kit};
+use crate::paint::Painter;
 use crate::theme::{self, TOUCH};
 use eframe::egui::{Align, Button, Layout as Flow, RichText, ScrollArea, Ui, vec2};
 use score::*;
@@ -13,6 +15,7 @@ pub enum Change {
     Remove(usize),
     Move(usize, usize),
     Rename(usize, String, String),
+    Sounds(usize, kit::Change),
 }
 
 /// What part of the list is being worked on.
@@ -23,6 +26,8 @@ pub enum Players {
     /// Choosing instruments to add, among those that match some words.
     Adding(String),
     Renaming { at: usize, name: String, short: String },
+    /// Changing what a percussionist has to play.
+    Sounds { at: usize, kit: Box<Kit> },
     /// Naming an ensemble made of the instruments here.
     Saving(String),
 }
@@ -32,6 +37,8 @@ pub enum Players {
 pub struct Outcome {
     pub change: Option<Change>,
     pub save: Option<String>,
+    /// A sound to be heard.
+    pub heard: Option<(Instrument, Pitch)>,
     pub done: bool,
 }
 
@@ -41,11 +48,12 @@ impl Players {
             Players::List => "Instruments",
             Players::Adding(_) => "Add instruments",
             Players::Renaming { .. } => "Rename instrument",
+            Players::Sounds { kit, .. } => kit.title(),
             Players::Saving(_) => "Save as an ensemble",
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, players: &[Instrument]) -> Outcome {
+    pub fn show(&mut self, ui: &mut Ui, players: &[Instrument], painter: &mut Painter) -> Outcome {
         let mut out = Outcome::default();
         let height = ui.ctx().content_rect().height() * 0.5;
         let list = |id: &str| ScrollArea::vertical().id_salt(id).max_height(height).auto_shrink([false, true]);
@@ -84,10 +92,22 @@ impl Players {
             Players::Renaming { at, name, short } => {
                 field(ui, "Name, before the first system", name);
                 field(ui, "Short name, before the others", short);
+                if players[*at].is_kit() && ui.button("Sounds…").on_hover_text("What there is to play, and how it is written").clicked() {
+                    *self = Players::Sounds { at: *at, kit: Box::new(Kit::new(&players[*at], None)) };
+                    return out;
+                }
                 if let Some(ok) = crate::app::confirm(ui, "Rename") {
                     if ok && !name.trim().is_empty() {
                         out.change = Some(Change::Rename(*at, name.trim().into(), short.trim().into()));
                     }
+                    next = Some(Players::List);
+                }
+            }
+            Players::Sounds { at, kit } => {
+                let shown = kit.show(ui, painter);
+                out.heard = shown.heard;
+                out.change = shown.change.map(|c| Change::Sounds(*at, c));
+                if shown.done {
                     next = Some(Players::List);
                 }
             }
@@ -221,6 +241,7 @@ impl Change {
                 (players[at].name, players[at].short) = (name, short);
                 return;
             }
+            Change::Sounds(at, c) => players[at] = c.new,
         }
         number(players.iter_mut());
     }
@@ -232,6 +253,7 @@ impl Change {
             Change::Remove(at) => t.drop_player(at),
             Change::Move(from, to) => t.move_part(from, to),
             Change::Rename(at, name, short) => t.rename_part(at, &name, &short),
+            Change::Sounds(at, c) => t.set_kit(at, &c.old, c.new, &c.moved),
         }
     }
 }

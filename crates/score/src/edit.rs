@@ -1009,6 +1009,27 @@ impl Tx<'_> {
         }
     }
 
+    /// Gives an unpitched instrument of a part other sounds, wherever it is played. Notes for a
+    /// sound that was written at the first of each pair of places move to the second. Those for a
+    /// sound that is gone move to the nearest.
+    pub fn set_kit(&mut self, at: usize, old: &Instrument, new: Instrument, moved: &[(Pitch, Pitch)]) {
+        if !old.is_kit() || !new.is_kit() || new.clefs != old.clefs || *old == new {
+            return;
+        }
+        let mut part = self.score.parts[at].clone();
+        for m in (0..self.score.measures.len()).filter(|m| self.score.parts[at].at(*m) == old) {
+            for s in &mut part.staves {
+                s.measures[m].voices.iter_mut().for_each(|v| new.fit_with(v, moved));
+            }
+        }
+        for i in std::iter::once(&mut part.instrument).chain(part.changes.iter_mut().map(|c| &mut c.instrument)) {
+            if i == old {
+                *i = new.clone();
+            }
+        }
+        self.replace_part(at, part);
+    }
+
     /// What each part plays in a measure, if there is such a measure.
     fn playing(&self, measure: usize) -> Vec<Instrument> {
         let all = self.score.parts.iter().filter(|_| measure < self.score.measures.len());

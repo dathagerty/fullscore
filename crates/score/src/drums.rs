@@ -35,6 +35,90 @@ pub struct Drum {
     pub key: u8,
 }
 
+/// The line of a one-line staff, and the middle one of five.
+const MIDDLE: i32 = 34;
+/// How many staff steps from there a sound can be put.
+const FARTHEST: i32 = 12;
+
+/// A sound that there is to choose from, with a usual way of writing it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Sound {
+    pub key: u8,
+    pub name: &'static str,
+    /// Where it goes on a staff of five lines.
+    pub at: &'static str,
+    pub head: Head,
+}
+
+/// Every sound an instrument with this General MIDI kit can have, those most used first.
+pub fn sounds(program: u8) -> impl Iterator<Item = Sound> {
+    let orchestral = program == ORCHESTRAL;
+    SOUNDS.iter().filter(move |s| s.1.is_none_or(|o| o == orchestral)).map(|&(key, _, name, at, head)| Sound { key, name, at, head })
+}
+
+/// Key, whether only for orchestras or only for others, name, place and head.
+const SOUNDS: &[(u8, Option<bool>, &str, &str, Head)] = {
+    use Head::*;
+    &[
+        (38, None, "Snare drum", "C5", Normal),
+        (40, Some(false), "Tight snare drum", "C5", Normal),
+        (37, None, "Snare rim", "C5", X),
+        (36, None, "Bass drum", "F4", Normal),
+        (35, Some(false), "Low bass drum", "E4", Normal),
+        (57, Some(true), "Clash cymbals", "F5", X),
+        (49, Some(true), "Suspended cymbal", "G5", X),
+        (49, Some(false), "Crash cymbal", "A5", X),
+        (57, Some(false), "Second crash cymbal", "B5", X),
+        (51, None, "Ride cymbal", "F5", X),
+        (59, Some(false), "Second ride cymbal", "F5", X),
+        (53, None, "Ride bell", "F5", Diamond),
+        (55, None, "Splash cymbal", "B5", X),
+        (52, Some(true), "Tam-tam", "D4", Diamond),
+        (52, Some(false), "Chinese cymbal", "B5", CircleX),
+        (42, None, "Hi-hat", "G5", X),
+        (46, None, "Open hi-hat", "G5", CircleX),
+        (44, None, "Hi-hat pedal", "D4", X),
+        (50, None, "High tom", "E5", Normal),
+        (48, None, "High middle tom", "D5", Normal),
+        (47, None, "Middle tom", "D5", Normal),
+        (45, None, "Low middle tom", "B4", Normal),
+        (43, None, "Floor tom", "A4", Normal),
+        (41, None, "Low floor tom", "G4", Normal),
+        (81, None, "Triangle", "A5", Triangle),
+        (80, None, "Damped triangle", "A5", X),
+        (54, None, "Tambourine", "D5", X),
+        (76, None, "High wood block", "E5", X),
+        (77, None, "Low wood block", "C5", X),
+        (85, None, "Castanets", "B4", X),
+        (75, None, "Claves", "B4", X),
+        (83, None, "Sleigh bells", "B5", X),
+        (84, None, "Bell tree", "B5", Diamond),
+        (56, None, "Cowbell", "E5", Triangle),
+        (70, None, "Maracas", "B4", X),
+        (82, None, "Shaker", "B4", X),
+        (69, None, "Cabasa", "B4", X),
+        (60, None, "High bongo", "E5", Normal),
+        (61, None, "Low bongo", "D5", Normal),
+        (63, None, "High conga", "C5", Normal),
+        (62, None, "Muted conga", "C5", X),
+        (64, None, "Low conga", "A4", Normal),
+        (65, None, "High timbale", "E5", Normal),
+        (66, None, "Low timbale", "C5", Normal),
+        (67, None, "High agogo", "E5", Triangle),
+        (68, None, "Low agogo", "C5", Triangle),
+        (73, None, "Short guiro", "B4", X),
+        (74, None, "Long guiro", "B4", X),
+        (58, None, "Vibraslap", "B4", Diamond),
+        (71, None, "Short whistle", "B5", X),
+        (72, None, "Long whistle", "B5", X),
+        (78, None, "Muted cuica", "B4", X),
+        (79, None, "Open cuica", "B4", Normal),
+        (86, None, "Muted surdo", "E4", X),
+        (87, None, "Open surdo", "E4", Normal),
+        (39, Some(false), "Hand clap", "E5", X),
+    ]
+};
+
 /// The most sounds one instrument can have.
 pub const MOST_DRUMS: usize = 128;
 
@@ -62,15 +146,35 @@ impl Instrument {
         let here = kit.iter().position(|d| d.at == at)? as i32;
         Some(kit[(here + by).clamp(0, kit.len() as i32 - 1) as usize])
     }
+    /// Where a sound could be written on this line or space without being taken for another. The
+    /// place that sound `of` the kit has now is free to it.
+    pub fn free_place(&self, diatonic: i32, of: Option<usize>) -> Option<Pitch> {
+        let now = of.map(|i| self.kit[i].at).filter(|p| p.diatonic() == diatonic);
+        let free = |p: &Pitch| !self.kit.iter().any(|d| d.at == *p);
+        now.or_else(|| [0, 1, -1, 2, -2].map(|alter| Pitch::from_diatonic(diatonic, alter)).into_iter().find(free))
+            .filter(|_| (diatonic - MIDDLE).abs() <= FARTHEST)
+    }
     /// Brings notes from elsewhere to the nearest sounds of this kit.
     pub(crate) fn fit(&self, events: &mut [Event]) {
-        let there = |p: Pitch| self.drum(p).or_else(|| self.nearest_drum(p.diatonic(), None)).map_or(p, |d| d.at);
+        self.fit_with(events, &[]);
+    }
+    /// Brings notes to the sounds of this kit: those written at the first of each pair of places
+    /// to the second, and others to the nearest.
+    pub(crate) fn fit_with(&self, events: &mut [Event], moved: &[(Pitch, Pitch)]) {
+        let there = |p: Pitch| match moved.iter().find(|m| m.0 == p) {
+            Some(m) => m.1,
+            // With places given, one that isn't among them no longer means what it did.
+            None => {
+                let same = self.drum(p).filter(|_| moved.is_empty());
+                same.or_else(|| self.nearest_drum(p.diatonic(), None)).map_or(p, |d| d.at)
+            }
+        };
         for e in events {
             e.gliss = false;
             if let Some(o) = &mut e.ornament {
                 (o.above, o.below) = (None, None);
             }
-            if e.pitches().all(|p| self.drum(p).is_some()) {
+            if e.pitches().all(|p| there(p) == p) {
                 continue;
             }
             e.pitches_mut().for_each(|p| *p = there(*p));

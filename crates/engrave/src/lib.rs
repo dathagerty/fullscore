@@ -21,5 +21,5 @@ pub use font::{Face, Glyph, Seg, glyph, text_width};
 pub use layout::{Engraver, Flow, Layout, Place, View, slots};
 pub use marks::bezier;
 pub use pdf::pdf;
-pub use smufl::{accidental as accidental_glyph, dynamic as dynamic_glyph, ornament as ornament_glyph};
+pub use smufl::{accidental as accidental_glyph, dynamic as dynamic_glyph, head as head_glyph, ornament as ornament_glyph};
 pub use scene::{Elem, Item, Pt, Rect, Scene, Shape, lens, pt};

@@ -12,7 +12,7 @@ use crate::editor::{Editor, Selection};
 use eframe::egui::Context;
 use output::Output;
 use perform::Performance;
-use score::{Frac, Loc, Pitch};
+use score::*;
 use sound::Bank;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -220,6 +220,15 @@ impl Playback {
         }
     }
 
+    /// Plays one of the sounds of an instrument, whether or not it is in the score.
+    pub fn listen(&mut self, instrument: Instrument, at: Pitch, ctx: &Context) {
+        self.stop();
+        let score = Score::new("", vec![instrument], 1, TimeSig::new(4, 4), Key::new(0));
+        let loc = Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::ZERO };
+        self.wanted = Some((Arc::new(Performance::glimpse(&score, loc, &[at])), ctx.input(|i| i.time)));
+        self.hear_wanted(ctx);
+    }
+
     fn hear_wanted(&mut self, ctx: &Context) {
         if self.is_playing() || self.wanted.as_ref().is_some_and(|w| ctx.input(|i| i.time) - w.1 > STALE) {
             self.wanted = None;
@@ -332,7 +341,6 @@ impl Playback {
 mod tests {
     use super::*;
     use crate::editor::Selection;
-    use score::*;
 
     fn editor() -> Editor {
         Editor::new(Score::new("", vec![instrument("violin").unwrap()], 3, TimeSig::new(4, 4), Key::new(0)))

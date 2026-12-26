@@ -26,7 +26,7 @@ mod route;
 
 pub use demo::demo;
 pub use document::{Document, Op, Tx};
-pub use drums::{Drum, Head, MOST_DRUMS, ORCHESTRAL};
+pub use drums::{Drum, Head, MOST_DRUMS, ORCHESTRAL, Sound, sounds};
 pub use edit::Clip;
 pub use ensemble::{Ensemble, ensembles, ensembles_from_json, ensembles_to_json, number, orchestra, place};
 pub use file::{FileError, Glance, from_json, glance, to_json};

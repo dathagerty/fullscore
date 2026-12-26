@@ -540,6 +540,67 @@ fn percussion_only_ever_holds_its_own_sounds() {
 }
 
 #[test]
+fn a_percussionist_can_be_given_other_sounds() {
+    let mut doc = with_kit("percussion");
+    let loc = |m, n, d| Loc { staff: KIT, ..at(m, n, d) };
+    // Snare and its rim, bass drum, triangle, and in the second measure a wood block.
+    doc.edit(|t| {
+        t.enter(loc(0, 0, 1), d("1/4"), &[p("C5"), p("F4")]);
+        t.enter(loc(0, 1, 4), d("1/4"), &[p("C#5")]);
+        t.enter(loc(0, 1, 2), d("1/2"), &[p("A5")]);
+        t.enter(loc(1, 0, 1), d("1/1"), &[p("E5")]);
+    });
+    let before = doc.score().clone();
+    let old = before.parts[1].instrument.clone();
+    let mut new = old.clone();
+    // The snare and the bass drum change places, the triangle goes, and a cowbell comes.
+    new.kit.retain(|d| d.name != "Triangle");
+    let which = |k: &Instrument, name: &str| k.kit.iter().position(|d| d.name == name).unwrap();
+    let (snare, bass) = (which(&new, "Snare drum"), which(&new, "Bass drum"));
+    (new.kit[snare].at, new.kit[bass].at) = (p("F4"), p("C5"));
+    new.kit.push(Drum { name: "Cowbell".into(), at: p("A#5"), head: Head::Normal, key: 56 });
+    let moved = [("C5", "F4"), ("F4", "C5"), ("C#5", "C#5"), ("E5", "E5")].map(|(a, b)| (p(a), p(b)));
+    doc.edit(|t| t.set_kit(1, &old, new.clone(), &moved));
+    assert_eq!(show(&doc, KIT, 0), "F4+C5 1/4, C#5 1/4, A#5 1/2 | E5 1/1");
+    assert_eq!(doc.score().parts[1].instrument, new);
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+    doc.undo();
+    assert_eq!(*doc.score(), before);
+}
+
+#[test]
+fn other_sounds_are_for_wherever_the_instrument_is_played() {
+    let mut doc = with_kit("snare-drum");
+    let old = instrument("snare-drum").unwrap();
+    let blocks = instrument("wood-block").unwrap();
+    doc.edit(|t| {
+        t.enter(Loc { staff: KIT, ..at(0, 0, 1) }, d("1/1"), &[p("B4")]);
+        t.set_instrument(1, 1, blocks.clone());
+        t.enter(Loc { staff: KIT, ..at(1, 0, 1) }, d("1/1"), &[p("A4")]);
+    });
+    let mut new = old.clone();
+    new.kit[0].at = p("D5");
+    doc.edit(|t| t.set_kit(1, &old, new.clone(), &[(p("B4"), p("D5"))]));
+    assert_eq!(show(&doc, KIT, 0), "D5 1/1 | A4 1/1");
+    assert_eq!((doc.score().parts[1].at(0), doc.score().parts[1].at(1)), (&new, &blocks));
+}
+
+#[test]
+fn sounds_that_share_a_line_are_never_mixed_up() {
+    let mut i = instrument("percussion").unwrap();
+    let snare = i.kit[0].at;
+    for _ in 0..3 {
+        let at = i.free_place(snare.diatonic(), None).unwrap();
+        assert!(i.drum(at).is_none() && at.diatonic() == snare.diatonic());
+        i.kit.push(Drum { name: "Another".into(), at, head: Head::X, key: 40 });
+    }
+    // Five is all that one place can hold, but a sound that is there may stay.
+    assert_eq!(i.free_place(snare.diatonic(), None), None);
+    assert_eq!(i.free_place(snare.diatonic(), Some(0)), Some(snare));
+    assert_eq!(i.free_place(snare.diatonic() + 40, None), None, "too far from the staff");
+}
+
+#[test]
 fn transposing_leaves_percussion_alone() {
     let mut doc = with_kit("percussion");
     doc.edit(|t| t.enter(at(0, 0, 1), d("1/1"), &[p("D5")]));

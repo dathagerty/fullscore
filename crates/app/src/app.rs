@@ -3,8 +3,9 @@
 use crate::canvas::{Canvas, beat_name, shortcuts};
 use crate::editor::{Editor, Paper, Selection};
 use crate::files::{self, Reply};
+use crate::kit::Kit;
 use crate::keyboards::{self, Keyboards};
-use crate::paint::icon;
+use crate::paint::{Painter, icon};
 use crate::playback::Playback;
 use crate::players::{Change, Players, Takes};
 use crate::shelf::{self, Shelf};
@@ -67,6 +68,8 @@ enum Dialog {
     Instruments(Players),
     /// What a player takes up in the middle of the score.
     Takes(Takes),
+    /// What the percussionist of a part has to play.
+    Sounds { part: usize, kit: Box<Kit> },
     /// How loud each part is played.
     Mixer,
     /// The scores on the shelf, once they are known, and which is about to be deleted.
@@ -552,22 +555,7 @@ impl App {
 
     /// A button with signs side by side.
     fn glyphs(&mut self, ui: &mut Ui, chs: &[char], em: f32, on: bool, enabled: bool, name: &str) -> Response {
-        let (rect, r) = ui.allocate_exact_size(vec2(TOUCH, TOUCH), if enabled { Sense::click() } else { Sense::hover() });
-        r.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, name));
-        if ui.is_rect_visible(rect) {
-            let style = ui.style().interact_selectable(&r, on);
-            let fill = if on { theme::ACCENT } else if r.hovered() { style.weak_bg_fill } else { Color32::TRANSPARENT };
-            ui.painter().rect(rect, 8.0, fill, if r.has_focus() { (2.0, Color32::WHITE) } else { (0.0, fill) }, egui::StrokeKind::Inside);
-            let color = if enabled { theme::TEXT } else { theme::FAINT.gamma_multiply(0.5) };
-            let mut mesh = Mesh::default();
-            let pixel = 1.0 / ui.ctx().pixels_per_point();
-            for (i, ch) in chs.iter().enumerate() {
-                let beside = (i as f32 - (chs.len() as f32 - 1.0) / 2.0) * 14.0;
-                icon(&mut self.canvas.painter, *ch, rect.center() + vec2(beside, 0.0), em, pixel, color, &mut mesh);
-            }
-            ui.painter().add(Shape::mesh(mesh));
-        }
-        r.on_hover_text(name)
+        icon_button(ui, &mut self.canvas.painter, chs, em, on, enabled, name)
     }
 
     fn note_bar(&mut self, ui: &mut Ui) {
@@ -1153,16 +1141,20 @@ impl App {
 
     /// A button for each sound of the percussion under the cursor.
     fn drums(&mut self, ui: &mut Ui) {
-        let kit = self.ed.instrument(self.ed.cursor).kit.clone();
+        let instrument = self.ed.instrument(self.ed.cursor).clone();
         ScrollArea::vertical().max_height(112.0).auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                for d in kit {
+                for d in &instrument.kit {
                     let on = self.ed.last_written() == Some(d.at);
                     if ui.add(Button::new(&d.name).selected(on).min_size(vec2(TOUCH * 1.6, TOUCH))).clicked() {
                         self.ed.writing = true;
                         self.ed.type_drum(d.at);
                         self.canvas.reveal = true;
                     }
+                }
+                if ui.add(Button::new("Sounds…").min_size(vec2(TOUCH, TOUCH))).on_hover_text("Choose what there is to play, and how it is written").clicked() {
+                    let kit = Box::new(Kit::new(&instrument, self.ed.last_written()));
+                    self.dialog = Dialog::Sounds { part: self.ed.cursor.staff.part, kit };
                 }
             });
         });
@@ -1236,6 +1228,7 @@ impl App {
             Dialog::New(_) => "New score",
             Dialog::Shelf { .. } => "My scores",
             Dialog::Takes(_) => "Change instrument",
+            Dialog::Sounds { kit, .. } => kit.title(),
             Dialog::Mixer => "Mixer",
             Dialog::Header(_) => "Title and composer",
             Dialog::Tempo { .. } => "Tempo",
@@ -1250,7 +1243,10 @@ impl App {
                 Dialog::None => {}
                 Dialog::New(NewScore { players: editing @ Some(_), ensemble, .. }) => {
                     let Some(players) = editing else { return };
-                    let out = players.show(ui, &ensemble.instruments);
+                    let out = players.show(ui, &ensemble.instruments, &mut self.canvas.painter);
+                    if let Some((i, at)) = out.heard {
+                        self.playback.listen(i, at, ctx);
+                    }
                     if let Some(c) = out.change {
                         c.make(&mut ensemble.instruments);
                     }
@@ -1287,10 +1283,24 @@ impl App {
                         }
                     }
                 }
+                Dialog::Sounds { part, kit } => {
+                    let out = kit.show(ui, &mut self.canvas.painter);
+                    if let Some((i, at)) = out.heard {
+                        self.playback.listen(i, at, ctx);
+                    }
+                    if let Some(c) = out.change {
+                        self.ed.edit(|t| t.set_kit(*part, &c.old, c.new, &c.moved));
+                        self.ed.selection = Selection::None;
+                    }
+                    open = !out.done;
+                }
                 Dialog::Mixer => open = self.mixer(ui),
                 Dialog::Instruments(players) => {
                     let now: Vec<Instrument> = self.ed.score().parts.iter().map(|p| p.instrument.clone()).collect();
-                    let out = players.show(ui, &now);
+                    let out = players.show(ui, &now, &mut self.canvas.painter);
+                    if let Some((i, at)) = out.heard {
+                        self.playback.listen(i, at, ctx);
+                    }
                     if let Some(c) = out.change {
                         self.change_players(c);
                     }
@@ -1653,7 +1663,27 @@ impl Named for Response {
     }
 }
 
-fn tool(ui: &mut Ui, text: &str, on: bool, enabled: bool) -> Response {
+/// A button with signs side by side.
+pub fn icon_button(ui: &mut Ui, painter: &mut Painter, chs: &[char], em: f32, on: bool, enabled: bool, name: &str) -> Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(TOUCH, TOUCH), if enabled { Sense::click() } else { Sense::hover() });
+    r.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, name));
+    if ui.is_rect_visible(rect) {
+        let style = ui.style().interact_selectable(&r, on);
+        let fill = if on { theme::ACCENT } else if r.hovered() { style.weak_bg_fill } else { Color32::TRANSPARENT };
+        ui.painter().rect(rect, 8.0, fill, if r.has_focus() { (2.0, Color32::WHITE) } else { (0.0, fill) }, egui::StrokeKind::Inside);
+        let color = if enabled { theme::TEXT } else { theme::FAINT.gamma_multiply(0.5) };
+        let mut mesh = Mesh::default();
+        let pixel = 1.0 / ui.ctx().pixels_per_point();
+        for (i, ch) in chs.iter().enumerate() {
+            let beside = (i as f32 - (chs.len() as f32 - 1.0) / 2.0) * 14.0;
+            icon(painter, *ch, rect.center() + vec2(beside, 0.0), em, pixel, color, &mut mesh);
+        }
+        ui.painter().add(Shape::mesh(mesh));
+    }
+    r.on_hover_text(name)
+}
+
+pub fn tool(ui: &mut Ui, text: &str, on: bool, enabled: bool) -> Response {
     ui.add_enabled(enabled, Button::new(text).selected(on).min_size(vec2(TOUCH, TOUCH)))
 }
 
