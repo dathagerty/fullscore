@@ -787,14 +787,16 @@ fn shortcut(ui: &Ui, ed: &mut Editor, canvas: &mut Canvas) {
     }
     for e in events {
         match e {
-            egui::Event::Copy => ed.copy(),
-            egui::Event::Cut => {
+            egui::Event::Copy => {
                 ed.copy();
-                ed.delete();
             }
+            egui::Event::Cut => ed.cut(),
             egui::Event::Paste(_) => ed.paste(),
             _ => {}
         }
+    }
+    if hit(M::NONE, Key::R) {
+        ed.repeat();
     }
     if hit(M::COMMAND, Key::A) {
         ed.select_all();

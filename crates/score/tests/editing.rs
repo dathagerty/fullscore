@@ -1628,3 +1628,59 @@ fn a_slur_pulled_into_shape_is_kept_until_it_changes_sides() {
     doc.edit(|t| t.remove_slur(id));
     assert_eq!((doc.score().slur_ends(id), doc.score().slur_shape(id)), (None, SlurShape::default()));
 }
+
+#[test]
+fn notes_can_be_copied_from_any_beat_to_any_other() {
+    let mut doc = doc(3, (4, 4));
+    doc.edit(|t| {
+        t.enter(at(0, 1, 4), d("1/4"), &[p("C5")]);
+        t.enter(at(0, 1, 2), d("1/4"), &[p("D5")]);
+        t.enter(at(0, 3, 4), d("1/4"), &[p("E5")]);
+        t.enter(at(1, 0, 1), d("1/2"), &[p("F5")]);
+        t.toggle_slur(at(0, 1, 4), at(0, 1, 2));
+        t.toggle_slur(at(0, 3, 4), at(1, 0, 1));
+        let kind = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(2, 1) };
+        t.add_direction(V1, 0, Direction { at: Frac::new(1, 2), kind, above: false, moved: Moved::default() });
+    });
+    // From the last to the first is as good as the other way around.
+    let (x, end) = doc.score().excerpt(at(0, 3, 4), at(0, 1, 4)).unwrap();
+    assert_eq!((x.count(), end), (3, at(0, 1, 1)));
+    // Over the barline, a note is parted and tied.
+    let done = doc.attempt(|t| t.paste_excerpt(at(1, 5, 8), &x));
+    assert_eq!(done, Some((at(1, 5, 8), at(2, 1, 8))));
+    assert_eq!(show(&doc, V1, 0), "r 1/4, C5 1/4, D5 1/4, E5 1/4 | F5 1/2, r 1/8, C5 1/4, D5~ 1/8 | D5 1/8, E5 1/4, r 1/8, r 1/2");
+    // The slur with both its ends came along, and the other did not. The hairpin ends with the notes.
+    let slurs = |l: Loc| doc.score().event(l).unwrap().slur_ends(false);
+    assert_eq!([at(1, 5, 8), at(2, 0, 1), at(2, 1, 8)].map(slurs), [(true, false), (false, true), (false, false)]);
+    let hairpin = &doc.score().staff_measure(V1, 1).directions[0];
+    assert_eq!((hairpin.at, hairpin.kind.len()), (Frac::new(7, 8), Some(Frac::new(1, 2))));
+    doc.score().check().unwrap();
+    // Past the end there are measures added.
+    let (x, end) = doc.score().excerpt(at(1, 0, 1), at(2, 1, 8)).unwrap();
+    assert_eq!(end, at(2, 3, 8));
+    doc.attempt(|t| t.paste_excerpt(at(2, 1, 1), &x)).unwrap();
+    assert_eq!(doc.score().measures.len(), 5);
+    assert!(show(&doc, V1, 0).ends_with("| F5 1/2, r 1/8, C5 1/4, D5~ 1/8 | D5 1/8, E5 1/4, r 1/8, r 1/2"));
+}
+
+#[test]
+fn a_copied_tuplet_stays_whole_or_goes_nowhere() {
+    let mut doc = doc(2, (4, 4));
+    doc.edit(|t| {
+        t.enter(at(0, 0, 1), d("1/8:3/2"), &[p("C5")]);
+        t.enter(at(0, 1, 12), d("1/8:3/2"), &[p("D5")]);
+        t.enter(at(0, 1, 4), d("1/4"), &[p("E5")]);
+    });
+    // One note of it brings the rest.
+    let (x, end) = doc.score().excerpt(at(0, 1, 12), at(0, 1, 12)).unwrap();
+    assert_eq!((x.count(), end), (3, at(0, 1, 4)));
+    let before = doc.score().clone();
+    for bad in [at(0, 7, 8), at(0, 1, 12)] {
+        assert!(doc.attempt(|t| t.paste_excerpt(bad, &x)).is_none());
+        assert_eq!(*doc.score(), before);
+    }
+    assert!(doc.attempt(|t| t.paste_excerpt(at(0, 3, 4), &x)).is_some());
+    assert_eq!(doc.score().voice(V1, 0, 0)[..3], doc.score().voice(V1, 0, 0)[5..]);
+    doc.undo();
+    assert_eq!(*doc.score(), before);
+}

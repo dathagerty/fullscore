@@ -786,11 +786,17 @@ impl App {
             if tool(ui, "Delete", false, any).clicked() {
                 self.ed.delete();
             }
+            if tool(ui, "Cut", false, any).clicked() {
+                self.ed.cut();
+            }
             if tool(ui, "Copy", false, any).clicked() {
                 self.ed.copy();
             }
-            if tool(ui, "Paste", false, any && self.ed.can_paste()).clicked() {
+            if tool(ui, "Paste", false, (any || self.ed.writing) && self.ed.can_paste()).clicked() {
                 self.ed.paste();
+            }
+            if tool(ui, "Repeat", false, any).on_hover_text("Write what is selected again, right after it (R)").clicked() {
+                self.ed.repeat();
             }
             ui.separator();
             if tool(ui, "⏶", false, any).on_hover_text("Up a step").clicked() {

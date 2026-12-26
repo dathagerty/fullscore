@@ -58,6 +58,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Players who change instrument, as from flute to piccolo, with key, clef, sound and the words that tell them.
 - Cues in parts: small notes that show a resting player what another plays. They follow the score, so they cannot go stale either.
 - Line and page breaks where you want them, with paper and staff size, separately for the score and each part.
+- Copying of notes from any beat to any other, of single marks, and of whole measures. A line can be pasted onto several staves at once.
 - Undo for everything. Scores are saved by themselves and stay in the app, under *My scores*.
 
 ## What doesn't, yet
@@ -134,13 +135,14 @@ starts, and makes the release with them attached.
 | `/` | Add a grace note to the selected note; while writing, make the notes that follow grace notes of the last one |
 | `+` `-` | Sharp, flat |
 | `T` / `S` | Tie, slur |
+| `R` | Write what is selected again, right after it |
 | `X` | Flip the stems of the selected notes, or put them back |
 | Ctrl/Cmd `K` | Type chord symbols from the selected note on; Enter goes to the next |
 | Ctrl/Cmd `L` | Type lyrics from the selected note on. A space or hyphen goes to the next note, `_` holds the word, `~` joins two on one note, `↑` `↓` change verse, Esc ends |
 | `<` `>` | Crescendo, diminuendo; again to remove |
 | `↑` `↓` | Move by a semitone, or to the next percussion sound; with Ctrl/Cmd, by an octave |
 | `←` `→` | Move the cursor or selection |
-| Ctrl/Cmd `Z`, `Shift+Z`, `C`, `V`, `A`, `S`, `O` | Undo, redo, copy, paste, select all, save, open |
+| Ctrl/Cmd `Z`, `Shift+Z`, `X`, `C`, `V`, `A`, `S`, `O` | Undo, redo, cut, copy, paste, select all, save, open |
 
 ## How it is put together
 

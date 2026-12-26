@@ -32,6 +32,14 @@ pub enum Paper {
     Pages,
 }
 
+/// What was copied last.
+#[derive(Clone, Debug)]
+enum Copied {
+    Measures(Clip),
+    Notes(Excerpt),
+    Dynamic(Dynamic),
+}
+
 pub struct Editor {
     pub doc: Document,
     pub view: View,
@@ -62,7 +70,7 @@ pub struct Editor {
     pub sounded: Option<(Loc, Vec<Pitch>)>,
     /// Words are being typed.
     pub singing: Option<Singing>,
-    clip: Option<Clip>,
+    clip: Option<Copied>,
     last: Option<Pitch>,
     engraver: Engraver,
     layout: Option<(LayoutKey, Layout)>,
@@ -1778,22 +1786,150 @@ impl Editor {
         }
     }
 
-    pub fn copy(&mut self) {
-        if let Some((staves, measures)) = self.block() {
-            let n = measures.len();
-            self.clip = Some(self.score().copy(&staves, measures));
-            let plural = |n: usize, w: &str| if n == 1 { format!("1 {w}") } else { format!("{n} {w}s") };
-            self.notice = Some(format!("Copied {} on {}.", plural(n, "measure"), if staves.len() == 1 { "1 staff".into() } else { format!("{} staves", staves.len()) }));
+    /// What copying would take, how to say it, and for notes where it ends.
+    fn taken(&self) -> Option<(Copied, String, Option<Loc>)> {
+        let count = |n: usize, w: &str| if n == 1 { format!("1 {w}") } else { format!("{n} {w}s") };
+        let run = |a, b| {
+            let (x, end) = self.score().excerpt(a, b)?;
+            let said = match x.count() {
+                1 if self.score().event(a).is_some_and(|e| !e.is_rest() && e.notes.len() > 1) => count(1, "chord"),
+                n => count(n, "note"),
+            };
+            Some((Copied::Notes(x), said, Some(end)))
+        };
+        match self.selection {
+            Selection::Note(Elem { loc, grace: None, .. }) => run(loc, loc),
+            Selection::Span { from, to } => run(from, to),
+            Selection::Direction(id) => Some((Copied::Notes(Excerpt::mark(self.score().direction(id)?)), "1 mark".into(), None)),
+            Selection::Dynamic(l) => Some((Copied::Dynamic(self.score().event(l)?.dynamic?), "1 dynamic".into(), None)),
+            Selection::Measures { .. } => {
+                let (staves, measures) = self.block()?;
+                let on = if staves.len() == 1 { "1 staff".into() } else { format!("{} staves", staves.len()) };
+                let said = format!("{} on {on}", count(measures.len(), "measure"));
+                Some((Copied::Measures(self.score().copy(&staves, measures)), said, None))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether anything was copied.
+    pub fn copy(&mut self) -> bool {
+        let Some((clip, said, _)) = self.taken() else {
+            if self.has_selection() {
+                self.notice = Some("Select notes, marks or measures to copy.".into());
+            }
+            return false;
+        };
+        self.clip = Some(clip);
+        self.notice = Some(format!("Copied {said}."));
+        true
+    }
+
+    /// Copies, and leaves silence.
+    pub fn cut(&mut self) {
+        if !self.copy() {
+            return;
+        }
+        // The chord that was copied goes, not only the note of it that is selected.
+        if let Selection::Note(Elem { loc, .. }) = self.selection {
+            self.edit(|t| t.delete(loc));
+            self.selection = Selection::Note(Elem::new(loc, None));
+            self.repair();
+        } else {
+            self.delete();
         }
     }
     pub fn can_paste(&self) -> bool {
         self.clip.is_some()
     }
-    pub fn paste(&mut self) {
-        let (Some(clip), Some((staves, measures))) = (self.clip.clone(), self.block()) else { return };
-        if self.edit(|t| t.paste(&clip, staves[0], measures.start)) == 0 {
-            self.notice = Some("Nothing pasted: those measures have a different length.".into());
+
+    /// Where to paste: on each of these staves, from there on.
+    fn paste_places(&self) -> Vec<Loc> {
+        let voice = self.cursor.voice;
+        match self.selection {
+            Selection::None if self.writing => vec![self.cursor],
+            Selection::Note(Elem { loc, .. }) | Selection::Dynamic(loc) => vec![loc],
+            Selection::Span { from, to } => vec![if (to.measure, to.at) < (from.measure, from.at) { to } else { from }],
+            Selection::Direction(id) => {
+                let at = self.score().direction(id).map_or(Frac::ZERO, |d| d.at);
+                vec![Loc { staff: id.staff, measure: id.measure, voice, at }]
+            }
+            _ => {
+                let Some((staves, measures)) = self.block() else { return vec![] };
+                staves.into_iter().map(|staff| Loc { staff, measure: measures.start, voice, at: Frac::ZERO }).collect()
+            }
         }
+    }
+
+    pub fn paste(&mut self) {
+        if let Some(clip) = self.clip.clone() {
+            self.paste_at(&clip, self.paste_places());
+        }
+    }
+
+    /// Writes what is selected once more, right after itself.
+    pub fn repeat(&mut self) {
+        let Some((clip, _, end)) = self.taken() else { return };
+        let places = match (&clip, end, self.block()) {
+            (Copied::Notes(_), Some(end), _) => vec![end],
+            (Copied::Measures(_), _, Some((staves, measures))) => {
+                vec![Loc { staff: staves[0], measure: measures.end, voice: self.cursor.voice, at: Frac::ZERO }]
+            }
+            _ => return,
+        };
+        self.paste_at(&clip, places);
+    }
+
+    fn paste_at(&mut self, clip: &Copied, places: Vec<Loc>) {
+        let (Some(first), Some(last)) = (places.first().copied(), places.last().copied()) else { return };
+        let shown = self.view.staves(self.score());
+        match clip {
+            Copied::Notes(x) => {
+                let done = self.doc.attempt(|t| places.iter().map(|l| t.paste_excerpt(*l, x)).collect::<Option<Vec<_>>>());
+                let Some(done) = done else {
+                    self.notice = Some("Nothing pasted: a tuplet can't go across a barline, or start inside another.".into());
+                    return;
+                };
+                if let Some((_, last)) = done.first().filter(|_| self.writing) {
+                    let len = self.score().event(*last).map_or(Frac::ZERO, |e| e.dur.len());
+                    self.cursor = self.after(*last, len);
+                }
+                self.selection = match done[..] {
+                    [(from, to)] if x.count() > 1 => Selection::Span { from, to },
+                    [(loc, _)] if x.count() == 1 => {
+                        let top = self.score().event(loc).and_then(|e| e.notes.last()).map(|n| n.pitch);
+                        Selection::Note(Elem::new(loc, top))
+                    }
+                    _ => self.selection,
+                };
+            }
+            Copied::Dynamic(d) => {
+                let on = |t: &mut Tx, l: Loc| {
+                    if !t.set_dynamic(l, Some(*d)) {
+                        let kind = DirectionKind::Dynamic(*d);
+                        t.add_direction(l.staff, l.measure, Direction { at: l.at, kind, above: false, moved: Moved::default() });
+                    }
+                };
+                self.doc.edit(|t| places.iter().for_each(|l| on(t, *l)));
+            }
+            Copied::Measures(c) => {
+                // One staff goes to every staff selected, and several from the first on.
+                let tops = if c.staves() == 1 { &places[..] } else { &places[..1] };
+                let done = self.doc.attempt(|t| Some(tops.iter().map(|l| t.paste(c, l.staff, l.measure)).sum::<usize>()).filter(|n| *n > 0));
+                if done.is_none() {
+                    self.notice = Some("Nothing pasted: those measures have a different length.".into());
+                    return;
+                }
+                let last = if c.staves() == 1 {
+                    last.staff
+                } else {
+                    let row = shown.iter().position(|s| *s == first.staff).unwrap_or(0);
+                    shown.get(row + c.staves() - 1).or(shown.last()).copied().unwrap_or(first.staff)
+                };
+                self.selection = Selection::Measures { from: (first.staff, first.measure), to: (last, first.measure + c.measures() - 1) };
+            }
+        }
+        self.repair();
     }
 
     /// The measure that measure-level commands act on.
@@ -2531,5 +2667,55 @@ mod tests {
         e.delete();
         let ev = e.score().event(at).unwrap();
         assert!(ev.dynamic.is_none() && !ev.is_rest() && e.selection == Selection::None);
+    }
+
+    #[test]
+    fn copying_takes_what_is_selected_and_repeating_goes_on_from_it() {
+        let mut e = editor();
+        let at = |part, measure, beat| Loc { staff: staff(part), measure, voice: 0, at: Frac::new(beat, 4) };
+        let put = |e: &mut Editor, beat, p: &str| {
+            e.edit(|t| t.enter(at(0, 0, beat), Dur::new(Base::Quarter), &[p.parse().unwrap()]));
+        };
+        put(&mut e, 0, "C5");
+        put(&mut e, 1, "D5");
+        e.selection = Selection::Span { from: at(0, 0, 1), to: at(0, 0, 0) };
+        e.copy();
+        assert_eq!(e.notice.as_deref(), Some("Copied 2 notes."));
+        // Again and again, over the barline.
+        e.repeat();
+        assert_eq!(pitches(&e, 0, 0), ["C5", "D5", "C5", "D5"]);
+        e.repeat();
+        assert_eq!(e.selection, Selection::Span { from: at(0, 1, 0), to: at(0, 1, 1) });
+        // Onto two staves at once, as one step.
+        e.selection = Selection::Measures { from: (staff(0), 1), to: (staff(1), 1) };
+        e.paste();
+        assert_eq!([pitches(&e, 0, 1), pitches(&e, 1, 1)].map(|p| p[..2].join(" ")), ["C5 D5", "C5 D5"]);
+        e.undo();
+        assert!(pitches(&e, 1, 1).is_empty());
+
+        // One measure of one staff goes to all those selected.
+        e.selection = Selection::Measures { from: (staff(0), 0), to: (staff(0), 0) };
+        e.copy();
+        e.selection = Selection::Measures { from: (staff(0), 1), to: (staff(1), 1) };
+        e.paste();
+        assert_eq!([pitches(&e, 0, 1), pitches(&e, 1, 1)].map(|p| p.join(" ")), ["C5 D5 C5 D5", "C5 D5 C5 D5"]);
+        // Repeating them adds the measure it needs.
+        e.repeat();
+        assert_eq!(e.score().measures.len(), 3);
+        assert_eq!(pitches(&e, 1, 2), ["C5", "D5", "C5", "D5"]);
+
+        // A dynamic by itself, and a cut that leaves a rest.
+        e.edit(|t| t.set_dynamic(at(0, 0, 0), Some(Dynamic::Ff)));
+        e.selection = Selection::Dynamic(at(0, 0, 0));
+        e.cut();
+        assert_eq!(e.score().event(at(0, 0, 0)).unwrap().dynamic, None);
+        e.selection = Selection::Note(Elem::new(at(0, 0, 3), Some("D5".parse().unwrap())));
+        e.paste();
+        assert_eq!(e.score().event(at(0, 0, 3)).unwrap().dynamic, Some(Dynamic::Ff));
+        e.cut();
+        assert!(e.score().event(at(0, 0, 3)).unwrap().is_rest());
+        e.paste();
+        assert_eq!(pitches(&e, 0, 0), ["C5", "D5", "C5", "D5"]);
+        e.score().check().unwrap();
     }
 }

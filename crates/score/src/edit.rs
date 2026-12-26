@@ -11,6 +11,15 @@ pub struct Clip {
     lengths: Vec<Frac>,
 }
 
+impl Clip {
+    pub fn staves(&self) -> usize {
+        self.staves.len()
+    }
+    pub fn measures(&self) -> usize {
+        self.lengths.len()
+    }
+}
+
 impl Score {
     /// Copies whole measures from a run of staves.
     pub fn copy(&self, staves: &[StaffId], measures: std::ops::Range<usize>) -> Clip {
@@ -44,7 +53,7 @@ impl Score {
 }
 
 /// An event list that covers a whole measure even if the voice is silent.
-fn filled(events: &[Event], info: &MeasureInfo) -> Vec<Event> {
+pub(crate) fn filled(events: &[Event], info: &MeasureInfo) -> Vec<Event> {
     if events.is_empty() { rests(Frac::ZERO, info.len(), info.time, None) } else { events.to_vec() }
 }
 
@@ -54,7 +63,7 @@ fn rests(at: Frac, len: Frac, time: TimeSig, tuplet: Option<Tuplet>) -> Vec<Even
 
 /// Writes one sounding length as tied events. Attack marks and the graces before stay on the first,
 /// the slur end, the graces after and what leads on from the note on the last.
-fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
+pub(crate) fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
     let n = durs.len();
     durs.into_iter()
         .enumerate()
@@ -95,7 +104,7 @@ impl Tx<'_> {
     /// Replaces the time `[at, at + len)` in one measure with `new`, which must be that long.
     /// Notes cut short keep their start; the remains of notes cut at the front become rests.
     /// Refuses, changing nothing, if the remains cannot be written as note values.
-    fn splice(&mut self, loc: Loc, len: Frac, new: Vec<Event>) -> bool {
+    pub(crate) fn splice(&mut self, loc: Loc, len: Frac, new: Vec<Event>) -> bool {
         let info = self.score.measures[loc.measure].clone();
         let old = filled(self.score.voice(loc.staff, loc.measure, loc.voice), &info);
         let (start, end) = (loc.at, loc.at + len);
@@ -271,7 +280,7 @@ impl Tx<'_> {
     }
 
     /// Ties the last event of a measure to the next, for the given pitches.
-    fn tie_into(&mut self, from: Loc, notes: &[Note]) {
+    pub(crate) fn tie_into(&mut self, from: Loc, notes: &[Note]) {
         let mut events = self.score.voice(from.staff, from.measure, from.voice).to_vec();
         if let Some(e) = events.last_mut() {
             for n in &mut e.notes {
@@ -314,7 +323,7 @@ impl Tx<'_> {
     }
 
     /// Turns tuplets that a plain value would cut into back into rests.
-    fn clear_tuplets(&mut self, loc: Loc, end: Frac) {
+    pub(crate) fn clear_tuplets(&mut self, loc: Loc, end: Frac) {
         let time = self.score.measures[loc.measure].time;
         for (a, b, _) in self.tuplet_spans(loc) {
             if a < end && loc.at < b {
@@ -862,9 +871,13 @@ impl Tx<'_> {
     }
 
     /// Pastes measures with their top-left at the given staff. Measures whose length differs from
-    /// the source are skipped. Returns how many were written.
+    /// the source are skipped, and measures added at the end if needed. Returns how many were written.
     pub fn paste(&mut self, clip: &Clip, staff: StaffId, measure: usize) -> usize {
         let ids: Vec<StaffId> = self.score.staff_ids().skip_while(|s| *s != staff).collect();
+        let over = (measure + clip.measures()).saturating_sub(self.score.measures.len());
+        if over > 0 {
+            self.append_measures(over);
+        }
         let mut written = 0;
         for (id, src) in ids.into_iter().zip(&clip.staves) {
             for (i, m) in src.iter().enumerate() {

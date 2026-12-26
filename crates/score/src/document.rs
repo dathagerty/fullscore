@@ -113,6 +113,21 @@ impl Document {
         }
         r
     }
+    /// Runs an edit that may fail, as one undo step. If it gives `None`, whatever it did is taken back.
+    pub fn attempt<R>(&mut self, f: impl FnOnce(&mut Tx) -> Option<R>) -> Option<R> {
+        let mut tx = Tx { score: &mut self.score, revs: &mut self.revs, inverse: vec![] };
+        let r = f(&mut tx);
+        let inverse = tx.inverse;
+        if r.is_none() {
+            let mut tx = Tx { score: &mut self.score, revs: &mut self.revs, inverse: vec![] };
+            inverse.into_iter().rev().for_each(|op| tx.apply(op));
+        } else if !inverse.is_empty() {
+            self.undo.push(inverse);
+            self.redo.clear();
+            self.version = fresh();
+        }
+        r
+    }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
