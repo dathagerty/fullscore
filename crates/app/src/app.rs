@@ -274,7 +274,12 @@ impl App {
     }
 
     fn save_score(&self, ctx: &egui::Context) {
-        let name = files::file_name(&self.ed.score().header.title, files::EXTENSION);
+        let mut title = self.ed.score().header.title.trim().to_string();
+        // The folder offered first is where the score itself is, under its own name.
+        if cfg!(target_os = "ios") {
+            title = if title.is_empty() { "Copy".into() } else { format!("{title} copy") };
+        }
+        let name = files::file_name(&title, files::EXTENSION);
         files::save(self.tx.clone(), ctx.clone(), name, to_json(self.ed.score()).into_bytes());
     }
 
