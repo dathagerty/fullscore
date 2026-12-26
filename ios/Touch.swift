@@ -81,6 +81,9 @@ final class Touch: XCTestCase {
         XCTAssert(save.waitForExistence(timeout: 30), "No picker: \(seen())")
         save.tap()
         until("Saving", 90) { !save.exists }
+        // The sheet goes before the file is there, and the next test would stop the app at once.
+        let said = NSPredicate(format: "label BEGINSWITH 'Saved'")
+        _ = app.descendants(matching: .any).matching(said).firstMatch.waitForExistence(timeout: 10)
     }
 
     func test5OffersFilesToOpen() {
