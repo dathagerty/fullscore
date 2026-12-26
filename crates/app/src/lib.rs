@@ -4,6 +4,8 @@ mod app;
 mod canvas;
 mod editor;
 mod files;
+#[cfg(target_os = "ios")]
+pub mod ios;
 mod paint;
 mod playback;
 mod theme;

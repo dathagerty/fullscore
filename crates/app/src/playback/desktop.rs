@@ -134,6 +134,8 @@ impl Output {
 }
 
 fn open(desk: Arc<Mutex<Desk>>) -> Result<(cpal::Stream, f32), String> {
+    #[cfg(target_os = "ios")]
+    crate::ios::be_heard();
     let device = cpal::default_host().default_output_device().ok_or("no loudspeaker or headphones were found")?;
     let config = device.default_output_config().map_err(|e| e.to_string())?;
     let format = config.sample_format();

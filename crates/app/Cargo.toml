@@ -20,14 +20,30 @@ serde.workspace = true
 # Not used directly: switches on the bundled symbol font for icons such as undo.
 egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
 lyon_tessellation = "1"
-rfd = "0.18"
 
 [build-dependencies]
 winresource = "0.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "persistence", "wgpu", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "persistence", "wgpu"] }
 cpal = "0.18"
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+rfd = "0.18"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = [
+    "std", "block2", "objc2-core-foundation", "objc2-uniform-type-identifiers", "UIDocumentPickerViewController", "UIResponder", "UIScene",
+    "UISceneOptions", "UISceneSession", "UIScreen", "UIView", "UIViewController", "UIWindow", "UIWindowScene",
+] }
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTCoreTypes", "UTType"] }
+raw-window-handle = "0.6"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "persistence", "glow"] }

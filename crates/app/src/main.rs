@@ -3,8 +3,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     use eframe::egui::{IconData, ViewportBuilder};
-    // On a Mac the icon comes with the app bundle, and an empty one here leaves it alone.
-    let icon = match cfg!(target_os = "macos") {
+    // On Apple's systems the icon comes with the app bundle, and an empty one here leaves it alone.
+    let icon = match cfg!(target_vendor = "apple") {
         true => IconData::default(),
         false => eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon.png")).expect("our own icon"),
     };
@@ -13,8 +13,19 @@ fn main() -> eframe::Result {
         .with_icon(icon)
         .with_inner_size([1280.0, 860.0])
         .with_min_inner_size([360.0, 480.0]);
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("fullscore", options, Box::new(|cc| Ok(Box::new(fullscore_app::App::new(cc)))))
+    #[allow(unused_mut, reason = "only iOS changes it")]
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    #[cfg(target_os = "ios")]
+    {
+        fullscore_app::ios::begin();
+        options.persistence_path = fullscore_app::ios::storage();
+    }
+    let start = |cc: &eframe::CreationContext<'_>| {
+        #[cfg(target_os = "ios")]
+        fullscore_app::ios::show(cc);
+        fullscore_app::App::new(cc)
+    };
+    eframe::run_native("fullscore", options, Box::new(move |cc| Ok(Box::new(start(cc)))))
 }
 
 #[cfg(target_arch = "wasm32")]

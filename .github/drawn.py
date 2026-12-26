@@ -13,4 +13,8 @@ def share(color):  # of the screen; loosely, since screens have color profiles
 
 page, bars = share((0xFD, 0xFD, 0xFB)), share((0x22, 0x26, 0x2D))
 print(f"{sys.argv[1]}: page {page:.0%}, bars {bars:.0%} of the screen")
+# A sketch, for whoever has only the log.
+small = picture.convert("L").resize((100, 36), Image.BOX)
+for y in range(36):
+    print("|" + "".join("#%=-. "[min(small.getpixel((x, y)) // 43, 5)] for x in range(100)) + "|")
 sys.exit(not (page > 0.2 and bars > 0.02))

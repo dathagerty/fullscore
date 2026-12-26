@@ -1,0 +1,155 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		F50000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2700;
+			};
+			buildConfigurationList = F50000000000000000000002;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = F50000000000000000000003;
+			productRefGroup = F50000000000000000000004 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F50000000000000000000005 /* Fullscore */,
+			);
+		};
+		F50000000000000000000003 = {
+			isa = PBXGroup;
+			children = (
+				F50000000000000000000006 /* Info.plist */,
+				F50000000000000000000007 /* Assets.xcassets */,
+				F50000000000000000000004 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		F50000000000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F50000000000000000000008 /* Fullscore.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		F50000000000000000000006 /* Info.plist */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Info.plist;
+			sourceTree = "<group>";
+		};
+		F50000000000000000000007 /* Assets.xcassets */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder.assetcatalog;
+			path = Assets.xcassets;
+			sourceTree = "<group>";
+		};
+		F50000000000000000000008 /* Fullscore.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = Fullscore.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		F50000000000000000000009 /* Assets.xcassets in Resources */ = {
+			isa = PBXBuildFile;
+			fileRef = F50000000000000000000007 /* Assets.xcassets */;
+		};
+		F50000000000000000000005 /* Fullscore */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F5000000000000000000000A;
+			buildPhases = (
+				F5000000000000000000000B /* Build with cargo */,
+				F5000000000000000000000C /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Fullscore;
+			productName = Fullscore;
+			productReference = F50000000000000000000008 /* Fullscore.app */;
+			productType = "com.apple.product-type.application";
+		};
+		F5000000000000000000000B /* Build with cargo */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			name = "Build with cargo";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec \"$SRCROOT/build.sh\"\n";
+		};
+		F5000000000000000000000C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F50000000000000000000009 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F50000000000000000000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F5000000000000000000000D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F5000000000000000000000A = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F5000000000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F5000000000000000000000D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+			};
+			name = Release;
+		};
+		F5000000000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.dathagerty.fullscore;
+				PRODUCT_NAME = Fullscore;
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+	};
+	rootObject = F50000000000000000000001 /* Project object */;
+}

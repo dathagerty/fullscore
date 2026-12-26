@@ -1,4 +1,4 @@
-//! Opening and saving, on desktop and in the browser.
+//! Opening and saving, on desktop, in the browser and on iOS.
 
 use eframe::egui::DroppedFileHandle;
 use score::{Score, from_json};
@@ -26,7 +26,7 @@ pub enum Reply {
     Notice(String),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 mod platform {
     use super::*;
 
@@ -117,6 +117,16 @@ mod platform {
                 ctx.request_repaint();
             }
         });
+    }
+}
+
+#[cfg(target_os = "ios")]
+mod platform {
+    use super::*;
+    pub use crate::ios::files::{open, open as open_sounds, save};
+
+    pub fn dropped(f: DroppedFileHandle, tx: Sender<Reply>, _: eframe::egui::Context) {
+        let _ = tx.send(reply(&f, f.bytes()));
     }
 }
 

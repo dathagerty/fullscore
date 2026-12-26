@@ -35,7 +35,7 @@ jobs:
             exit 1
           fi
       - run: rustup update stable --no-self-update && rustup default stable
-      - run: rustup component add clippy && rustup target add wasm32-unknown-unknown
+      - run: rustup component add clippy && rustup target add wasm32-unknown-unknown aarch64-apple-ios
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - uses: Swatinem/rust-cache@v2
         with:
@@ -43,6 +43,28 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Clippy for the web build
         run: cargo clippy --locked -p fullscore --lib --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Clippy for iOS
+        run: cargo clippy --locked -p fullscore --target aarch64-apple-ios -- -D warnings
+
+  ipad:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: .github/ipad.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screen-ipad
+          path: screens
+          if-no-files-found: ignore
 
   desktop:
     strategy:

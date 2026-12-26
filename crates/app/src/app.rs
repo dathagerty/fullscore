@@ -1093,9 +1093,15 @@ impl eframe::App for App {
             self.ed.show_part(Some(first));
         }
 
-        let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(8, 6));
-        Panel::top("top").frame(bar).exact_size(56.0).show_separator_line(false).show(ui, |ui| self.top_bar(ui));
-        Panel::bottom("bottom").frame(bar).show_separator_line(false).show(ui, |ui| {
+        // Bars reach under a status bar, a notch or rounded corners, but what is in them doesn't.
+        let (all, safe) = (ctx.viewport_rect(), ctx.content_rect());
+        let edge = [safe.left() - all.left(), all.right() - safe.right(), safe.top() - all.top(), all.bottom() - safe.bottom()].map(|x| x.ceil() as i8);
+        let bar = |top, bottom| {
+            let m = egui::Margin { left: 8 + edge[0], right: 8 + edge[1], top: 6 + top, bottom: 6 + bottom };
+            egui::Frame::new().fill(theme::BAR).inner_margin(m)
+        };
+        Panel::top("top").frame(bar(edge[2], 0)).exact_size(56.0 + f32::from(edge[2])).show_separator_line(false).show(ui, |ui| self.top_bar(ui));
+        Panel::bottom("bottom").frame(bar(0, edge[3])).show_separator_line(false).show(ui, |ui| {
             if self.piano && self.ed.on_kit() {
                 self.drums(ui);
             } else if self.piano {
