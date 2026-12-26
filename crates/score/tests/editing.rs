@@ -1587,3 +1587,22 @@ fn a_score_is_transposed_with_its_keys_and_ties() {
     x.edit(|t| t.transpose_score(Interval::new(0, 1)));
     assert_eq!((show(&x, V1, 0).as_str(), keys(&x)), ("G4~ 1/1 | G4 1/1 | -", vec![-3, 0, 0]));
 }
+
+#[test]
+fn notes_out_of_range_are_told_from_those_that_are_hard() {
+    let how = |id: &str, note: &str| instrument(id).unwrap().reach(p(note));
+    // In sounding pitch: a clarinet in B flat goes down to D, a double bass to E or with more strings C.
+    assert_eq!([how("clarinet-bb", "D3"), how("clarinet-bb", "C#3")], [Playable::Usual, Playable::Beyond]);
+    assert_eq!([how("double-bass", "E1"), how("double-bass", "C1"), how("double-bass", "A0")], [Playable::Usual, Playable::Extreme, Playable::Beyond]);
+    assert_eq!([how("violin", "F#3"), how("viola", "F#3")], [Playable::Beyond, Playable::Usual]);
+    assert_eq!(how("organ", "C0"), Playable::Usual);
+    let score = demo();
+    for staff in score.staff_ids() {
+        for m in 0..score.measures.len() {
+            let i = score.parts[staff.part].at(m);
+            for (_, e) in with_onsets(score.voice(staff, m, 0)) {
+                assert!(i.is_kit() || e.all_notes().all(|n| i.reach(n.pitch) == Playable::Usual), "{} in measure {}: {:?}", i.name, m + 1, e.notes);
+            }
+        }
+    }
+}

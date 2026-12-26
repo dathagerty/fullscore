@@ -24,6 +24,7 @@ const SAVED: &str = "score";
 const HEARS: &str = "hears";
 const METRONOME: &str = "metronome";
 const COUNTS_IN: &str = "counts-in";
+const RANGES: &str = "ranges";
 const ENSEMBLES: &str = "ensembles";
 const KEYBOARDS: &str = "keyboards";
 /// Below this width, the window is treated as a phone's.
@@ -145,6 +146,8 @@ impl App {
         };
         let mut playback = Playback::new();
         let on = |key| cc.storage.and_then(|s| s.get_string(key)).is_some_and(|t| t == "yes");
+        let mut canvas = Canvas::default();
+        canvas.ranges = cc.storage.and_then(|s| s.get_string(RANGES)).is_none_or(|t| t != "no");
         playback.set_metronome(on(METRONOME));
         playback.counts_in = on(COUNTS_IN);
         playback.hears = cc.storage.and_then(|s| s.get_string(HEARS)).is_none_or(|t| t != "no");
@@ -163,7 +166,7 @@ impl App {
             moving,
             trouble: None,
             ed,
-            canvas: Canvas::default(),
+            canvas,
             playback,
             keyboards,
             piano: false,
@@ -612,6 +615,8 @@ impl App {
         if ui.checkbox(&mut style.remind, "Reminder accidentals").on_hover_text(tip).changed() {
             self.ed.edit(|t| t.set_style(style));
         }
+        let tip = "Red for notes the instrument doesn't have, and amber for those that only some players or instruments do. They are never printed so.";
+        ui.checkbox(&mut self.canvas.ranges, "Color notes out of range").on_hover_text(tip);
         ui.separator();
         if ui.button("Open the demonstration score").clicked() {
             self.load(demo());
@@ -2109,6 +2114,7 @@ impl eframe::App for App {
         for (key, on) in [(METRONOME, self.playback.metronome()), (COUNTS_IN, self.playback.counts_in)] {
             storage.set_string(key, if on { "yes" } else { "no" }.into());
         }
+        storage.set_string(RANGES, if self.canvas.ranges { "yes" } else { "no" }.into());
         storage.set_string(HEARS, if self.playback.hears { "yes" } else { "no" }.into());
     }
 

@@ -32,6 +32,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
   stopped and open horn, and snap and left-hand pizzicato.
 - Lyrics in up to twelve verses, with hyphens and lines that follow the notes. Type them straight through, or paste a whole
   verse. Dynamics move above a staff that is sung.
+- Notes an instrument can't play are red on screen, and those only some players manage amber.
 - Transposing a passage or the whole score by any interval, key signatures and chord symbols included, and respelling notes.
 - Pickups, and measures divided by a repeat, numbered as in print. *Go to* finds a measure, rehearsal mark or tempo.
 - Clef changes at any note, not only at barlines.

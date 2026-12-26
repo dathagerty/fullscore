@@ -6,7 +6,7 @@ use crate::playback::Playhead;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Ui, pos2, vec2};
 use engrave::{Layout, Pt, Scene};
-use score::{Base, Dur, Frac, Head, Loc, MarkId, Pitch, Score, Tuplet, Turn};
+use score::{Base, Dur, Frac, Head, Loc, MarkId, Pitch, Playable, Score, Tuplet, Turn};
 use std::sync::Arc;
 
 /// Width of the frozen instrument names, in points.
@@ -37,6 +37,8 @@ pub struct Canvas {
     touch: bool,
     /// Bring the cursor into view on the next frame.
     pub reveal: bool,
+    /// Whether notes out of range are in another colour.
+    pub ranges: bool,
     /// Bring the cursor to the start of the window.
     pub go: bool,
     /// Keep the playing position in view. Off once the user has moved it out.
@@ -51,6 +53,7 @@ struct MeshKey {
     parts: Vec<usize>,
     concert: bool,
     paper: Paper,
+    ranges: bool,
     selection: Selection,
     camera: Camera,
     rect: Rect,
@@ -77,6 +80,7 @@ impl Default for Canvas {
             tap: None,
             touch: false,
             reveal: false,
+            ranges: true,
             go: false,
             follow: false,
             painter: Painter::default(),
@@ -181,6 +185,7 @@ impl Canvas {
             parts: ed.view.parts.clone(),
             concert: ed.view.concert,
             paper: ed.paper,
+            ranges: self.ranges,
             selection: ed.selection,
             camera: cam,
             rect,
@@ -188,10 +193,10 @@ impl Canvas {
         };
         if self.mesh.as_ref().is_none_or(|(k, _)| *k != key) {
             let mut mesh = Mesh::default();
-            let selected = ed.selection;
+            let (selected, ranges) = (ed.selection, self.ranges);
             let (layout, score) = ed.laid_out(width);
             let scene = layout.draw(score, cam.view(rect));
-            self.painter.scene(&scene, cam, pixel, &mut mesh, |i| ink(i, selected));
+            self.painter.scene(&scene, cam, pixel, &mut mesh, |i| ink(i, selected, ranges.then_some(score)));
             self.mesh = Some((key, Arc::new(mesh)));
         }
         if let Some((_, mesh)) = &self.mesh {
@@ -621,7 +626,8 @@ fn shown_at(ed: &Editor, loc: Loc, pos: i32, step: i32, written: Pitch) -> i32 {
     if ed.instrument(loc).is_kit() { pos + step - written.diatonic() } else { pos }
 }
 
-fn ink(item: &engrave::Item, selected: Selection) -> Color32 {
+/// The colour of something in the score. With a score, that says which notes are out of range.
+fn ink(item: &engrave::Item, selected: Selection, ranges: Option<&Score>) -> Color32 {
     if let Some(m) = item.mark {
         let on = match selected {
             Selection::Direction(id) => m == id.into(),
@@ -639,7 +645,18 @@ fn ink(item: &engrave::Item, selected: Selection) -> Color32 {
         }
         _ => false,
     };
-    if on { theme::voice(e.loc.voice) } else { theme::INK }
+    if on {
+        return theme::voice(e.loc.voice);
+    }
+    let reach = || {
+        let (s, p) = (ranges?, e.pitch?);
+        Some(s.parts.get(e.loc.staff.part)?.at(e.loc.measure).reaches(s.event(e.loc)?, p))
+    };
+    match reach() {
+        Some(Playable::Beyond) => theme::BEYOND,
+        Some(Playable::Extreme) => theme::EXTREME,
+        _ => theme::INK,
+    }
 }
 
 pub fn pitch_name(p: Pitch) -> String {

@@ -14,6 +14,9 @@ const FOURTH: Color32 = Color32::from_rgb(0x96, 0x66, 0x00);
 /// The playing position.
 pub const PLAYING: Color32 = Color32::from_rgb(0xE0, 0x5A, 0x1C);
 /// For what can't be undone.
+/// Notes that can't be played, and those that not everyone can.
+pub const BEYOND: Color32 = Color32::from_rgb(0xD0, 0x21, 0x21);
+pub const EXTREME: Color32 = Color32::from_rgb(0xB8, 0x72, 0x00);
 pub const DANGER: Color32 = Color32::from_rgb(0xC0, 0x36, 0x36);
 pub const BAR: Color32 = Color32::from_rgb(0x22, 0x26, 0x2D);
 const RAISED: Color32 = Color32::from_rgb(0x32, 0x38, 0x42);
