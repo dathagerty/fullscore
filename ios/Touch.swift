@@ -72,14 +72,15 @@ final class Touch: XCTestCase {
         }
     }
 
+    /// The script looks for the copy too. The message that it was saved goes by while a slow machine is
+    /// still looking.
     func test4SavesACopy() {
         find("Score menu").tap()
         find("Save a copy…").tap()
         let save = app.buttons["Save"]
         XCTAssert(save.waitForExistence(timeout: 30), "No picker: \(seen())")
         save.tap()
-        let saved = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Saved '"))
-        until("Saving") { saved.count > 0 }
+        until("Saving", 90) { !save.exists }
     }
 
     func test5OffersFilesToOpen() {

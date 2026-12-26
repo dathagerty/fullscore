@@ -58,5 +58,6 @@ grep "error: -\[" "screens/$kind-touch.log" | sed "s/^/::warning::/"
 data=$(xcrun simctl get_app_container "$device" $app data)
 ls -l "$data/Documents"
 grep -q '"format":"fullscore"' "$data/Documents/"*.fullscore || fail "It didn't keep the score"
+grep -q '"format":"fullscore"' "$data/Documents/"*" copy.fullscore" || fail "It didn't save a copy"
 [ $passed -eq 0 ] || fail "Touching it on the $kind doesn't do what it should"
 xcrun simctl shutdown "$device"
