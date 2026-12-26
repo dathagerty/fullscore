@@ -1719,7 +1719,9 @@ impl App {
     fn toast(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         if let Some(n) = self.ed.notice.take() {
-            self.notice = Some((n, now + 4.0));
+            // Long enough to read twice.
+            let time = 4.0 + n.chars().count() as f64 * 0.06;
+            self.notice = Some((n, now + time));
         }
         let Some((text, until)) = &self.notice else { return };
         if now > *until {

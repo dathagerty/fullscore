@@ -45,13 +45,16 @@ if ! grep -q "$app" <<<"$running"; then
   fail "It stopped by itself on the $kind"
 fi
 [ $drawn -eq 0 ] || fail "It isn't on the screen of the $kind"
+# The simulator can stand still for longer than a message is shown, so a test that fails is tried once
+# more, and that is said.
 # perl's alarm, as a Mac has no timeout command. A test that hangs shows how far it got.
 perl -e 'alarm shift; exec @ARGV' 1000 xcodebuild test-without-building -project ios/Fullscore.xcodeproj -scheme Fullscore \
   -configuration Release -destination "id=$device" -derivedDataPath target/xcode -parallel-testing-enabled NO \
   -test-timeouts-enabled YES -default-test-execution-time-allowance 240 -maximum-test-execution-time-allowance 240 \
-  -collect-test-diagnostics never 2>&1 |
+  -collect-test-diagnostics never -retry-tests-on-failure -test-iterations 2 2>&1 |
   tee "screens/$kind-touch.log" | grep -v 'Checking\|\[MT\]\|Capturing' | cut -c1-300 | head -3000
 passed=${PIPESTATUS[0]}
+grep "error: -\[" "screens/$kind-touch.log" | sed "s/^/::warning::/"
 data=$(xcrun simctl get_app_container "$device" $app data)
 ls -l "$data/Documents"
 grep -q '"format":"fullscore"' "$data/Documents/"*.fullscore || fail "It didn't keep the score"
