@@ -1,6 +1,6 @@
 //! Which SMuFL character stands for what, and standard engraving measurements.
 
-use score::{Articulation, Base, Clef, Dynamic, Head};
+use score::{Articulation, Base, Clef, Dynamic, Head, OrnamentKind};
 
 pub const STAFF_LINE: f32 = 0.13;
 pub const STEM: f32 = 0.12;
@@ -133,10 +133,29 @@ pub fn articulation(a: Articulation, above: bool) -> char {
         Articulation::Staccato => ('\u{E4A2}', '\u{E4A3}'),
         Articulation::Tenuto => ('\u{E4A4}', '\u{E4A5}'),
         Articulation::Marcato => ('\u{E4AC}', '\u{E4AD}'),
+        Articulation::Harmonic => ('\u{E614}', '\u{E614}'),
+        Articulation::UpBow => ('\u{E612}', '\u{E612}'),
+        Articulation::DownBow => ('\u{E610}', '\u{E610}'),
         Articulation::Fermata => ('\u{E4C0}', '\u{E4C1}'),
+        Articulation::Breath => ('\u{E4CE}', '\u{E4CE}'),
     };
     if above { up } else { down }
 }
+
+pub fn ornament(o: OrnamentKind) -> char {
+    match o {
+        OrnamentKind::Trill => '\u{E566}',
+        OrnamentKind::ShortTrill => '\u{E56C}',
+        OrnamentKind::Mordent => '\u{E56D}',
+        OrnamentKind::Turn => '\u{E567}',
+        OrnamentKind::InvertedTurn => '\u{E568}',
+    }
+}
+/// One wave of the line after a trill, and how far the next is from it.
+pub const WAVE: char = '\u{EAA4}';
+pub const WAVE_STEP: f32 = 0.95;
+/// Size of accidentals on ornaments.
+pub const SMALL: f32 = 0.65;
 
 /// Tremolo strokes for one stem, centred on the origin.
 pub fn strokes(n: u8) -> char {

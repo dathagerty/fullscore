@@ -23,6 +23,15 @@ pub struct Head {
     pub tie: bool,
 }
 
+/// The wavy line beside a chord that is spread.
+pub struct Spread {
+    pub down: bool,
+    /// Its middle.
+    pub dx: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
 pub struct Stem {
     pub dx: f32,
     pub base: f32,
@@ -57,6 +66,12 @@ pub struct Chord {
     pub slur_end: bool,
     pub left: f32,
     pub right: f32,
+    /// The ornament over the note, with the alterations it shows as written.
+    pub ornament: Option<Ornament>,
+    pub arpeggio: Option<Spread>,
+    /// A line leads to the next note.
+    pub gliss: bool,
+    pub breath: bool,
     /// Set when this is a grace, and then its size and how far it stands from its column, which
     /// is that of its note or, when it comes after, of whatever comes next.
     pub grace: Option<GraceId>,
@@ -637,6 +652,10 @@ fn chord(
         slur_end: e.slur_end,
         left: 0.0,
         right: HEAD,
+        ornament: e.ornament.map(|o| written(o, e, r.to_written)),
+        arpeggio: None,
+        gliss: e.gliss,
+        breath: e.artics.contains(&Articulation::Breath),
         grace: None,
         scale: 1.0,
         dx: 0.0,
@@ -718,6 +737,12 @@ fn chord(
         }
     }
     c.left = left;
+    c.arpeggio = e.arpeggio.map(|a| {
+        c.left += 1.0;
+        let (top, bottom) = (hi as f32 / 2.0, lo as f32 / 2.0);
+        let extra = ((2.0 - (bottom - top)) / 2.0).max(0.5);
+        Spread { down: a == Arpeggio::Down, dx: -left - 0.55, top: top - extra, bottom: bottom + extra }
+    });
 
     // Ledger lines.
     let over = smufl::LEDGER_OVERHANG;
@@ -774,6 +799,18 @@ fn chord(
         c.right = c.right.max(s.dx + 0.65);
     }
 
+    // Signs wider than the note keep clear of their neighbours'.
+    if let Some(o) = e.ornament {
+        let over = (music_bounds(smufl::ornament(o.kind)).max.x - HEAD) / 2.0 + 0.1;
+        c.left = c.left.max(over);
+        c.right = c.right.max(HEAD + over);
+    }
+    if e.gliss {
+        c.right += 1.4;
+    } else if c.breath {
+        c.right += 0.6;
+    }
+
     // Articulations go by the heads, away from the stem; fermatas and marcato always above.
     let mut near_y = if c.up { lo as f32 / 2.0 + 0.5 } else { hi as f32 / 2.0 - 0.5 };
     let mut far_y = c.stem.as_ref().map_or(hi as f32 / 2.0 - 0.5, |s| if s.up { s.tip } else { hi as f32 / 2.0 - 0.5 });
@@ -785,10 +822,12 @@ fn chord(
     }
     let (first, last) = smufl::lines(r.of.lines);
     let mut marks = e.artics.clone();
+    marks.retain(|a| !a.ends());
     marks.sort_by_key(|a| *a as u8);
     for a in marks {
         let above = matches!(a, Articulation::Fermata | Articulation::Marcato)
-            || if both { voice == 0 } else { !c.up };
+            || if both { voice == 0 } else { !c.up }
+            || !both && matches!(a, Articulation::Harmonic | Articulation::UpBow | Articulation::DownBow);
         let glyph = smufl::articulation(a, above);
         let b = music_bounds(glyph);
         let (w, h) = (b.max.x - b.min.x, b.max.y - b.min.y);
@@ -820,6 +859,16 @@ fn chord(
     c
 }
 
+/// An ornament with its alterations as they are read rather than as they sound.
+fn written(o: Ornament, e: &Event, to_written: Interval) -> Ornament {
+    let mut out = o;
+    for (above, step) in [(true, 1), (false, -1)] {
+        let near = o.alter(above).zip(e.top()).map(|(a, top)| Pitch::from_diatonic(top.diatonic() + step, a));
+        out.set_alter(above, near.map(|p| p.transpose(to_written).alter));
+    }
+    out
+}
+
 /// Heads narrower than others on their stem still touch it.
 fn beside_stem(glyph: char, widest: f32, up: bool) -> f32 {
     if up { widest - music_bounds(glyph).max.x } else { 0.0 }
@@ -848,6 +897,7 @@ fn separate_voices(chords: &mut [Chord]) {
         if !l.accidentals.is_empty() && !u.accidentals.is_empty() {
             let clear = u.left;
             l.accidentals.iter_mut().for_each(|a| a.1 -= clear);
+            l.arpeggio.iter_mut().for_each(|a| a.dx -= clear);
             l.left += clear;
         }
     }
@@ -963,6 +1013,7 @@ fn turn(c: &mut Chord, up: bool) {
             c.right = c.right.max(width + shift);
         } else {
             c.accidentals.iter_mut().for_each(|a| a.1 -= shift);
+            c.arpeggio.iter_mut().for_each(|a| a.dx -= shift);
             c.left += shift;
         }
     }

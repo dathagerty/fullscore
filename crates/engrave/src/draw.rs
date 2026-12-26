@@ -2,8 +2,8 @@
 
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::{Flow, Layout, NAME_SIZE, System, Unit};
-use crate::marks::{Above, HOOK, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height};
-use crate::measure::{Beam, Chord, StaffEng};
+use crate::marks::{Above, HOOK, Mark, Ornate, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height};
+use crate::measure::{self, Beam, Chord, Spread, StaffEng};
 use crate::scene::{Elem, MUSIC, Pt, Rect, Scene, Shape, pt};
 use crate::smufl::*;
 use score::*;
@@ -71,6 +71,7 @@ impl Layout {
                 if y + staff.bottom >= clip.min.y - 2.0 && y + staff.top <= clip.max.y + 2.0 {
                     draw_staff(staff, unit, (s.x[u], s.x[u + 1]), y, &xs, out);
                     self.ties(s, u, row, &xs, out);
+                    self.glisses(score, s, u, row, &xs, out);
                 }
             }
             let info = &score.measures[unit.measure + unit.eng.span - 1];
@@ -123,6 +124,8 @@ impl Layout {
             match &m.sign {
                 Sign::Dynamic(g) => out.music(*g, m.x0 - music_bounds(*g).min.x, y, 1.0, None),
                 Sign::Words(face, text) => out.text(*face, text, m.x0, y, WORDS, 0.0),
+                Sign::Breath => out.music(articulation(Articulation::Breath, true), m.x0, y, 1.0, None),
+                Sign::Ornament(o) => ornament(o, m, y, out),
                 Sign::Hairpin(a, b) => {
                     // Level with the middle of the dynamics.
                     let mid = y - 0.45;
@@ -329,6 +332,93 @@ impl Layout {
         }
     }
 
+    /// Lines from notes to those they slide to, paired from the top of each chord.
+    fn glisses(&self, score: &Score, s: &System, u: usize, row: usize, xs: &[f32], out: &mut Scene) {
+        let unit = &s.units[u];
+        let staff = &unit.eng.staves[row];
+        let y = s.staff_y[row];
+        let mut slide = |a: Pt, b: Pt| {
+            // Short of both heads, and level with neither.
+            let (w, h) = (b.x - a.x, b.y - a.y);
+            let trim = 0.25 / w.hypot(h).max(0.5);
+            out.line(pt(a.x + w * trim, a.y + h * trim), pt(b.x - w * trim, b.y - h * trim), 0.16);
+        };
+        let height = |h: &measure::Head| y + h.pos as f32 / 2.0;
+        let start = |c: &Chord, h: &measure::Head| {
+            let dots = c.dots.iter().map(|d| d.0 + 0.4).fold(0.0, f32::max);
+            pt(s.x[u] + xs[c.col] + (h.dx + music_bounds(h.glyph).max.x).max(dots), height(h))
+        };
+        for (i, c) in staff.chords.iter().enumerate().filter(|(_, c)| c.gliss) {
+            let here = staff.chords.get(i + 1).filter(|d| d.voice == c.voice).map(|d| (d, s.x[u] + xs[d.col]));
+            let next = here.or_else(|| {
+                let next = s.units.get(u + 1)?;
+                let d = next.eng.staves[row].chords.iter().find(|d| d.voice == c.voice)?;
+                Some((d, s.x[u + 1] + next.eng.xs(s.stretch)[d.col]))
+            });
+            if let Some((d, x)) = next {
+                for (h, k) in c.heads.iter().zip(&d.heads) {
+                    slide(start(c, h), pt(x - d.left, height(k)));
+                }
+            } else if let Some((_, e)) = score.next_event(c.loc(unit.measure)) {
+                // Over the end of the system: half way there.
+                for (h, n) in c.heads.iter().zip(e.notes.iter().rev()) {
+                    let a = start(c, h);
+                    let by = (h.pitch.diatonic() - n.pitch.diatonic()) as f32 / 4.0;
+                    slide(a, pt(s.x[u + 1] - 0.3, a.y + by));
+                }
+            }
+        }
+        for c in staff.chords.iter().filter(|c| u == 0 && c.at.is_zero()) {
+            let Some((_, e)) = score.previous_event(c.loc(unit.measure)).filter(|p| p.1.gliss) else { continue };
+            for (h, n) in c.heads.iter().zip(e.notes.iter().rev()) {
+                let end = pt(s.x[0] + xs[c.col] - c.left, height(h));
+                let by = (h.pitch.diatonic() - n.pitch.diatonic()) as f32 / 4.0;
+                slide(pt(end.x - 1.1, end.y + by.clamp(-1.5, 1.5)), end);
+            }
+        }
+    }
+}
+
+/// An ornament on a baseline, with its accidentals and line.
+fn ornament(o: &Ornate, m: &Mark, y: f32, out: &mut Scene) {
+    let mut x = m.x0;
+    if let Some(g) = o.glyph {
+        let b = music_bounds(g);
+        out.music(g, x, y, 1.0, None);
+        for (sign, over) in [(o.above, true), (o.below, false)] {
+            let Some(a) = sign else { continue };
+            let s = music_bounds(a);
+            let at = if over { y + b.min.y - 0.25 - s.max.y * SMALL } else { y + b.max.y + 0.25 - s.min.y * SMALL };
+            out.music(a, x + (b.max.x - s.max.x * SMALL) / 2.0, at, SMALL, None);
+        }
+        x += b.max.x + 0.1;
+    }
+    if o.line {
+        let waves = ((m.x1 - x) / WAVE_STEP).round().max(1.0) as usize;
+        (0..waves).for_each(|i| out.music(WAVE, x + i as f32 * WAVE_STEP, y, 1.0, None));
+    }
+}
+
+/// A wavy line down the side of a chord, thickest where it crosses its own middle.
+fn arpeggio(a: &Spread, x: f32, y: f32, out: &mut Scene) {
+    const STEP: usize = 6;
+    let waves = ((a.bottom - a.top) / 0.95).round().max(2.0);
+    let n = waves as usize * STEP;
+    let edge = |i: usize| {
+        let t = i as f32 / n as f32;
+        let turn = t * waves * std::f32::consts::TAU;
+        let half = 0.09 + 0.07 * turn.cos().abs();
+        let (cx, cy) = (x + a.dx + turn.sin() * 0.22, y + a.top + (a.bottom - a.top) * t);
+        (pt(cx - half, cy), pt(cx + half, cy))
+    };
+    for i in 0..n {
+        let ((a, b), (c, d)) = (edge(i), edge(i + 1));
+        out.push(Shape::Quad([a, b, d, c]), None);
+    }
+    if a.down {
+        let (x, y) = (x + a.dx, y + a.bottom);
+        out.push(Shape::Quad([pt(x - 0.35, y - 0.1), pt(x + 0.35, y - 0.1), pt(x, y + 0.65), pt(x, y + 0.65)]), None);
+    }
 }
 
 fn head_x(c: &Chord, pitch: Pitch) -> Option<f32> {
@@ -479,6 +569,9 @@ fn draw_chord(c: &Chord, measure: usize, x: f32, y: f32, beamed: bool, out: &mut
     }
     for (g, dx, my) in &c.marks {
         out.music(*g, x + dx, y + my, 1.0, None);
+    }
+    if let Some(a) = &c.arpeggio {
+        arpeggio(a, x, y, out);
     }
     if let Some((dx, sy, _)) = c.strokes() {
         out.music(strokes(c.tremolo), x + dx, y + sy, 1.0, whole);

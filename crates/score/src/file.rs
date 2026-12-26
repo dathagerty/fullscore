@@ -6,8 +6,8 @@ use std::fmt;
 
 const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
-/// notes; 5 added unpitched percussion.
-const VERSION: u32 = 5;
+/// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing.
+const VERSION: u32 = 6;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -149,6 +149,11 @@ impl Score {
                             };
                             if graces.iter().any(|g| g.notes.len() > MAX_GRACES || !g.notes.iter().all(fine) || e.is_rest() && !g.notes.is_empty()) {
                                 return Err(format!("{name}, measure {}: impossible grace notes", i + 1));
+                            }
+                            let signs = e.ornament.iter().flat_map(|o| [o.above, o.below]).flatten();
+                            let lone = e.is_rest() && (e.ornament.is_some() || e.arpeggio.is_some() || e.gliss);
+                            if lone || signs.into_iter().any(|a| !(-2..=2).contains(&a) || !kit.is_empty()) {
+                                return Err(format!("{name}, measure {}: an impossible ornament", i + 1));
                             }
                             len += e.dur.len();
                             // Checked as we go so that sums from a hostile file stay small.

@@ -90,6 +90,11 @@ const FLAM: f32 = 22.0;
 const GRACE: f64 = 0.09;
 /// Shortest time between the strokes of a tremolo, in seconds.
 const FASTEST: f64 = 0.055;
+/// Time each note of a trill takes, in seconds, and the quick ones of a turn at most.
+const TRILL: f64 = 0.075;
+const TURN: f64 = 0.09;
+/// Time between the notes of a spread chord, in seconds, at most.
+const SPREAD: f64 = 0.055;
 
 fn seconds_of(clock: &Clock, at: Frac) -> f64 {
     clock.seconds(at.to_f64())
@@ -98,6 +103,8 @@ fn seconds_of(clock: &Clock, at: Frac) -> f64 {
 /// An event with its place counted from the start of the score.
 struct Placed<'a> {
     at: Frac,
+    /// The same as a place in the score.
+    place: Loc,
     e: &'a Event,
 }
 
@@ -245,7 +252,8 @@ fn play(
     let mut line: Vec<Placed> = Vec::new();
     let mut start = Frac::ZERO;
     for (m, info) in score.measures.iter().enumerate() {
-        line.extend(with_onsets(score.voice(staff, m, voice)).map(|(at, e)| Placed { at: start + at, e }));
+        let place = |at| Loc { staff, measure: m, voice, at };
+        line.extend(with_onsets(score.voice(staff, m, voice)).map(|(at, e)| Placed { at: start + at, place: place(at), e }));
         start += info.len();
     }
     let instrument = &score.parts[staff.part].instrument;
@@ -290,7 +298,7 @@ fn play(
             let mut last = i;
             let mut held = n;
             while held.tie
-                && let Some(next) = line.get(last + 1).filter(|q| q.at == ends(&line[last]) && plain(q.e))
+                && let Some(next) = line.get(last + 1).filter(|q| q.at == ends(&line[last]) && plain(q.e) && !anew(q.e, n.pitch))
                 && let Some(same) = next.e.notes.iter().find(|x| x.pitch == n.pitch)
             {
                 held = same;
@@ -299,9 +307,92 @@ fn play(
             let t0 = times[i].0;
             let full = times[last].1 - t0;
             let len = held_for(full, line[last].e, slurred[last], manners.short(p.at));
-            out.push(Note { track, key: key(n.pitch), start: t0, end: t0 + len, accent, manner });
+            let mut note = |key: u8, from: f64, to: f64| {
+                let accent = if from == t0 { accent } else { 0.0 };
+                out.push(Note { track, key, start: from, end: to, accent, manner });
+            };
+            if let Some(o) = e.ornament.filter(|_| anew(e, n.pitch)) {
+                let main = key(n.pitch);
+                let near = |above| score.neighbour(p.place, above).map_or(main, key);
+                let roll = instrument.is_kit() || instrument.id == "timpani";
+                for (key, from, to) in ornament(o.kind, main, near, roll, full, len) {
+                    note(key, t0 + from, t0 + to);
+                }
+                continue;
+            }
+            // How far from the top of its chord, for the one it slides to.
+            let place = |notes: &[score::Note]| notes.iter().rev().position(|x| x.pitch == n.pitch);
+            if line[last].e.gliss
+                && let Some(next) = line.get(last + 1).filter(|q| q.at == ends(&line[last]))
+                && let Some(to) = place(&line[last].e.notes).and_then(|k| next.e.notes.iter().rev().nth(k))
+            {
+                // Strings of a harp and keys have only the notes of the scale between.
+                let fixed = matches!(instrument.family, Family::Keyboard | Family::Percussion);
+                let scale = fixed.then(|| score.measures[line[last].place.measure].key);
+                let run = between(n.pitch, to.pitch, scale);
+                // Others stay on the first note for half the time.
+                let from = if fixed { 0.0 } else { full / 2.0 };
+                let each = (full - from) / run.len() as f64;
+                for (k, key) in run.into_iter().enumerate() {
+                    let start = if k == 0 { 0.0 } else { from + each * k as f64 };
+                    note(key, t0 + start, t0 + from + each * (k + 1) as f64);
+                }
+                continue;
+            }
+            let late = e.arpeggio.map_or(0.0, |a| {
+                let n = e.notes.iter().position(|x| x.pitch == n.pitch).unwrap_or(0);
+                let step = SPREAD.min(full / 2.0 / e.notes.len() as f64);
+                step * if a == Arpeggio::Up { n } else { e.notes.len() - 1 - n } as f64
+            });
+            note(key(n.pitch), t0 + late, t0 + len.max(late + 0.03));
         }
     }
+}
+
+/// Whether a note starts afresh even if it is tied, being what an ornament is on.
+fn anew(e: &Event, p: Pitch) -> bool {
+    e.ornament.is_some() && e.top() == Some(p)
+}
+
+/// The keys passed on the way from one note to another: those of the scale, or all. The first is
+/// included and the last is not.
+fn between(from: Pitch, to: Pitch, scale: Option<Key>) -> Vec<u8> {
+    let (a, b) = (from.midi(), to.midi());
+    let on = |m: i32| scale.is_none_or(|k| (0..7).any(|s| (Pitch::new(Step::ALL[s], k.alter(Step::ALL[s]), 0).midi() - m).rem_euclid(12) == 0));
+    let mut out = vec![a];
+    let sign = (b - a).signum();
+    let mut m = a + sign;
+    while m != b && sign != 0 {
+        if on(m) {
+            out.push(m);
+        }
+        m += sign;
+    }
+    out.into_iter().map(|m| m.clamp(0, 127) as u8).collect()
+}
+
+/// The notes of an ornament: keys, and when they start and end after it does. The sign fills the
+/// time `full`, of which a plain note would sound `len`. What has no note beside it is rolled.
+fn ornament(kind: OrnamentKind, main: u8, near: impl Fn(bool) -> u8, roll: bool, full: f64, len: f64) -> Vec<(u8, f64, f64)> {
+    let even = |n: usize, other: u8| {
+        let each = full / n as f64;
+        (0..n).map(|k| (if k % 2 == 0 { main } else { other }, each * k as f64, each * (k + 1) as f64)).collect::<Vec<_>>()
+    };
+    let around: Vec<u8> = match kind {
+        OrnamentKind::Trill if roll => return even((full / FASTEST).max(1.0) as usize, main),
+        // An odd number, to end on the note itself.
+        OrnamentKind::Trill => return even(((full / TRILL) as usize).max(3) / 2 * 2 + 1, near(true)),
+        _ if roll => vec![],
+        OrnamentKind::ShortTrill => vec![main, near(true)],
+        OrnamentKind::Mordent => vec![main, near(false)],
+        OrnamentKind::Turn => vec![near(true), main, near(false)],
+        OrnamentKind::InvertedTurn => vec![near(false), main, near(true)],
+    };
+    let each = if around.len() < 3 { TRILL } else { TURN }.min(full / (around.len() + 1) as f64);
+    let rest = each * around.len() as f64;
+    let mut out: Vec<_> = around.into_iter().enumerate().map(|(k, key)| (key, each * k as f64, each * (k + 1) as f64)).collect();
+    out.push((main, rest, len.max(rest + each / 2.0)));
+    out
 }
 
 /// Whether notes in this event may simply go on sounding from the one before.
@@ -313,6 +404,7 @@ fn tied_from(before: &Placed, here: &Placed, n: &score::Note) -> bool {
     before.at + before.e.dur.len() == here.at
         && plain(before.e)
         && plain(here.e)
+        && !anew(here.e, n.pitch)
         && before.e.notes.iter().any(|x| x.tie && x.pitch == n.pitch)
 }
 
@@ -343,13 +435,15 @@ fn held_for(full: f64, e: &Event, slurred: bool, short: bool) -> f64 {
     let has = |a| e.artics.contains(&a);
     if has(Articulation::Staccato) || short {
         (full * 0.5).max(full.min(0.07))
-    } else if slurred {
+    } else if slurred && !has(Articulation::Breath) {
         // Lets the next note begin before this one has gone.
         full + SLUR
     } else if has(Articulation::Tenuto) || has(Articulation::Fermata) {
         full
     } else if has(Articulation::Marcato) {
         full * 0.8
+    } else if has(Articulation::Breath) {
+        full - (full * 0.4).min(0.25)
     } else {
         full - (full * 0.12).min(0.06)
     }

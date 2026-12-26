@@ -52,7 +52,7 @@ fn rests(at: Frac, len: Frac, time: TimeSig, tuplet: Option<Tuplet>) -> Vec<Even
 }
 
 /// Writes one sounding length as tied events. Attack marks and the graces before stay on the first,
-/// the slur end and the graces after on the last.
+/// the slur end, the graces after and what leads on from the note on the last.
 fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
     let n = durs.len();
     durs.into_iter()
@@ -63,8 +63,11 @@ fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
             p.dur = dur;
             p.slur_start &= first;
             p.slur_end &= last;
+            p.artics.retain(|a| if a.ends() { last } else { first });
+            p.gliss &= last;
             if !first {
-                p.artics.clear();
+                p.ornament = None;
+                p.arpeggio = None;
                 p.dynamic = None;
                 p.before = Graces::default();
             }
@@ -291,6 +294,7 @@ impl Tx<'_> {
     /// Adds a pitch to the chord at `loc`, or removes it if it is already there.
     pub fn toggle_pitch(&mut self, loc: Loc, pitch: Pitch) -> bool {
         self.modify(loc, |e| {
+            let top = e.top();
             let count = e.all_notes().count();
             e.notes.retain(|n| n.pitch != pitch);
             e.alternate.retain(|n| n.pitch != pitch);
@@ -304,6 +308,10 @@ impl Tx<'_> {
             }
             if e.is_rest() {
                 strip(e);
+            }
+            if e.top() != top && let Some(o) = &mut e.ornament {
+                // Signs for the notes beside another say nothing about this one.
+                (o.above, o.below) = (None, None);
             }
         })
     }
@@ -329,6 +337,7 @@ impl Tx<'_> {
             let mut events = self.score.voice(l.staff, l.measure, l.voice).to_vec();
             let Some(i) = with_onsets(&events).position(|(at, _)| at == l.at) else { continue };
             let e = &mut events[i];
+            let top = e.top();
             let clash = e.all_notes().any(|n| n.pitch == to);
             if let Some(n) = e.notes.iter_mut().chain(&mut e.alternate).find(|n| n.pitch == from)
                 && !clash
@@ -336,8 +345,14 @@ impl Tx<'_> {
                 n.pitch = to;
                 sort_notes(&mut e.notes);
                 sort_notes(&mut e.alternate);
+                if let (Some(o), Some(a), Some(b)) = (&mut e.ornament, top, e.notes.last().map(|n| n.pitch))
+                    && a.diatonic() != b.diatonic()
+                {
+                    o.follow(a, Interval::new((b.diatonic() - a.diatonic()) as i8, (b.midi() - a.midi()) as i8));
+                }
                 changed = true;
                 self.apply(Op::Voice { staff: l.staff, measure: l.measure, voice: l.voice, events });
+                self.drop_needless_signs(l);
             }
         }
         if changed {
@@ -374,10 +389,17 @@ impl Tx<'_> {
         while let Some((next, _)) = self.score.next_event(last).filter(|n| within(&n.0)) {
             last = next;
         }
-        self.modify(last, |e| e.after = old.after);
+        let (ends, starts): (Vec<_>, Vec<_>) = old.artics.into_iter().partition(|a| a.ends());
+        self.modify(last, |e| {
+            e.after = old.after;
+            e.gliss = old.gliss;
+            e.artics = ends;
+        });
         self.modify(loc, |e| {
             e.before = old.before;
-            e.artics = old.artics;
+            e.ornament = old.ornament;
+            e.arpeggio = old.arpeggio;
+            e.artics.extend(starts);
             e.dynamic = old.dynamic;
             e.slur_start = old.slur_start;
             e.slur_end = old.slur_end;
@@ -423,6 +445,47 @@ impl Tx<'_> {
         self.set_graces(loc, id.after, |g| {
             g.notes[id.index].pitches.iter_mut().filter(|p| **p == from).for_each(|p| *p = to);
         })
+    }
+
+    /// Takes accidentals off an ornament where it would mean the same without them.
+    fn drop_needless_signs(&mut self, loc: Loc) {
+        let Some(e) = self.score.event(loc) else { return };
+        let Some(mut o) = e.ornament.filter(|o| o.above.is_some() || o.below.is_some()) else { return };
+        for above in [true, false] {
+            if self.score.neighbour(loc, above) == self.score.usual_neighbour(loc, above) {
+                o.set_alter(above, None);
+            }
+        }
+        self.modify(loc, |e| e.ornament = Some(o));
+    }
+
+    /// Puts an ornament on a note, or takes it off. Refuses for rests.
+    pub fn set_ornament(&mut self, loc: Loc, o: Option<Ornament>) -> bool {
+        if self.score.event(loc).is_none_or(Event::is_rest) {
+            return false;
+        }
+        self.modify(loc, |e| {
+            e.ornament = o.map(|mut o| {
+                for above in [true, false] {
+                    o.set_alter(above, o.alter(above).filter(|a| (-2..=2).contains(a) && o.kind.uses(above)));
+                }
+                o.line &= o.kind == OrnamentKind::Trill;
+                o
+            });
+        })
+    }
+
+    /// Spreads a chord, or no longer. Refuses for rests.
+    pub fn set_arpeggio(&mut self, loc: Loc, a: Option<Arpeggio>) -> bool {
+        self.score.event(loc).is_some_and(|e| !e.is_rest()) && self.modify(loc, |e| e.arpeggio = a)
+    }
+
+    /// Slides from a note to the next, or no longer. Refuses where there is none.
+    pub fn set_gliss(&mut self, loc: Loc, on: bool) -> bool {
+        let sounding = |e: Option<&Event>| e.is_some_and(|e| !e.is_rest());
+        let from = sounding(self.score.event(loc)) && !self.score.parts[loc.staff.part].instrument.is_kit();
+        let to = sounding(self.score.next_event(loc).map(|n| n.1));
+        from && (to || !on) && self.modify(loc, |e| e.gliss = on)
     }
 
     pub fn toggle_articulation(&mut self, loc: Loc, a: Articulation) -> bool {
@@ -490,7 +553,7 @@ impl Tx<'_> {
         if a.dur.tuplet.is_some() || decompose(loc.at, whole, time, None).is_empty() {
             return false;
         }
-        let mut e = Event { dur, tremolo: strokes.clamp(1, MAX_STROKES), slur_end: a.slur_end || b.slur_end, after: b.after, ..a };
+        let mut e = Event { dur, tremolo: strokes.clamp(1, MAX_STROKES), slur_end: a.slur_end || b.slur_end, after: b.after, gliss: b.gliss, ..a };
         e.notes.iter_mut().for_each(|n| n.tie = false);
         e.alternate = b.notes.iter().map(|n| Note::new(n.pitch)).collect();
         self.splice(loc, whole, vec![e])
@@ -501,8 +564,8 @@ impl Tx<'_> {
         let Some(e) = self.score.event(loc).cloned().filter(|e| !e.alternate.is_empty()) else { return false };
         let len = e.dur.len();
         let Some(dur) = Dur::exactly(len / Frac::new(2, 1), None) else { return false };
-        let second = Event { slur_end: e.slur_end, after: e.after.clone(), ..Event::chord(dur, e.alternate.clone()) };
-        let first = Event { dur, tremolo: 0, alternate: vec![], slur_end: false, after: Graces::default(), ..e };
+        let second = Event { slur_end: e.slur_end, after: e.after.clone(), gliss: e.gliss, ..Event::chord(dur, e.alternate.clone()) };
+        let first = Event { dur, tremolo: 0, alternate: vec![], slur_end: false, after: Graces::default(), gliss: false, ..e };
         self.splice(loc, len, vec![first, second])
     }
 
@@ -588,8 +651,14 @@ impl Tx<'_> {
             for m in measures.clone() {
                 for v in 0..VOICES {
                     let mut events = self.score.voice(s, m, v).to_vec();
-                    for p in events.iter_mut().flat_map(Event::pitches_mut) {
-                        *p = Some(p.transpose(by)).filter(|p| p.is_valid()).unwrap_or(*p);
+                    for e in &mut events {
+                        let top = e.top();
+                        for p in e.pitches_mut() {
+                            *p = Some(p.transpose(by)).filter(|p| p.is_valid()).unwrap_or(*p);
+                        }
+                        if let (Some(top), Some(o)) = (top, &mut e.ornament) {
+                            o.follow(top, by);
+                        }
                     }
                     self.apply(Op::Voice { staff: s, measure: m, voice: v, events });
                 }
@@ -850,6 +919,9 @@ fn strip(e: &mut Event) {
     e.alternate.clear();
     e.before = Graces::default();
     e.after = Graces::default();
+    e.ornament = None;
+    e.arpeggio = None;
+    e.gliss = false;
 }
 
 /// Cuts a stream of events into measures of `time`.

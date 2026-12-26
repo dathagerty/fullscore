@@ -467,3 +467,82 @@ fn grace_notes_are_small_and_keep_their_accidentals_in_order() {
     doc.edit(|t| t.set_graces(loc, false, |g| g.notes.clear()));
     assert_eq!(accidentals(&doc), [('\u{E262}', false), ('\u{E261}', true)]);
 }
+
+fn ornaments() -> Document {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 6, TimeSig::new(4, 4), Key::new(-1)));
+    doc.edit(|t| {
+        for (voice, notes) in [(0, ["E5", "Bb5", "D6", "G5"]), (1, ["A4", "F4", "C4", "D4"])] {
+            for measure in 0..6 {
+                // Measures in one voice, in two, and with notes tied from one to the next.
+                if voice == 1 && measure % 2 == 0 {
+                    continue;
+                }
+                for quarter in 0..4i64 {
+                    let loc = Loc { staff: StaffId { part: 0, staff: 0 }, measure, voice, at: Frac::new(quarter, 4) };
+                    let kind = OrnamentKind::ALL[(measure + quarter as usize) % 5];
+                    let signs = [None, Some(-1), Some(1), Some(0)];
+                    t.enter(loc, Dur::new(Base::Quarter), &[notes[quarter as usize].parse().unwrap()]);
+                    let (above, below) = (signs[measure % 4], signs[(measure + 1) % 4]);
+                    t.set_ornament(loc, Some(Ornament { kind, above, below, line: true }));
+                }
+            }
+        }
+    });
+    doc
+}
+
+#[test]
+fn ornaments_touch_neither_notes_nor_each_other() {
+    let doc = ornaments();
+    let sign = |c: char| matches!(c, '\u{E566}'..='\u{E568}' | '\u{E56C}' | '\u{E56D}' | '\u{EAA4}');
+    for flow in [Flow::Continuous, Flow::Wrapped { width: 50.0 }] {
+        let scene = Engraver::default().layout(&doc, &full(&doc), flow).draw(doc.score(), Rect::EVERYTHING);
+        let glyph = |i: &Item, f: &dyn Fn(char, f32) -> bool| matches!(i.shape, Shape::Glyph { ch, size, .. } if f(ch, size));
+        // Signs with their small accidentals, against heads, accidentals and stems.
+        let ornaments: Vec<Rect> =
+            scene.items.iter().filter(|i| glyph(i, &|c, s| sign(c) || s < 4.0 && ('\u{E260}'..='\u{E264}').contains(&c))).map(bounds).collect();
+        let notes: Vec<Rect> = scene.items.iter().filter(|i| i.elem.is_some()).map(bounds).collect();
+        // Measure numbers are the only words here.
+        let numbers = scene.items.iter().filter(|i| matches!(i.shape, Shape::Glyph { face: Face::Italic, .. }));
+        let notes: Vec<Rect> = notes.into_iter().chain(numbers.map(bounds)).collect();
+        let small = |b: &Rect| Rect::new(b.min.x + 0.1, b.min.y + 0.05, b.max.x - 0.1, b.max.y - 0.05);
+        assert!(ornaments.len() > 60, "{}", ornaments.len());
+        for (i, a) in ornaments.iter().enumerate() {
+            assert!(notes.iter().all(|n| !small(a).intersects(n)), "{a:?} in {flow:?}");
+            // Waves join on to each other.
+            let level = |b: &Rect| (b.min.y - a.min.y).abs() < 0.01;
+            assert!(ornaments[..i].iter().all(|b| level(b) || !small(a).intersects(&small(b))), "{a:?} in {flow:?}");
+        }
+    }
+}
+
+#[test]
+fn a_trill_line_goes_on_over_a_system_break_and_accidentals_are_as_read() {
+    let mut doc = Document::new(Score::new("", vec![instrument("clarinet-bb").unwrap()], 4, TimeSig::new(4, 4), Key::new(0)));
+    let loc = |measure| Loc { staff: StaffId { part: 0, staff: 0 }, measure, voice: 0, at: Frac::ZERO };
+    doc.edit(|t| {
+        for m in 0..4 {
+            t.enter(loc(m), Dur::new(Base::Whole), &["D5".parse().unwrap()]);
+        }
+        for m in 0..3 {
+            t.toggle_tie(loc(m), "D5".parse().unwrap());
+        }
+        // To E flat, which a clarinet reads as F natural beside its E.
+        t.set_ornament(loc(0), Some(Ornament { above: Some(-1), line: true, ..Ornament::new(OrnamentKind::Trill) }));
+    });
+    let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Wrapped { width: 40.0 });
+    assert!(layout.systems() > 1);
+    let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+    let glyphs = |wanted: char| -> Vec<Pt> {
+        let at = scene.items.iter().filter_map(|i| match i.shape {
+            Shape::Glyph { ch, at, .. } if ch == wanted => Some(at),
+            _ => None,
+        });
+        at.collect()
+    };
+    assert_eq!(glyphs('\u{E566}').len(), 1);
+    assert_eq!(glyphs('\u{E261}').len(), 1);
+    let mut lines: Vec<i32> = glyphs('\u{EAA4}').iter().map(|p| p.y as i32).collect();
+    lines.dedup();
+    assert_eq!(lines.len(), layout.systems());
+}

@@ -277,7 +277,95 @@ pub enum Articulation {
     Tenuto,
     Accent,
     Marcato,
+    /// A small circle: a natural harmonic at the written pitch.
+    Harmonic,
+    UpBow,
+    DownBow,
     Fermata,
+    /// A comma after the note.
+    Breath,
+}
+
+impl Articulation {
+    /// Belongs to the end of a note rather than its start.
+    pub fn ends(self) -> bool {
+        self == Articulation::Breath
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OrnamentKind {
+    Trill,
+    /// To the note above and back, once. Also called an inverted mordent.
+    ShortTrill,
+    /// To the note below and back, once.
+    Mordent,
+    /// The notes above, on, and below.
+    Turn,
+    InvertedTurn,
+}
+
+impl OrnamentKind {
+    pub const ALL: [OrnamentKind; 5] = [
+        OrnamentKind::Trill, OrnamentKind::ShortTrill, OrnamentKind::Mordent, OrnamentKind::Turn, OrnamentKind::InvertedTurn,
+    ];
+    pub fn name(self) -> &'static str {
+        ["Trill", "Short trill", "Mordent", "Turn", "Inverted turn"][self as usize]
+    }
+    /// Whether it uses the note above, or below.
+    pub fn uses(self, above: bool) -> bool {
+        match self {
+            OrnamentKind::Trill | OrnamentKind::ShortTrill => above,
+            OrnamentKind::Mordent => !above,
+            OrnamentKind::Turn | OrnamentKind::InvertedTurn => true,
+        }
+    }
+}
+
+/// A sign for quick notes around the highest of an event.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Ornament {
+    pub kind: OrnamentKind,
+    /// The alteration of the sounding note a step above or below, where the sign gives one.
+    /// Otherwise it follows from the key and what came before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<i8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub below: Option<i8>,
+    /// For a trill, a wavy line until the note ends, ties included.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub line: bool,
+}
+
+impl Ornament {
+    pub fn new(kind: OrnamentKind) -> Ornament {
+        Ornament { kind, above: None, below: None, line: false }
+    }
+    pub fn alter(&self, above: bool) -> Option<i8> {
+        if above { self.above } else { self.below }
+    }
+    pub fn set_alter(&mut self, above: bool, alter: Option<i8>) {
+        *(if above { &mut self.above } else { &mut self.below }) = alter;
+    }
+    /// Changes the signs so that they mean the same after the note they are on moves.
+    pub(crate) fn follow(&mut self, from: Pitch, by: Interval) {
+        let to = from.transpose(by);
+        for above in [true, false] {
+            let d = if above { 1 } else { -1 };
+            let near = self.alter(above).map(|a| Pitch::from_diatonic(from.diatonic() + d, a).transpose(by));
+            self.set_alter(above, near.filter(|p| p.diatonic() == to.diatonic() + d).map(|p| p.alter));
+        }
+    }
+}
+
+/// The notes of a chord played one after another.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Arpeggio {
+    /// From the bottom.
+    Up,
+    Down,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -383,6 +471,13 @@ pub struct Event {
     /// Grace notes leading away from it, as at the end of a trill.
     #[serde(default, skip_serializing_if = "is_default")]
     pub after: Graces,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ornament: Option<Ornament>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arpeggio: Option<Arpeggio>,
+    /// Slides to the next note of the voice through those between.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub gliss: bool,
 }
 
 impl Event {
@@ -402,7 +497,14 @@ impl Event {
             alternate: vec![],
             before: Graces::default(),
             after: Graces::default(),
+            ornament: None,
+            arpeggio: None,
+            gliss: false,
         }
+    }
+    /// The highest note, which is the one an ornament is about.
+    pub fn top(&self) -> Option<Pitch> {
+        self.notes.last().map(|n| n.pitch)
     }
     pub fn graces(&self, after: bool) -> &Graces {
         if after { &self.after } else { &self.before }
@@ -510,6 +612,55 @@ impl Score {
         }
         let e = self.voice(loc.staff, measure, loc.voice).first()?;
         Some((Loc { measure, at: Frac::ZERO, ..loc }, e))
+    }
+    /// The event before the one at `loc` in the same voice, crossing barlines.
+    pub fn previous_event(&self, loc: Loc) -> Option<(Loc, &Event)> {
+        let last = |measure: usize, end: Option<Frac>| {
+            let v = with_onsets(self.voice(loc.staff, measure, loc.voice));
+            v.take_while(|(at, _)| end.is_none_or(|end| *at < end)).last().map(|(at, e)| (Loc { measure, at, ..loc }, e))
+        };
+        last(loc.measure, Some(loc.at)).or_else(|| last(loc.measure.checked_sub(1)?, None).filter(|_| loc.at.is_zero()))
+    }
+    /// The last event that the highest note of one is held through by ties. One with an ornament of
+    /// its own is not a part of the one before.
+    pub fn held_to(&self, mut loc: Loc) -> Loc {
+        let Some(top) = self.event(loc).and_then(Event::top) else { return loc };
+        while self.event(loc).is_some_and(|e| e.notes.iter().any(|n| n.tie && n.pitch == top))
+            && let Some((next, e)) = self.next_event(loc)
+            && e.ornament.is_none()
+            && e.notes.iter().any(|n| n.pitch == top)
+        {
+            loc = next;
+        }
+        loc
+    }
+    /// The trill with a line that started before this event and goes on through it.
+    pub fn trill_into(&self, loc: Loc) -> Option<Loc> {
+        let mut at = loc;
+        while self.event(at)?.ornament.is_none() {
+            let (before, e) = self.previous_event(at)?;
+            if !e.notes.iter().any(|n| n.tie) {
+                return None;
+            }
+            at = before;
+        }
+        let line = at != loc && self.event(at)?.ornament.is_some_and(|o| o.kind == OrnamentKind::Trill && o.line);
+        let end = self.held_to(at);
+        (line && (end.measure, end.at) >= (loc.measure, loc.at)).then_some(at)
+    }
+    /// The sounding note a step above or below the highest at `loc`, as its ornament has it.
+    pub fn neighbour(&self, loc: Loc, above: bool) -> Option<Pitch> {
+        let e = self.event(loc)?;
+        let step = if above { 1 } else { -1 };
+        let given = e.ornament.and_then(|o| o.alter(above)).zip(e.top());
+        given.map(|(a, top)| Pitch::from_diatonic(top.diatonic() + step, a)).or_else(|| self.usual_neighbour(loc, above))
+    }
+    /// The same if the ornament has no sign for it.
+    pub fn usual_neighbour(&self, loc: Loc, above: bool) -> Option<Pitch> {
+        let (_, to_written) = self.written_key(loc.staff.part, loc.measure, true);
+        let top = self.event(loc)?.top()?.transpose(to_written);
+        let d = top.diatonic() + if above { 1 } else { -1 };
+        Some(Pitch::from_diatonic(d, self.implied_alter(loc, None, d, true)).transpose(to_written.inverse()))
     }
     pub fn direction(&self, id: DirectionId) -> Option<&Direction> {
         let staff = self.parts.get(id.staff.part)?.staves.get(id.staff.staff)?;

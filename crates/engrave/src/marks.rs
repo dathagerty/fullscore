@@ -6,7 +6,7 @@ use crate::font::{Face, music_bounds, text_width};
 use crate::layout::Unit;
 use crate::measure::Chord;
 use crate::scene::{Pt, pt};
-use crate::smufl::{CODA, HEAD, SEGNO, barline};
+use crate::smufl::{self, CODA, HEAD, SEGNO, SMALL, WAVE_STEP, barline};
 use score::*;
 
 pub const WORDS: f32 = 2.2;
@@ -21,6 +21,28 @@ pub enum Sign {
     Words(Face, String),
     /// Half the opening at the left and right ends.
     Hairpin(f32, f32),
+    Ornament(Ornate),
+    Breath,
+}
+
+/// An ornament as drawn. Without a glyph it goes on from the system before.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Ornate {
+    pub glyph: Option<char>,
+    /// Accidentals over and under it.
+    pub above: Option<char>,
+    pub below: Option<char>,
+    /// Waves up to the end of the mark.
+    pub line: bool,
+}
+
+impl Ornate {
+    /// How far it reaches over and under its baseline, accidentals included.
+    fn reach(&self) -> (f32, f32) {
+        let sign = |c: Option<char>| c.map_or(0.0, |c| (music_bounds(c).max.y - music_bounds(c).min.y) * SMALL + 0.25);
+        let (up, down) = self.glyph.map_or((0.9, -0.3), |g| (-music_bounds(g).min.y, music_bounds(g).max.y));
+        (up + sign(self.above), down + sign(self.below))
+    }
 }
 
 pub struct Mark {
@@ -38,16 +60,31 @@ impl Mark {
         self.x0 < o.x1 + GAP * 0.5 && o.x0 < self.x1 + GAP * 0.5
     }
     pub fn top(&self) -> f32 {
-        self.y - 1.7
+        match self.sign {
+            Sign::Ornament(o) => self.y - o.reach().0,
+            Sign::Breath => self.y - 1.0,
+            _ => self.y - 1.7,
+        }
     }
     pub fn bottom(&self) -> f32 {
-        self.y + 0.6
+        match self.sign {
+            Sign::Ornament(o) => self.y + o.reach().1,
+            Sign::Breath => self.y,
+            _ => self.y + 0.6,
+        }
     }
 }
 
 pub struct Slur {
     pub row: usize,
     pub curve: [Pt; 4],
+}
+
+/// What is already drawn around a staff.
+#[derive(Clone, Copy)]
+struct Around<'a> {
+    slurs: &'a [Slur],
+    ornaments: &'a [Mark],
 }
 
 /// The bracket over an ending, above the top staff.
@@ -163,8 +200,13 @@ impl Line<'_> {
             }
             let first_mark = out.marks.len();
             let slurs = &out.slurs[first_slur..];
-            self.below(row, &xs, slurs, pins, &mut out.marks);
-            self.above(row, &xs, slurs, &mut out.marks);
+            let mut ornaments = Vec::new();
+            for voice in 0..VOICES {
+                self.ornaments(row, voice, &xs, slurs, &mut ornaments);
+            }
+            let around = Around { slurs, ornaments: &ornaments };
+            self.below(row, &xs, around, pins, &mut out.marks);
+            self.above(row, &xs, around, &mut out.marks);
 
             for s in slurs {
                 for i in 0..=8 {
@@ -178,9 +220,14 @@ impl Line<'_> {
                 bottom = bottom.max(m.bottom());
             }
             if row == 0 {
-                self.brackets(&xs, slurs, &out.marks[first_mark..], &mut out.brackets);
+                self.brackets(&xs, around, &out.marks[first_mark..], &mut out.brackets);
                 top = out.brackets.iter().map(|b| b.y - 0.2).fold(top, f32::min);
             }
+            for m in &ornaments {
+                top = top.min(m.top());
+                bottom = bottom.max(m.bottom());
+            }
+            out.marks.extend(ornaments);
             out.top.push(top);
             out.bottom.push(bottom);
         }
@@ -238,7 +285,7 @@ impl Line<'_> {
     }
 
     /// Brackets over endings. Those side by side are level.
-    fn brackets(&self, xs: &[Vec<f32>], slurs: &[Slur], marks: &[Mark], out: &mut Vec<Bracket>) {
+    fn brackets(&self, xs: &[Vec<f32>], around: Around, marks: &[Mark], out: &mut Vec<Bracket>) {
         let ending = |u: usize| &self.score.measures[self.units[u].measure].ending;
         let mut u = 0;
         let mut row = out.len();
@@ -258,7 +305,7 @@ impl Line<'_> {
             let starts = measures.start == self.units[from].measure;
             let x0 = if from == 0 { self.x[0] + self.units[0].eng.lead - 0.8 } else { self.x[from] + 0.2 };
             let x1 = self.x[u] - 0.2;
-            let mut roof = self.reach(0, (x0, x1), xs, slurs).0.min(-0.4);
+            let mut roof = self.reach(0, (x0, x1), xs, around).0.min(-0.4);
             for m in marks.iter().filter(|m| m.y < 0.0 && m.x0 <= x1 && m.x1 >= x0) {
                 roof = roof.min(m.top());
             }
@@ -300,7 +347,7 @@ impl Line<'_> {
     }
 
     /// The highest and lowest points of what is drawn on a staff between two places.
-    fn reach(&self, row: usize, (x0, x1): (f32, f32), xs: &[Vec<f32>], slurs: &[Slur]) -> (f32, f32) {
+    fn reach(&self, row: usize, (x0, x1): (f32, f32), xs: &[Vec<f32>], around: Around) -> (f32, f32) {
         let (mut top, mut bottom) = barline(self.score.parts[self.staves[row].part].instrument.lines);
         let bottom_line = bottom;
         let mut cover = |a: f32, b: f32, t: f32, l: f32| {
@@ -332,7 +379,10 @@ impl Line<'_> {
                 cover(self.x[u], self.x[u + 1], -2.6, bottom_line);
             }
         }
-        for s in slurs {
+        for m in around.ornaments {
+            cover(m.x0, m.x1, m.top(), m.bottom());
+        }
+        for s in around.slurs {
             let (a, b) = (s.curve[0].x, s.curve[3].x);
             for i in 0..=16 {
                 let p = bezier(&s.curve, i as f32 / 16.0);
@@ -343,8 +393,62 @@ impl Line<'_> {
         (top, bottom)
     }
 
+    /// Ornaments and breaths of one voice, over the staff or, for the lower of two voices, under it.
+    fn ornaments(&self, row: usize, voice: usize, xs: &[Vec<f32>], slurs: &[Slur], out: &mut Vec<Mark>) {
+        let edge = self.x[self.x.len() - 1] - 0.4;
+        // Where a note ends, or the graces after it begin.
+        let end_of = |loc: Loc| {
+            let Some(u) = self.unit_of(loc.measure) else { return edge };
+            let chords = &self.units[u].eng.staves[row].chords;
+            let Some(c) = chords.iter().find(|c| c.voice == voice && c.at == loc.at) else { return edge };
+            let end = self.x[u] + self.units[u].eng.x_at(c.at + c.dur.len(), &xs[u]);
+            let after = c.graces.iter().filter(|g| g.grace.is_some_and(|g| g.after));
+            end + after.map(|g| g.dx - g.left).fold(-0.2, f32::min) - 0.3
+        };
+        for (u, unit) in self.units.iter().enumerate() {
+            let chords = &unit.eng.staves[row].chords;
+            let under = voice > 0 && chords.iter().any(|c| c.voice != voice);
+            let mut put = |x0: f32, x1: f32, sign: Sign, gap: f32, under: bool| {
+                let mut m = Mark { row, x0, x1, y: 0.0, sign, id: None };
+                let (mut roof, floor) = self.reach(row, (x0, x1), xs, Around { slurs, ornaments: out });
+                if self.numbered && row == 0 {
+                    roof = roof.min(self.over_numbers((self.unit_at(x0), self.unit_at(x1)), (x0, x1)));
+                }
+                m.y = if under { floor + gap + (m.y - m.top()) } else { roof - gap - m.bottom() };
+                out.push(m);
+            };
+            for c in chords.iter().filter(|c| c.voice == voice && !c.heads.is_empty()) {
+                let loc = c.loc(unit.measure);
+                if c.breath {
+                    let x = end_of(loc) - 0.5;
+                    put(x, x + 0.6, Sign::Breath, 0.4, false);
+                }
+                let first = u == 0 && c.at.is_zero();
+                let (o, from) = match c.ornament {
+                    Some(o) => (o, loc),
+                    None if first && self.score.trill_into(loc).is_some() => (Ornament { line: true, ..Ornament::new(OrnamentKind::Trill) }, loc),
+                    None => continue,
+                };
+                let glyph = c.ornament.map(|o| smufl::ornament(o.kind));
+                let sign = |above| o.alter(above).map(smufl::accidental);
+                let mut ornate = Ornate { glyph, above: sign(true), below: sign(false), line: o.line };
+                let width = glyph.map_or(0.0, |g| music_bounds(g).max.x);
+                let middle = self.x[u] + xs[u][c.col] + c.heads[0].dx + HEAD / 2.0;
+                let x0 = if glyph.is_some() { middle - width / 2.0 } else { self.x[0] + unit.eng.lead - 1.2 };
+                let end = if o.line { end_of(self.score.held_to(from)) } else { x0 };
+                ornate.line &= end >= x0 + width + WAVE_STEP;
+                let x1 = if ornate.line { end } else { x0 + width };
+                if ornate.line || glyph.is_some() {
+                    // A tie on the same side runs between the note and the line.
+                    let tied = ornate.line && c.up == under && c.heads.iter().any(|h| h.tie);
+                    put(x0, x1, Sign::Ornament(ornate), if tied { 0.9 } else { 0.4 }, under);
+                }
+            }
+        }
+    }
+
     /// Words over the staff, each above whatever it would touch.
-    fn above(&self, row: usize, xs: &[Vec<f32>], slurs: &[Slur], out: &mut Vec<Mark>) {
+    fn above(&self, row: usize, xs: &[Vec<f32>], around: Around, out: &mut Vec<Mark>) {
         let staff = self.staves[row];
         let mut done: Vec<Mark> = Vec::new();
         for (u, unit) in self.units.iter().enumerate() {
@@ -354,7 +458,7 @@ impl Line<'_> {
                 let x1 = x0 + text_width(Face::Roman, text, WORDS);
                 let id = DirectionId { staff, measure: unit.measure, index };
                 let mut m = Mark { row, x0, x1, y: 0.0, sign: Sign::Words(Face::Roman, text.clone()), id: Some(id) };
-                let mut roof = self.reach(row, (x0, x1), xs, slurs).0;
+                let mut roof = self.reach(row, (x0, x1), xs, around).0;
                 if self.numbered && row == 0 {
                     roof = roof.min(self.over_numbers((self.unit_at(x0), self.unit_at(x1)), (x0, x1)));
                 }
@@ -369,7 +473,7 @@ impl Line<'_> {
     }
 
     /// Dynamics, expression and hairpins under the staff. Those that meet share a baseline.
-    fn below(&self, row: usize, xs: &[Vec<f32>], slurs: &[Slur], pins: &[Pin], out: &mut Vec<Mark>) {
+    fn below(&self, row: usize, xs: &[Vec<f32>], around: Around, pins: &[Pin], out: &mut Vec<Mark>) {
         let staff = self.staves[row];
         // Things at a moment, with that moment, for hairpins to stop short of.
         let mut points: Vec<((usize, Frac), Mark)> = Vec::new();
@@ -434,7 +538,7 @@ impl Line<'_> {
         let rank = |m: &Mark| match m.sign {
             Sign::Dynamic(_) => 0,
             Sign::Hairpin(..) => 1,
-            Sign::Words(..) => 2,
+            _ => 2,
         };
         items.sort_by(|a, b| a.x0.total_cmp(&b.x0));
         let mut groups: Vec<(f32, Vec<Mark>)> = Vec::new();
@@ -448,7 +552,7 @@ impl Line<'_> {
             }
         }
         for (x1, mut g) in groups {
-            let floor = self.reach(row, (g[0].x0 - 0.2, x1 + 0.2), xs, slurs).1;
+            let floor = self.reach(row, (g[0].x0 - 0.2, x1 + 0.2), xs, around).1;
             let base = (floor + 2.1).max(6.4);
             g.sort_by_key(rank);
             let mut done: Vec<Mark> = Vec::new();

@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 5,
+  "version": 6,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -34,7 +34,8 @@ Fields at their default (empty, false, none) may be left out. Readers must refus
 
 Version 2 added `directions`, `tremolo` and `alternate`. Version 3 added repeats, endings and jumps to
 `measures`. Version 4 added `before` and `after` to events. Version 5 added `kit` and `lines` to
-instruments, and the `percussion` clef. Older files are valid version 5 files without them.
+instruments, and the `percussion` clef. Version 6 added `ornament`, `arpeggio` and `gliss` to
+events, and the last four `artics`. Older files are valid version 6 files without them.
 
 ## Rules
 
@@ -92,15 +93,26 @@ and lasts until the next.
 | --- | --- |
 | `dur` | Note value as a fraction of a whole note, `2/1` to `1/64`; then a `.` per dot (at most 3); then `:3/2` for three in the time of two. For example `"1/8."` or `"1/8:3/2"`. |
 | `notes` | Its pitches, lowest first. None means a rest. |
-| `artics` | Any of `staccato`, `tenuto`, `accent`, `marcato`, `fermata`. |
+| `artics` | Any of `staccato`, `tenuto`, `accent`, `marcato`, `fermata`, `harmonic`, `up-bow`, `down-bow`, `breath`. A breath follows the note. |
 | `dynamic` | `ppp` to `fff`, `fp`, `sf` or `sfz`, taking effect here. |
 | `slur_start`, `slur_end` | A slur starts or ends here. |
 | `tremolo` | Strokes through the stem, 1 to 5. |
 | `alternate` | Pitches that `notes` alternates with, in a tremolo between two notes. `dur` is then the length of the whole tremolo, and both sides are written with that value. Needs a `tremolo`. |
 | `before`, `after` | Grace notes leading to this note, and leading away from it, as at the end of a trill. Rests have none. |
+| `ornament` | A sign for quick notes around the highest of `notes`: see below. Not on a rest. |
+| `arpeggio` | The chord is spread: `up` from the bottom, or `down`. Not on a rest. |
+| `gliss` | Slides to the next note of the voice, the highest note to the highest and so on down. Not on a rest. |
 
 A note's `pitch` is a letter, `bb`, `b`, `#` or `##` if altered, and an octave from -1 to 10, where `C4` is middle C. `tie` joins it to
 the same pitch in the next event of its voice.
+
+An `ornament` has:
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `trill`, `short-trill` (once to the note above and back), `mordent` (once to the note below), `turn`, `inverted-turn`. |
+| `above`, `below` | The alteration of the *sounding* note a step above or below, -2 to 2, where the sign gives one. Without it, that note follows from the key and from accidentals earlier in the measure. Not for unpitched percussion, where a trill is a roll. |
+| `line` | For a trill, a wavy line to the end of the note. A trill lasts through ties either way, up to a tied note with an ornament of its own. |
 
 Grace notes take no time in the measure. `before` and `after` each have:
 

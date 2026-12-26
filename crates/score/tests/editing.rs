@@ -242,7 +242,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":5"#, r#""version":6"#),
+        (r#""version":6"#, r#""version":7"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -378,8 +378,8 @@ fn a_tremolo_goes_on_over_the_barline_and_ends_with_the_note() {
 fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
-    for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#] {
-        let old = new.replacen(r#""version":5"#, version, 1);
+    for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#] {
+        let old = new.replacen(r#""version":6"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -564,4 +564,120 @@ fn impossible_percussion_in_a_file_is_refused() {
         assert!(good.contains(from), "{from} in {good}");
         assert!(from_json(&good.replacen(from, to, 1)).is_err(), "{to}");
     }
+}
+
+fn trill(above: Option<i8>) -> Option<Ornament> {
+    Some(Ornament { above, line: true, ..Ornament::new(OrnamentKind::Trill) })
+}
+
+#[test]
+fn an_ornament_uses_the_notes_of_the_key_unless_told_otherwise() {
+    let mut doc = doc(2, (4, 4));
+    doc.edit(|t| t.set_key(0, Key::new(1)));
+    doc.edit(|t| t.enter(at(0, 0, 1), d("1/4"), &[p("G5")]));
+    doc.edit(|t| t.enter(at(0, 1, 4), d("1/4"), &[p("C5"), p("E5")]));
+    doc.edit(|t| t.set_ornament(at(0, 1, 4), Some(Ornament::new(OrnamentKind::Turn))));
+    let near = |doc: &Document, above| doc.score().neighbour(at(0, 1, 4), above).unwrap();
+    assert_eq!((near(&doc, true), near(&doc, false)), (p("F#5"), p("D5")));
+    // An accidental earlier in the measure holds for ornaments too.
+    doc.edit(|t| t.enter(at(0, 0, 1), d("1/4"), &[p("F5")]));
+    assert_eq!(near(&doc, true), p("F5"));
+    let turn = Ornament { above: Some(1), below: Some(-1), ..Ornament::new(OrnamentKind::Turn) };
+    doc.edit(|t| t.set_ornament(at(0, 1, 4), Some(turn)));
+    assert_eq!((near(&doc, true), near(&doc, false)), (p("F#5"), p("Db5")));
+    // Rests have none, and a trill has no use for the note below.
+    assert!(!doc.edit(|t| t.set_ornament(at(0, 1, 2), trill(None))));
+    doc.edit(|t| t.set_ornament(at(0, 1, 4), Some(Ornament { kind: OrnamentKind::Trill, ..turn })));
+    assert_eq!(doc.score().event(at(0, 1, 4)).unwrap().ornament.unwrap().below, None);
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+}
+
+#[test]
+fn ornaments_mean_the_same_after_their_note_moves() {
+    let mut doc = doc(2, (4, 4));
+    doc.edit(|t| t.enter(at(0, 0, 1), d("1/2"), &[p("C5")]));
+    doc.edit(|t| t.set_ornament(at(0, 0, 1), trill(Some(-1))));
+    let above = |doc: &Document| doc.score().event(at(0, 0, 1)).unwrap().ornament.unwrap().above;
+    let near = |doc: &Document| doc.score().neighbour(at(0, 0, 1), true).unwrap();
+    // C to D flat, up a whole tone, is D to E flat; and by a chromatic semitone, C sharp to D.
+    doc.edit(|t| t.transpose(&[V1], 0..2, Interval::new(1, 2)));
+    assert_eq!((near(&doc), above(&doc)), (p("Eb5"), Some(-1)));
+    doc.undo();
+    doc.edit(|t| t.transpose(&[V1], 0..2, Interval::new(0, 1)));
+    assert_eq!((near(&doc), above(&doc)), (p("D5"), Some(0)));
+    doc.undo();
+    // Moved to where the key gives the same semitone, it needs no sign.
+    doc.edit(|t| t.repitch(at(0, 0, 1), p("C5"), p("E5")));
+    assert_eq!((near(&doc), above(&doc)), (p("F5"), None));
+    doc.undo();
+    // An accidental on the note itself leaves the one above alone.
+    doc.edit(|t| t.repitch(at(0, 0, 1), p("C5"), p("Cb5")));
+    assert_eq!(near(&doc), p("Db5"));
+    // With another note on top, the sign has nothing to say.
+    doc.edit(|t| t.toggle_pitch(at(0, 0, 1), p("G5")));
+    assert_eq!((near(&doc), above(&doc)), (p("A5"), None));
+}
+
+#[test]
+fn a_trill_goes_on_through_ties() {
+    let mut doc = doc(3, (4, 4));
+    doc.edit(|t| t.enter(at(0, 1, 2), d("1/2"), &[p("C5")]));
+    let set = |t: &mut Tx| {
+        t.set_ornament(at(0, 1, 2), trill(None));
+        t.toggle_articulation(at(0, 1, 2), Articulation::Accent);
+        t.toggle_articulation(at(0, 1, 2), Articulation::Breath);
+    };
+    doc.edit(set);
+    doc.edit(|t| t.retime(at(0, 1, 2), d("1/1")));
+    assert_eq!(show(&doc, V1, 0), "r 1/2, C5~ 1/2 | C5 1/2, r 1/2 | -");
+    let s = doc.score();
+    assert_eq!(s.held_to(at(0, 1, 2)), at(1, 0, 1));
+    assert_eq!(s.trill_into(at(1, 0, 1)), Some(at(0, 1, 2)));
+    assert_eq!((s.trill_into(at(0, 1, 2)), s.trill_into(at(1, 1, 2))), (None, None));
+    // The sign and accent belong to the start, a breath to the end.
+    let artics = |m, n, d| s.event(at(m, n, d)).unwrap().artics.clone();
+    assert_eq!((artics(0, 1, 2), artics(1, 0, 1)), (vec![Articulation::Accent], vec![Articulation::Breath]));
+    assert_eq!(s.event(at(1, 0, 1)).unwrap().ornament, None);
+    // A new ornament on the tied note ends the first.
+    doc.edit(|t| t.set_ornament(at(1, 0, 1), trill(None)));
+    assert_eq!(doc.score().held_to(at(0, 1, 2)), at(0, 1, 2));
+    assert_eq!(doc.score().trill_into(at(1, 0, 1)), None);
+    // Deleting the note takes its signs along.
+    doc.edit(|t| t.delete(at(1, 0, 1)));
+    doc.score().check().unwrap();
+}
+
+#[test]
+fn a_glissando_needs_a_note_to_go_to() {
+    let mut doc = doc(2, (4, 4));
+    doc.edit(|t| t.enter(at(0, 0, 1), d("1/1"), &[p("C5")]));
+    assert!(!doc.edit(|t| t.set_gliss(at(0, 0, 1), true)));
+    doc.edit(|t| t.enter(at(1, 0, 1), d("1/4"), &[p("C6")]));
+    assert!(doc.edit(|t| t.set_gliss(at(0, 0, 1), true)));
+    assert!(!doc.edit(|t| t.set_arpeggio(at(1, 1, 2), Some(Arpeggio::Up))));
+    // It leaves from the end of what the note is written with.
+    doc.edit(|t| t.set_time(0, TimeSig::new(3, 4)));
+    let on = |doc: &Document| -> Vec<bool> { (0..2).flat_map(|m| doc.score().voice(V1, m, 0)).map(|e| e.gliss).collect() };
+    assert_eq!(show(&doc, V1, 0), "C5~ 1/2. | C5 1/4, C6 1/4, r 1/4 | -");
+    assert_eq!(on(&doc), [false, true, false, false]);
+}
+
+#[test]
+fn impossible_ornaments_in_a_file_are_refused() {
+    let mut doc = with_kit("snare-drum");
+    let on_kit = Loc { staff: KIT, ..at(0, 0, 1) };
+    doc.edit(|t| t.enter(on_kit, d("1/1"), &[p("B4")]));
+    doc.edit(|t| t.set_ornament(on_kit, trill(Some(1))));
+    // A roll has no note above.
+    assert_eq!(doc.score().event(on_kit).unwrap().ornament, trill(None));
+    let good = to_json(doc.score());
+    assert!(from_json(&good).is_ok());
+    let sign = r#"{"kind":"trill""#;
+    assert!(good.contains(sign), "{good}");
+    assert!(from_json(&good.replacen(sign, r#"{"kind":"trill","above":1"#, 1)).is_err());
+    doc.edit(|t| t.enter(at(0, 0, 1), d("1/1"), &[p("C5")]));
+    doc.edit(|t| t.set_ornament(at(0, 0, 1), trill(Some(1))));
+    let good = to_json(doc.score());
+    assert!(from_json(&good.replacen(r#""above":1"#, r#""above":-128"#, 1)).is_err());
+    assert!(from_json(&good.replacen(r#""notes":[{"pitch":"C5"}],"#, "", 1)).is_err());
 }

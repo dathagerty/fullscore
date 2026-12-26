@@ -329,3 +329,106 @@ fn percussion_is_struck_by_name_not_pitch() {
     let roll = &p.notes[4..];
     assert!(roll.len() > 15 && roll.iter().all(|n| n.key == 38), "{}", roll.len());
 }
+
+fn ornament(doc: &mut Document, l: Loc, o: Ornament) {
+    assert!(doc.edit(|t| t.set_ornament(l, Some(o))));
+}
+fn keys(p: &Performance) -> Vec<u8> {
+    p.notes.iter().map(|n| n.key).collect()
+}
+
+#[test]
+fn a_trill_alternates_with_the_note_above_through_ties() {
+    let mut doc = blank(&["flute"], 2);
+    doc.edit(|t| t.set_key(0, Key::new(1)));
+    write(&mut doc, 0, &[("C5", "1/2"), ("E5", "1/1"), ("G5", "1/4")]);
+    let l = loc(0, 0, f(1, 2));
+    ornament(&mut doc, l, Ornament::new(OrnamentKind::Trill));
+    let p = Performance::new(doc.score());
+    let trill: Vec<&Note> = p.notes.iter().filter(|n| (2.0..6.0 - 1e-6).contains(&n.start)).collect();
+    // F sharp is in the key. It begins and ends on the note itself, with no gap at the barline.
+    assert!((50..58).contains(&trill.len()) && trill.len() % 2 == 1, "{}", trill.len());
+    assert!(trill.iter().enumerate().all(|(i, n)| n.key == if i % 2 == 0 { 76 } else { 78 }));
+    assert!(trill.windows(2).all(|w| close(w[0].end, w[1].start)));
+    assert!(close(trill[trill.len() - 1].end, 6.0));
+    // A sign for the note above, and notes after to close with.
+    ornament(&mut doc, l, Ornament { above: Some(0), ..Ornament::new(OrnamentKind::Trill) });
+    graces(&mut doc, loc(0, 1, f(0, 1)), true, false, "1/16", &["D5", "E5"]);
+    let p = Performance::new(doc.score());
+    let k = keys(&p);
+    assert_eq!(k[1..3], [76, 77]);
+    assert_eq!(k[k.len() - 4..], [76, 74, 76, 79]);
+}
+
+#[test]
+fn a_trill_on_a_drum_is_a_roll() {
+    let mut doc = blank(&["timpani", "snare-drum"], 1);
+    write(&mut doc, 0, &[("D3", "1/2")]);
+    write(&mut doc, 1, &[("B4", "1/2")]);
+    for part in 0..2 {
+        ornament(&mut doc, loc(part, 0, f(0, 1)), Ornament::new(OrnamentKind::Trill));
+    }
+    let p = Performance::new(doc.score());
+    for (track, key) in [(0, 50), (1, 38)] {
+        let roll: Vec<&Note> = p.notes.iter().filter(|n| n.track == track).collect();
+        assert!(roll.len() > 30 && roll.iter().all(|n| n.key == key));
+    }
+}
+
+#[test]
+fn turns_and_mordents_begin_the_note_and_then_let_it_be() {
+    for (kind, expected) in [
+        (OrnamentKind::ShortTrill, vec![72, 74, 72]),
+        (OrnamentKind::Mordent, vec![72, 71, 72]),
+        (OrnamentKind::Turn, vec![74, 72, 71, 72]),
+        (OrnamentKind::InvertedTurn, vec![71, 72, 74, 72]),
+    ] {
+        let mut doc = blank(&["oboe"], 1);
+        write(&mut doc, 0, &[("A4 C5", "1/4"), ("D5", "1/16"), ("E5", "1/64")]);
+        ornament(&mut doc, loc(0, 0, f(0, 1)), Ornament::new(kind));
+        ornament(&mut doc, loc(0, 0, f(5, 16)), Ornament::new(kind));
+        let p = Performance::new(doc.score());
+        // The other note of the chord is held under it.
+        assert_eq!(p.notes.iter().filter(|n| n.key == 69).count(), 1);
+        let mut first: Vec<&Note> = p.notes.iter().filter(|n| n.start < 1.0 - 1e-6 && n.key != 69).collect();
+        first.sort_by(|a, b| a.start.total_cmp(&b.start));
+        assert_eq!(first.iter().map(|n| n.key).collect::<Vec<_>>(), expected);
+        assert!(first[first.len() - 1].start < 0.3 && first[first.len() - 1].end > 0.9);
+        // Even the shortest note has room for one.
+        assert!(p.notes.iter().all(|n| n.end > n.start && n.end <= 1.25 + 1.0 / 16.0 + 1e-6));
+    }
+}
+
+#[test]
+fn a_glissando_runs_through_the_notes_between() {
+    let mut doc = blank(&["harp", "trombone"], 1);
+    doc.edit(|t| t.set_key(0, Key::new(1)));
+    for part in 0..2 {
+        write(&mut doc, part, &[("C4", "1/2"), ("G4", "1/4")]);
+        doc.edit(|t| t.set_gliss(loc(part, 0, f(0, 1)), true));
+    }
+    let p = Performance::new(doc.score());
+    let of = |track| -> Vec<(u8, f64)> { p.notes.iter().filter(|n| n.track == track).map(|n| (n.key, n.start)).collect() };
+    assert_eq!(of(0), [(60, 0.0), (62, 0.5), (64, 1.0), (66, 1.5), (67, 2.0)]);
+    // A trombone passes them all, once it has been heard on the first.
+    let slide = of(2);
+    assert_eq!(slide.iter().map(|n| n.0).collect::<Vec<_>>(), (60..68).collect::<Vec<u8>>());
+    assert!(slide[1].1 > 1.0);
+}
+
+#[test]
+fn a_spread_chord_is_heard_from_one_end_and_a_breath_makes_room() {
+    let mut doc = blank(&["harp"], 1);
+    write(&mut doc, 0, &[("C4 E4 G4", "1/4"), ("C4 E4 G4", "1/4"), ("C5", "1/4"), ("D5", "1/4")]);
+    doc.edit(|t| {
+        t.set_arpeggio(loc(0, 0, f(0, 1)), Some(Arpeggio::Up));
+        t.set_arpeggio(loc(0, 0, f(1, 4)), Some(Arpeggio::Down));
+        t.toggle_articulation(loc(0, 0, f(1, 2)), Articulation::Breath);
+    });
+    let p = Performance::new(doc.score());
+    assert_eq!(keys(&p), [60, 64, 67, 67, 64, 60, 72, 74]);
+    assert!(p.notes.windows(2).all(|w| w[0].start < w[1].start));
+    // They are let go together.
+    assert!(close(p.notes[0].end, p.notes[2].end));
+    assert!(p.notes[6].end < 2.8);
+}

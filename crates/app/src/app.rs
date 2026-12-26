@@ -550,6 +550,7 @@ impl App {
             }
             ui.add_enabled_ui(any, |ui| {
                 ui.menu_button("Text ⏷", |ui| tall(ui, |ui| self.words_menu(ui)));
+                ui.menu_button("Ornaments ⏷", |ui| tall(ui, |ui| self.ornament_menu(ui)));
                 ui.menu_button("Tremolo ⏷", |ui| self.tremolo_menu(ui));
                 ui.menu_button("Grace ⏷", |ui| self.grace_menu(ui));
             });
@@ -590,6 +591,70 @@ impl App {
         group(ui, "Expression", &["cresc.", "dim.", "dolce", "espr.", "cantabile", "legato", "marc.", "sub."], &expression, true);
         if let Some(w) = chosen {
             self.ed.words(w);
+            ui.close();
+        }
+    }
+
+    fn ornament_menu(&mut self, ui: &mut Ui) {
+        ui.set_max_width(TOUCH * 5.0 + 40.0);
+        let now = self.ed.selected_ornament();
+        ui.horizontal(|ui| {
+            for kind in OrnamentKind::ALL {
+                let on = now.is_some_and(|o| o.kind == kind);
+                let em = if matches!(kind, OrnamentKind::ShortTrill | OrnamentKind::Mordent) { 34.0 } else { 42.0 };
+                if self.glyph(ui, engrave::ornament_glyph(kind), em, on, true, kind.name()).clicked() {
+                    self.ed.ornament(kind);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(o) = now {
+            let mut line = o.line;
+            if o.kind == OrnamentKind::Trill && ui.checkbox(&mut line, "Wavy line to the end of the note").clicked() {
+                self.ed.ornament_line(line);
+            }
+            for (above, side) in [(true, "above"), (false, "below")] {
+                if self.ed.on_kit() || !o.kind.uses(above) {
+                    continue;
+                }
+                ui.label(RichText::new(format!("Note {side}")).small().color(theme::FAINT));
+                ui.horizontal(|ui| {
+                    if tool(ui, "As in key", o.alter(above).is_none(), true).clicked() {
+                        self.ed.ornament_sign(above, None);
+                    }
+                    for (alter, name) in [(-1, "flat"), (0, "natural"), (1, "sharp")] {
+                        let on = o.alter(above) == Some(alter);
+                        let ch = engrave::accidental_glyph(alter);
+                        if self.glyph(ui, ch, 34.0, on, true, &format!("Note {side}: {name}")).clicked() {
+                            self.ed.ornament_sign(above, Some(alter));
+                        }
+                    }
+                });
+            }
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            for (a, ch, name) in [
+                (Articulation::UpBow, '\u{E612}', "Up-bow"),
+                (Articulation::DownBow, '\u{E610}', "Down-bow"),
+                (Articulation::Harmonic, '\u{E614}', "Harmonic"),
+                (Articulation::Breath, '\u{E4CE}', "Breath after the note"),
+            ] {
+                if self.glyph(ui, ch, 42.0, false, true, name).clicked() {
+                    self.ed.articulation(a);
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
+        for (a, name) in [(Arpeggio::Up, "Spread the chord upwards"), (Arpeggio::Down, "Spread the chord downwards")] {
+            if ui.button(name).clicked() {
+                self.ed.arpeggio(a);
+                ui.close();
+            }
+        }
+        if ui.button("Glissando to the next note").clicked() {
+            self.ed.glissando();
             ui.close();
         }
     }

@@ -5,12 +5,12 @@ use crate::*;
 /// Music by part index and starting measure. Notes read `pitch[+pitch]:value`, where values are
 /// w h q e s, dotted with `.`, in triplets with `3`, then marks: `~` tie, `(` `)` slur, and
 /// words after `!`, where `tr` and a digit is a
-/// tremolo. Two pitches or chords joined by `_` alternate. Grace notes stand first, as `C5,D5/`:
+/// tremolo, `tl` a trill with a line, and `ar` a spread chord. Two pitches or chords joined by `_` alternate. Grace notes stand first, as `C5,D5/`:
 /// one alone is an eighth with a stroke, several are sixteenths. Pitches are sounding.
 const MUSIC: &[(usize, usize, usize, &str)] = &[
     // Piccolo and flutes
     (0, 0, 4, "D6:q.!f E6:e F#6:q A6:q | B6:q A6:q G6:h | r:q E6:q3 F#6:q3 G6:q3 A6:q | D6,E6/F#6:w"),
-    (1, 0, 0, "A5:h!f( D6:q F#6:q) | F#6:h D6:q A5:q | B5:q.( D6:e) G6:q D6:q | C#6:h. r:q | F#6:q.!ff E6:e D6:q B5:q | D6:q G6:q B6:h | A6:e( G6:e F#6:e E6:e) D6:q C#6:q | D6:w"),
+    (1, 0, 0, "A5:h!f( D6:q F#6:q) | F#6:h D6:q A5:q | B5:q.( D6:e) G6:q D6:q | C#6:h. r:q | F#6:q.!ff E6:e D6:q B5:q | D6:q G6:q B6:h!tl | A6:e( G6:e F#6:e E6:e) D6:q C#6:q | D6:w"),
     (2, 0, 0, "F#5:h!f( A5:h) | A5:h F#5:h | G5:h B5:h | A5:h. r:q | D6:h!ff B5:h | B5:h D6:h | E5:h A5:q G5:q | F#5:w"),
     // Oboes
     (3, 0, 0, "D5:q!f!st D5:q!st D5:q!st D5:q!st | F#5:h D5:h | G5:h.!ac D5:q | E5:h. r:q | B5:h!ff F#5:h | G5:h. B5:q | A5:h A5:q G5:q | F#5:w"),
@@ -40,8 +40,8 @@ const MUSIC: &[(usize, usize, usize, &str)] = &[
     (17, 0, 0, "F4+F5:q!f r:q r:h | r:w | F4:q r:q r:h | r:h C5:h!mf!tr3 | F4+F5:q!ff r:q r:h | r:w | F4:q r:q C5:s C5:s C5:s C5:s C5:q | F4+G5:w!ff!tr3"),
     (17, 0, 8, "A5:h.!pp | r:h. | A5:h."),
     // Harp
-    (18, 0, 8, "F4:e!p A4:e C5:e F5:e A5:e C6:e | G4:e Bb4:e C5:e E5:e G5:e Bb5:e | A4:e C5:e F5:e G4:e Bb4:e E5:e | F4+A4+C5+F5:h."),
-    (18, 1, 8, "F2:h. | C3:h. | C2:h. | F2+C3:h."),
+    (18, 0, 8, "F4:e!p A4:e C5:e F5:e A5:e C6:e | G4:e Bb4:e C5:e E5:e G5:e Bb5:e | A4:e C5:e F5:e G4:e Bb4:e E5:e | F4+A4+C5+F5:h.!ar"),
+    (18, 1, 8, "F2:h. | C3:h. | C2:h. | F2+C3:h.!ar"),
     // Strings
     (19, 0, 0, "D5:q.!f( E5:e) F#5:q A5:q | A5:h( F#5:q D5:q) | B5:q.( A5:e) G5:q B5:q | A5:h.~ A5:e E5:e | D6:q.!ff( C#6:e) B5:q F#5:q | G5:q B5:q D6:h | C#6:e( B5:e A5:e G5:e) F#5:q E5:q | D5:w"),
     (19, 0, 8, "r:h. | r:h. | r:h. | C6:h.!pp!fe"),
@@ -166,6 +166,8 @@ fn token(t: &str) -> Event {
             "te" => e.artics.push(Articulation::Tenuto),
             "ma" => e.artics.push(Articulation::Marcato),
             "fe" => e.artics.push(Articulation::Fermata),
+            "tl" => e.ornament = Some(Ornament { line: true, ..Ornament::new(OrnamentKind::Trill) }),
+            "ar" => e.arpeggio = Some(Arpeggio::Up),
             t if t.starts_with("tr") => e.tremolo = t[2..].parse().expect("a count of strokes"),
             d => e.dynamic = Dynamic::ALL.into_iter().find(|x| x.name() == d),
         }

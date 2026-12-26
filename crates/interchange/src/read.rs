@@ -2,7 +2,7 @@ use crate::kits::{self, Sounds};
 use crate::signs::Signs;
 use roxmltree::{Document, Node, ParsingOptions};
 use score::{Note, *};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::io::{Cursor, Read};
 
@@ -116,6 +116,22 @@ struct Raw {
     event: Event,
     /// Starts (`true`) or ends a tremolo between two notes.
     pair: Option<bool>,
+    /// Accidentals over and under its ornament, as written.
+    signs: [Option<i8>; 2],
+}
+
+impl Raw {
+    /// Turns the accidentals on an ornament from what is read to what sounds.
+    fn sign_ornament(&mut self, to_written: Interval) {
+        let top = self.event.notes.iter().map(|n| n.pitch).max_by_key(|p| (p.diatonic(), p.alter));
+        let (Some(o), Some(top)) = (&mut self.event.ornament, top) else { return };
+        let read = top.transpose(to_written).diatonic();
+        for (sign, above) in self.signs.into_iter().zip([true, false]) {
+            let step = if above { 1 } else { -1 };
+            let near = sign.filter(|_| o.kind.uses(above)).map(|a| Pitch::from_diatonic(read + step, a).transpose(to_written.inverse()));
+            o.set_alter(above, near.filter(|p| p.diatonic() == top.diatonic() + step).map(|p| p.alter));
+        }
+    }
 }
 
 /// A grace note as the file gives it, before it is known which note it belongs to.
@@ -148,7 +164,12 @@ struct Marks {
     dynamics: Vec<(usize, Frac, usize, Option<String>, Dynamic)>,
     /// Hairpins begun and not ended, with the file's number for each, latest last.
     wedges: Vec<(String, (usize, Frac, usize, Hairpin))>,
+    /// Where the last note under a trill ends, in each voice of a staff.
+    trilled: HashMap<(usize, String), Option<Moment>>,
 }
+
+/// A measure and how far into it.
+type Moment = (usize, Frac);
 
 /// Where a note is, for pairing up slurs.
 type Spot = (usize, Frac, usize, String);
@@ -492,7 +513,7 @@ impl<'a> Reader<'a> {
             Some(i) if list[i].len != len || pitch.is_none() => return self.lose("overlapping notes in one voice"),
             Some(i) => i,
             None => {
-                list.push(Raw { at, len, dur, event: Event::rest(Dur::new(Base::Quarter)), pair: None });
+                list.push(Raw { at, len, dur, event: Event::rest(Dur::new(Base::Quarter)), pair: None, signs: [None; 2] });
                 list.len() - 1
             }
         };
@@ -503,6 +524,9 @@ impl<'a> Reader<'a> {
         }
 
         let spot: Spot = (m, at, staff, voice.clone());
+        let tied_in = all(n, "tie").any(|t| t.attribute("type") == Some("stop"));
+        let ends = if at + len >= score.measures[m].len() { (m + 1, Frac::ZERO) } else { (m, at + len) };
+        let ends = ((m, at), ends);
         for notation in all(n, "notations").flat_map(|x| x.children()).filter(Node::is_element) {
             match notation.tag_name().name() {
                 "slur" => self.slur(notation, End { spot: spot.clone(), grace: None }, slurs),
@@ -515,6 +539,7 @@ impl<'a> Reader<'a> {
                             "accent" => &[Articulation::Accent],
                             "strong-accent" => &[Articulation::Marcato],
                             "detached-legato" => &[Articulation::Tenuto, Articulation::Staccato],
+                            "breath-mark" => &[Articulation::Breath],
                             _ => &[],
                         };
                         if marks.is_empty() {
@@ -532,6 +557,7 @@ impl<'a> Reader<'a> {
                     }
                 }
                 "ornaments" => {
+                    self.ornament(notation, tied_in, ends, &mut list[i], marks.trilled.entry((staff, voice.clone())).or_default());
                     for o in notation.children().filter(Node::is_element) {
                         let strokes = o.text().and_then(|t| t.trim().parse().ok()).filter(|n| (1..=MAX_STROKES).contains(n));
                         match (o.tag_name().name(), strokes) {
@@ -544,15 +570,93 @@ impl<'a> Reader<'a> {
                                 };
                             }
                             ("tremolo", None) => self.lose("unusual tremolos"),
-                            ("accidental-mark", _) => {}
-                            _ => self.lose("trills and other ornaments"),
+                            _ => {}
                         }
                     }
                 }
-                "technical" => self.lose("fingerings, bowings and other playing marks"),
-                "arpeggiate" | "non-arpeggiate" => self.lose("arpeggio marks"),
-                "glissando" | "slide" => self.lose("glissandos"),
+                "technical" => {
+                    for t in notation.children().filter(Node::is_element) {
+                        match t.tag_name().name() {
+                            "up-bow" => add_mark(&mut list[i].event, Articulation::UpBow),
+                            "down-bow" => add_mark(&mut list[i].event, Articulation::DownBow),
+                            "harmonic" => add_mark(&mut list[i].event, Articulation::Harmonic),
+                            _ => self.lose("fingerings and other playing marks"),
+                        }
+                    }
+                }
+                "arpeggiate" => {
+                    let down = notation.attribute("direction") == Some("down");
+                    list[i].event.arpeggio = Some(if down { Arpeggio::Down } else { Arpeggio::Up });
+                }
+                "non-arpeggiate" => self.lose("brackets beside chords"),
+                "glissando" | "slide" => list[i].event.gliss |= notation.attribute("type") == Some("start") && self.kits[part].is_none(),
                 _ => {}
+            }
+        }
+    }
+
+    /// Reads trills and the like on a note that lasts from one moment to another. `trilled` is
+    /// where the last note under a trill ended.
+    fn ornament(&mut self, n: Node, tied_in: bool, (from, to): (Moment, Moment), r: &mut Raw, trilled: &mut Option<Moment>) {
+        for o in n.children().filter(Node::is_element) {
+            let name = o.tag_name().name();
+            let (kind, exact) = match name {
+                "tremolo" => continue,
+                "trill-mark" => (OrnamentKind::Trill, true),
+                "inverted-mordent" => (OrnamentKind::ShortTrill, o.attribute("long") != Some("yes")),
+                "mordent" => (OrnamentKind::Mordent, o.attribute("long") != Some("yes")),
+                "turn" => (OrnamentKind::Turn, true),
+                "inverted-turn" => (OrnamentKind::InvertedTurn, true),
+                "delayed-turn" | "vertical-turn" => (OrnamentKind::Turn, false),
+                "delayed-inverted-turn" | "inverted-vertical-turn" => (OrnamentKind::InvertedTurn, false),
+                "shake" => (OrnamentKind::ShortTrill, false),
+                "accidental-mark" => {
+                    let alter = match o.text().map(str::trim) {
+                        Some("natural") => 0,
+                        Some("sharp" | "natural-sharp") => 1,
+                        Some("flat" | "natural-flat") => -1,
+                        Some("double-sharp" | "sharp-sharp") => 2,
+                        Some("flat-flat" | "double-flat") => -2,
+                        _ => {
+                            self.lose("unusual accidentals on ornaments");
+                            continue;
+                        }
+                    };
+                    let below = match o.attribute("placement") {
+                        Some(p) => p == "below",
+                        None => r.signs[0].is_some() || r.event.ornament.is_some_and(|o| !o.kind.uses(true)),
+                    };
+                    r.signs[usize::from(below)] = Some(alter);
+                    continue;
+                }
+                "wavy-line" => {
+                    let stops = o.attribute("type") == Some("stop");
+                    let goes_on = *trilled == Some(from);
+                    match &mut r.event.ornament {
+                        Some(o) => o.line |= o.kind == OrnamentKind::Trill,
+                        // A line over notes that are not tied together is a trill on each.
+                        None if goes_on && !tied_in && !stops => {
+                            r.event.ornament = Some(Ornament { line: true, ..Ornament::new(OrnamentKind::Trill) });
+                        }
+                        None if tied_in || stops => {}
+                        None => self.lose("wavy lines without a trill"),
+                    }
+                    if r.event.ornament.is_some() || goes_on {
+                        *trilled = (!stops).then_some(to);
+                    }
+                    continue;
+                }
+                _ => {
+                    self.lose("unusual ornaments");
+                    continue;
+                }
+            };
+            if !exact {
+                self.lose("unusual ornaments, shown as the nearest usual one");
+            }
+            match &r.event.ornament {
+                Some(o) if o.kind != kind => self.lose("second ornaments on one note"),
+                _ => r.event.ornament = Some(Ornament::new(kind)),
             }
         }
     }
@@ -596,7 +700,6 @@ impl<'a> Reader<'a> {
             match mark.tag_name().name() {
                 "slur" => self.slur(mark, End { spot: spot.clone(), grace: Some(last) }, slurs),
                 "tied" | "tuplet" => {}
-                "ornaments" => self.lose("trills and other ornaments"),
                 _ => self.lose("marks on grace notes"),
             }
         }
@@ -861,6 +964,7 @@ impl<'a> Reader<'a> {
                     a.event.alternate = std::mem::take(&mut r.event.notes);
                     a.event.notes.iter_mut().chain(&mut a.event.alternate).for_each(|n| n.tie = false);
                     a.event.slur_end |= r.event.slur_end;
+                    a.event.gliss = r.event.gliss;
                     let between = [std::mem::take(&mut a.event.after), std::mem::take(&mut r.event.before)];
                     between.iter().flat_map(|g| &g.notes).for_each(|_| self.lose("grace notes inside tremolos"));
                     a.event.after = std::mem::take(&mut r.event.after);
@@ -961,7 +1065,9 @@ impl<'a> Reader<'a> {
         for (staff, voice) in bars.iter().flat_map(|b| b.keys()) {
             names.entry(*staff).or_default().insert(order(voice));
         }
+        let kit = score.parts[part].instrument.is_kit();
         for (m, bar) in bars.into_iter().enumerate() {
+            let (_, to_written) = score.written_key(part, m, false);
             let full = score.measures[m].len();
             let time = score.measures[m].time;
             let mut here: BTreeMap<usize, Vec<(usize, String, Vec<Raw>)>> = BTreeMap::new();
@@ -974,7 +1080,10 @@ impl<'a> Reader<'a> {
                 // A lone voice takes the first place, whatever the file calls it.
                 let lone = list.len() == 1;
                 let mut slots: [Option<String>; VOICES] = Default::default();
-                for (rank, name, raw) in list {
+                for (rank, name, mut raw) in list {
+                    if !kit {
+                        raw.iter_mut().for_each(|r| r.sign_ornament(to_written));
+                    }
                     if raw.iter().all(|r| r.event.is_rest()) {
                         continue;
                     }
@@ -1029,13 +1138,20 @@ impl<'a> Reader<'a> {
                 if i + 1 < n && e.alternate.is_empty() {
                     e.notes.iter_mut().for_each(|n| n.tie = true);
                 }
+                e.artics = r.event.artics.clone();
+                let sounds = !e.is_rest();
+                e.artics.retain(|a| if a.ends() { i + 1 == n && sounds } else { i == 0 });
+                if i == 0 && !e.is_rest() {
+                    e.ornament = r.event.ornament;
+                    e.arpeggio = r.event.arpeggio;
+                }
                 if i == 0 {
-                    e.artics = r.event.artics.clone();
                     e.slur_start = r.event.slur_start;
                     e.slur_end = r.event.slur_end;
                     e.before = r.event.before.clone();
                 }
                 if i + 1 == n {
+                    e.gliss = r.event.gliss && !e.is_rest();
                     e.after = r.event.after.clone();
                 }
                 out.push(e);

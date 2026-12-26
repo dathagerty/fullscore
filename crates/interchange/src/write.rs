@@ -497,7 +497,17 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         let edge = Edge { start: edge.start && !second, stop: edge.stop && second == pair };
         // A slur from the graces before ends on the first note, and one to those after starts on the last.
         let graced = first && (e.before.slur && !second || e.after.slur && second == pair);
-        let marked = graced || first
+        let gliss_out = if second == pair { slid(e, s.next_event(loc).map(|n| n.1), i, second) } else { None };
+        let gliss_in = if second { None } else { before.and_then(|b| slid_to(b, e, i)) };
+        let slides = gliss_out.is_some() || gliss_in.is_some();
+        // The first event of the trill whose line goes over this one, and whether it ends here.
+        let trill = (first && !second && (e.ornament.is_some() || stop)).then(|| {
+            let from = if e.ornament.is_some() { Some(loc) } else { s.trill_into(loc) };
+            from.map(|f| (f == loc, s.held_to(f) == loc))
+        });
+        let trill = trill.flatten().filter(|t| t.0 || t.1);
+        let spread = e.arpeggio.is_some() && !second;
+        let marked = graced || slides || spread || trill.is_some() || first
             && (!shown.artics.is_empty() || shown.slur_start || shown.slur_end || edge.start || edge.stop || e.tremolo > 0);
         if stop || start || marked {
             x.open("notations");
@@ -513,6 +523,18 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             if graced && e.after.slur && second == pair {
                 x.line(&format!("<slur type=\"start\" number=\"{}\"/>", voice_slur(loc.voice)));
             }
+            for (number, end) in [(gliss_in, "stop"), (gliss_out, "start")] {
+                if let Some(k) = number {
+                    let number = loc.voice * SLIDES + k + 1;
+                    x.line(&format!("<glissando line-type=\"solid\" number=\"{number}\" type=\"{end}\"/>"));
+                }
+            }
+            if let Some(a) = e.arpeggio.filter(|_| spread) {
+                x.line(if a == Arpeggio::Down { "<arpeggiate direction=\"down\"/>" } else { "<arpeggiate/>" });
+            }
+            if let Some((starts, stops)) = trill {
+                x.line(&ornament(e, starts, stops, loc.voice + 1, to_written));
+            }
             if first {
                 notations(&shown, loc.voice, &edge, x);
                 if e.tremolo > 0 {
@@ -525,6 +547,57 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         x.close("note");
     }
     graces(e, true, &pen, voice, staff, x);
+}
+
+/// Most lines written from one chord to another.
+const SLIDES: usize = 3;
+
+/// The number of the line from one note of a chord to the next chord, counted from the top.
+fn slid(e: &Event, next: Option<&Event>, i: usize, second: bool) -> Option<usize> {
+    let notes = if second { &e.alternate } else { &e.notes };
+    let pairs = notes.len().min(next.filter(|_| e.gliss)?.notes.len()).min(SLIDES);
+    Some(notes.len() - 1 - i).filter(|k| *k < pairs)
+}
+
+/// The same for one that arrives at a note.
+fn slid_to(before: &Event, e: &Event, i: usize) -> Option<usize> {
+    let notes = if before.alternate.is_empty() { &before.notes } else { &before.alternate };
+    let pairs = notes.len().min(e.notes.len()).min(SLIDES);
+    e.notes.len().checked_sub(i + 1).filter(|k| before.gliss && *k < pairs)
+}
+
+/// The ornament that starts on a note, and the line after a trill where it starts or stops.
+fn ornament(e: &Event, starts: bool, stops: bool, number: usize, to_written: Interval) -> String {
+    let mut out = String::from("<ornaments>");
+    let own = e.ornament.filter(|_| starts);
+    if let Some(o) = own {
+        out += match o.kind {
+            OrnamentKind::Trill => "<trill-mark/>",
+            OrnamentKind::ShortTrill => "<inverted-mordent/>",
+            OrnamentKind::Mordent => "<mordent/>",
+            OrnamentKind::Turn => "<turn/>",
+            OrnamentKind::InvertedTurn => "<inverted-turn/>",
+        };
+        for (above, step, side) in [(true, 1, "above"), (false, -1, "below")] {
+            let Some((alter, top)) = o.alter(above).zip(e.top()) else { continue };
+            let near = Pitch::from_diatonic(top.diatonic() + step, alter).transpose(to_written);
+            let name = match near.alter {
+                ..=-2 => "flat-flat",
+                -1 => "flat",
+                0 => "natural",
+                1 => "sharp",
+                2.. => "double-sharp",
+            };
+            out += &format!("<accidental-mark placement=\"{side}\">{name}</accidental-mark>");
+        }
+        if o.line {
+            out += &format!("<wavy-line type=\"start\" number=\"{number}\"/>");
+        }
+    }
+    if stops && own.is_none_or(|o| o.line) {
+        out += &format!("<wavy-line type=\"stop\" number=\"{number}\"/>");
+    }
+    out + "</ornaments>"
 }
 
 fn kind(b: Base) -> &'static str {
@@ -634,11 +707,17 @@ fn notations(e: &Event, voice: usize, edge: &Edge, x: &mut Xml) {
             Articulation::Tenuto => Some("<tenuto/>"),
             Articulation::Accent => Some("<accent/>"),
             Articulation::Marcato => Some("<strong-accent type=\"up\"/>"),
-            Articulation::Fermata => None,
+            Articulation::Breath => Some("<breath-mark/>"),
+            _ => None,
         })
         .collect();
     if !small.is_empty() {
         x.line(&format!("<articulations>{}</articulations>", small.concat()));
+    }
+    let playing = [(Articulation::UpBow, "<up-bow/>"), (Articulation::DownBow, "<down-bow/>"), (Articulation::Harmonic, "<harmonic/>")];
+    let playing: String = playing.into_iter().filter(|(a, _)| e.artics.contains(a)).map(|p| p.1).collect();
+    if !playing.is_empty() {
+        x.line(&format!("<technical>{playing}</technical>"));
     }
     if e.artics.contains(&Articulation::Fermata) {
         x.line("<fermata type=\"upright\"/>");

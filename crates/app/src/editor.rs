@@ -879,6 +879,90 @@ impl Editor {
         });
     }
 
+    /// The selected notes, not rests, to put signs on.
+    fn sounding(&self) -> Vec<Loc> {
+        let mut locs = self.events();
+        locs.retain(|l| self.score().event(*l).is_some_and(|e| !e.is_rest()));
+        locs
+    }
+
+    /// Puts an ornament on every selected note; choosing the same again takes it off.
+    pub fn ornament(&mut self, kind: OrnamentKind) {
+        let locs = self.sounding();
+        let has = |s: &Score, l: Loc| s.event(l).and_then(|e| e.ornament).filter(|o| o.kind == kind);
+        let on = !locs.iter().all(|l| has(self.score(), *l).is_some());
+        self.edit(|t| {
+            for l in locs {
+                if on && has(t.score(), l).is_some() {
+                    continue;
+                }
+                // Long trills usually have a line.
+                let long = t.score().event(l).is_some_and(|e| e.dur.len() >= Frac::new(1, 2)) || t.score().held_to(l) != l;
+                t.set_ornament(l, on.then(|| Ornament { line: long, ..Ornament::new(kind) }));
+            }
+        });
+    }
+
+    /// The ornament on the first selected note that has one, its accidentals as the player reads them.
+    pub fn selected_ornament(&self) -> Option<Ornament> {
+        let s = self.score();
+        let (l, mut o) = self.events().into_iter().find_map(|l| Some((l, s.event(l)?.ornament?)))?;
+        let (_, to_written) = s.written_key(l.staff.part, l.measure, self.view.concert);
+        for above in [true, false] {
+            let near = o.alter(above).and_then(|_| s.neighbour(l, above));
+            o.set_alter(above, near.map(|p| p.transpose(to_written).alter));
+        }
+        Some(o)
+    }
+
+    pub fn ornament_line(&mut self, line: bool) {
+        self.change_ornaments(|_, _, o| o.line = line);
+    }
+
+    /// Gives the note above or below an accidental, as read, or leaves it to the key.
+    pub fn ornament_sign(&mut self, above: bool, alter: Option<i8>) {
+        let concert = self.view.concert;
+        self.change_ornaments(|s, l, o| {
+            let (_, w) = s.written_key(l.staff.part, l.measure, concert);
+            let top = s.event(l).and_then(Event::top).map(|p| p.transpose(w).diatonic());
+            let step = if above { 1 } else { -1 };
+            let near = top.zip(alter).map(|(top, a)| Pitch::from_diatonic(top + step, a).transpose(w.inverse()).alter);
+            o.set_alter(above, near);
+        });
+    }
+
+    fn change_ornaments(&mut self, f: impl Fn(&Score, Loc, &mut Ornament)) {
+        let locs = self.events();
+        self.edit(|t| {
+            for l in locs {
+                let Some(mut o) = t.score().event(l).and_then(|e| e.ornament) else { continue };
+                f(t.score(), l, &mut o);
+                t.set_ornament(l, Some(o));
+            }
+        });
+    }
+
+    /// Spreads every selected chord; choosing the same again takes the sign off.
+    pub fn arpeggio(&mut self, a: Arpeggio) {
+        let locs = self.sounding();
+        let there = locs.iter().all(|l| self.score().event(*l).is_some_and(|e| e.arpeggio == Some(a)));
+        self.edit(|t| locs.iter().for_each(|l| { t.set_arpeggio(*l, (!there).then_some(a)); }));
+    }
+
+    /// A line from the selected note to the next, or between all those selected.
+    pub fn glissando(&mut self) {
+        let mut locs = self.sounding();
+        if locs.len() > 1 {
+            let all = locs.clone();
+            locs.retain(|l| self.score().next_event(*l).is_some_and(|n| all.contains(&n.0)));
+        }
+        let on = !locs.iter().all(|l| self.score().event(*l).is_some_and(|e| e.gliss));
+        let done = self.edit(|t| locs.iter().filter(|l| t.set_gliss(**l, on)).count());
+        if done == 0 {
+            self.notice = Some("A glissando needs a pitched note right after this one.".into());
+        }
+    }
+
     pub fn dynamic(&mut self, d: Option<Dynamic>) {
         // On a block of measures, mark the first note of each voice.
         let mut seen = Vec::new();
@@ -1441,6 +1525,44 @@ mod tests {
         assert_eq!(pitches(&e, 0, 0)[0], "A5");
         e.add_grace(false);
         assert_eq!(e.score().event(e.events()[0]).unwrap().before.notes[0].pitches[0].to_string(), "A5");
+        e.score().check().unwrap();
+    }
+
+    #[test]
+    fn ornaments_are_put_on_and_signed_as_the_player_reads_them() {
+        let mut e = editor();
+        e.set_base(Base::Half);
+        enter(&mut e, 1, &[Step::D, Step::G]);
+        let at = |q| Loc { staff: staff(1), measure: 0, voice: 0, at: Frac::new(q, 4) };
+        e.selection = Selection::Span { from: at(0), to: at(2) };
+        e.ornament(OrnamentKind::Trill);
+        let all = |e: &Editor| -> Vec<Option<Ornament>> { e.score().voice(staff(1), 0, 0).iter().map(|e| e.ornament).collect() };
+        assert!(all(&e).iter().all(|o| o.is_some_and(|o| o.line)));
+        // An F natural above a clarinet's written E sounds as E flat.
+        let written = e.score().event(at(0)).unwrap().top().unwrap();
+        e.selection = Selection::Note(Elem::new(at(0), Some(written)));
+        e.ornament_sign(true, Some(-1));
+        assert_eq!(e.selected_ornament().unwrap().above, Some(-1));
+        let near = e.score().neighbour(at(0), true).unwrap().transpose(Interval::new(1, 2));
+        assert_eq!((near.alter, near.diatonic()), (-1, written.transpose(Interval::new(1, 2)).diatonic() + 1));
+        e.ornament_sign(true, None);
+        e.ornament_line(false);
+        assert_eq!(all(&e)[0], Some(Ornament::new(OrnamentKind::Trill)));
+        // Another takes its place, and the same again takes it off.
+        e.ornament(OrnamentKind::Turn);
+        assert_eq!(all(&e)[0].unwrap().kind, OrnamentKind::Turn);
+        e.ornament(OrnamentKind::Turn);
+        assert_eq!(all(&e)[0], None);
+        // Between notes selected together, and not from the last to what follows.
+        e.selection = Selection::Span { from: at(0), to: at(2) };
+        e.glissando();
+        let slides: Vec<bool> = e.score().voice(staff(1), 0, 0).iter().map(|e| e.gliss).collect();
+        assert_eq!(slides, [true, false]);
+        e.glissando();
+        assert!(!e.score().event(at(0)).unwrap().gliss);
+        e.arpeggio(Arpeggio::Down);
+        e.arpeggio(Arpeggio::Down);
+        assert_eq!(e.score().event(at(0)).unwrap().arpeggio, None);
         e.score().check().unwrap();
     }
 }

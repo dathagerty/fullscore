@@ -490,3 +490,67 @@ fn sounds_a_file_leaves_out_are_guessed_and_what_is_odd_is_reported() {
     assert_eq!(i.lost.len(), 2, "{:?}", i.lost);
     assert_eq!(struck(&i).iter().map(|s| s.0).collect::<Vec<_>>(), [56; 4]);
 }
+
+#[test]
+fn ornaments_and_playing_marks_survive() {
+    let mut doc = Document::new(Score::new("", ["clarinet-bb", "harp", "snare-drum"].map(|i| instrument(i).unwrap()).to_vec(), 4, TimeSig::new(4, 4), Key::new(-2)));
+    let l = |part, measure, n, d| Loc { staff: StaffId { part, staff: 0 }, measure, voice: 0, at: Frac::new(n, d) };
+    let p = |s: &str| -> Pitch { s.parse().unwrap() };
+    doc.edit(|t| {
+        for (i, kind) in OrnamentKind::ALL.into_iter().enumerate() {
+            let at = l(0, 0, i as i64, 8);
+            t.enter(at, "1/8".parse().unwrap(), &[p("Bb4"), p("D5")]);
+            t.set_ornament(at, Some(Ornament { kind, above: Some(-1), below: Some(1), line: false }));
+        }
+        // A line over a barline, and one within its note.
+        t.enter(l(0, 1, 1, 2), "1/1".parse().unwrap(), &[p("Eb5")]);
+        t.set_ornament(l(0, 1, 1, 2), Some(Ornament { above: Some(0), line: true, ..Ornament::new(OrnamentKind::Trill) }));
+        t.enter(l(0, 2, 1, 2), "1/2".parse().unwrap(), &[p("G5")]);
+        t.set_ornament(l(0, 2, 1, 2), Some(Ornament { line: true, ..Ornament::new(OrnamentKind::Trill) }));
+        for (i, a) in [Articulation::UpBow, Articulation::DownBow, Articulation::Harmonic, Articulation::Breath].into_iter().enumerate() {
+            t.enter(l(0, 3, i as i64, 4), "1/4".parse().unwrap(), &[p("F4")]);
+            t.toggle_articulation(l(0, 3, i as i64, 4), a);
+        }
+        for (m, a) in [(0, Arpeggio::Up), (1, Arpeggio::Down)] {
+            t.enter(l(1, m, 0, 1), "1/1".parse().unwrap(), &[p("C4"), p("Eb4"), p("G4")]);
+            t.set_arpeggio(l(1, m, 0, 1), Some(a));
+        }
+        t.enter(l(1, 2, 0, 1), "1/1".parse().unwrap(), &[p("C5"), p("Eb5")]);
+        t.set_gliss(l(1, 1, 0, 1), true);
+        t.enter(l(2, 0, 0, 1), "1/1".parse().unwrap(), &[p("B4")]);
+        t.set_ornament(l(2, 0, 0, 1), Some(Ornament::new(OrnamentKind::Trill)));
+    });
+    let i = back(doc.score());
+    assert_eq!(i.lost, Vec::<String>::new());
+    assert_eq!(i.score, *doc.score());
+}
+
+#[test]
+fn trills_are_read_as_other_programs_write_them() {
+    let on = |inside: &str| format!("<notations><ornaments>{inside}</ornaments></notations>");
+    let tie = |kind: &str| format!("<tie type=\"{kind}\"/>");
+    let first = [
+        // Without a line, with a sign, and then a line over notes that are not tied.
+        note("C", 2, "quarter", &on("<trill-mark/><accidental-mark>sharp</accidental-mark>")),
+        note("D", 2, "quarter", &on("<trill-mark/><wavy-line type=\"start\"/>")),
+        note("E", 2, "quarter", &on("<wavy-line type=\"continue\"/>")),
+        note("F", 2, "quarter", &on("<wavy-line type=\"stop\"/>")),
+    ];
+    let second = [
+        note("G", 4, "half", &(tie("start") + &on("<trill-mark/><wavy-line type=\"start\"/>"))),
+        note("G", 2, "quarter", &(tie("stop") + &on("<wavy-line type=\"stop\"/>"))),
+        note("A", 1, "eighth", &on("<wavy-line type=\"start\"/>")),
+        note("B", 1, "eighth", &on("<turn/><mordent/><delayed-turn/><schleifer/>")),
+    ];
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{}</measure><measure number=\"2\">{}</measure>", first.concat(), second.concat())).as_bytes()).unwrap();
+    let got = |m: usize| -> Vec<Option<(OrnamentKind, Option<i8>, bool)>> {
+        i.score.parts[0].staves[0].measures[m].voices[0].iter().map(|e| e.ornament.map(|o| (o.kind, o.above, o.line))).collect()
+    };
+    let trill = |above, line| Some((OrnamentKind::Trill, above, line));
+    assert_eq!(got(0), [trill(Some(1), false), trill(None, true), trill(None, true), None]);
+    assert_eq!(got(1), [trill(None, true), None, None, Some((OrnamentKind::Turn, None, false))]);
+    for lost in ["wavy lines", "second ornaments", "unusual ornaments, shown", "unusual ornaments"] {
+        assert!(i.lost.iter().any(|l| l.contains(lost)), "{lost} in {:?}", i.lost);
+    }
+    assert_eq!(i.lost.len(), 4);
+}

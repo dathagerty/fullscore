@@ -66,6 +66,10 @@ impl Instrument {
     pub(crate) fn fit(&self, events: &mut [Event]) {
         let there = |p: Pitch| self.drum(p).or_else(|| self.nearest_drum(p.diatonic(), None)).map_or(p, |d| d.at);
         for e in events {
+            e.gliss = false;
+            if let Some(o) = &mut e.ornament {
+                (o.above, o.below) = (None, None);
+            }
             if e.pitches().all(|p| self.drum(p).is_some()) {
                 continue;
             }
