@@ -667,3 +667,53 @@ fn systems_that_share_a_page_fill_it_evenly() {
     }
     assert!(shared > 1);
 }
+
+#[test]
+fn a_new_key_or_time_is_announced_at_the_end_of_the_line_before() {
+    let mut doc = Document::new(demo());
+    doc.edit(|t| {
+        t.append_measures(48);
+        for m in (14..56).step_by(3) {
+            t.set_key(m, Key::new([3, 0, -4, 1][m / 3 % 4]));
+        }
+        for m in (16..56).step_by(5) {
+            t.set_time(m, TimeSig::new([3, 5, 12][m % 3], [4, 8, 8][m % 3]));
+        }
+        // Another movement starts after this.
+        t.set_info(28, |i| i.barline = Barline::Final);
+    });
+    let (mut told, mut quiet) = (0, 0);
+    for (parts, hide) in [(vec![5], false), (vec![5, 8, 17], false), (vec![5, 8, 17], true)] {
+        doc.edit(|t| t.set_style(Style { hide_empty: hide }));
+        let s = doc.score();
+        for width in (60..200).step_by(9) {
+            let width = width as f32;
+            let view = View { parts: parts.clone(), concert: false };
+            for flow in [Flow::Wrapped { width }, Flow::Pages { width, height: 400.0, margin: 2.0 }] {
+                let layout = Engraver::default().layout(&doc, &view, flow);
+                let scene = layout.draw(s, Rect::EVERYTHING);
+                for m in 1..s.measures.len() {
+                    let (a, b) = (layout.line_at(m - 1, 0.0).unwrap(), layout.line_at(m, 0.0).unwrap());
+                    if a.min.y == b.min.y {
+                        continue;
+                    }
+                    let shown: Vec<StaffId> = layout.staves().iter().copied().filter(|id| layout.shows(*id, m - 1)).collect();
+                    let bar = layout.measure_rect(shown[0], m - 1).unwrap().max.x;
+                    let (was, is) = (&s.measures[m - 1], &s.measures[m]);
+                    let news = (was.key != is.key || was.time != is.time) && was.barline != Barline::Final;
+                    for id in shown {
+                        let r = layout.measure_rect(id, m - 1).unwrap();
+                        let after = scene.items.iter().filter(|i| matches!(i.shape, Shape::Glyph { at, .. } if at.x > bar + 0.4 && at.y >= r.min.y - 0.6 && at.y <= r.max.y + 0.6));
+                        let signs: Vec<Rect> = after.map(bounds).collect();
+                        // A staff of percussion has no key to announce.
+                        let expected = news && (was.time != is.time || !s.parts[id.part].instrument.is_kit());
+                        assert_eq!(!signs.is_empty(), expected, "measure {} on {id:?}, {width} wide", m + 1);
+                        assert!(signs.iter().all(|r| r.max.x < width - 2.0), "{signs:?} in {width}");
+                    }
+                    *if news { &mut told } else { &mut quiet } += 1;
+                }
+            }
+        }
+    }
+    assert!(told > 50 && quiet > 50, "{told} and {quiet}");
+}

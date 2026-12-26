@@ -47,8 +47,7 @@ impl Layout {
     }
 
     fn system(&self, score: &Score, index: usize, s: &System, clip: Rect, out: &mut Scene) {
-        let right = s.x[s.x.len() - 1];
-        let (x0, x1) = (s.left.max(clip.min.x), right.min(clip.max.x));
+        let (x0, x1) = (s.left.max(clip.min.x), s.right.min(clip.max.x));
         for (&y, id) in s.staff_y.iter().zip(&s.staves) {
             if y + 4.0 >= clip.min.y && y <= clip.max.y {
                 let (first, last) = lines(score.parts[id.part].instrument.lines);
@@ -85,6 +84,11 @@ impl Layout {
             if let Some(dx) = unit.eng.repeat {
                 let shared = dx == 0.0 && u > 0 && score.measures[unit.measure - 1].repeat_end.is_some();
                 self.repeat(score, s, s.x[u] + dx, 1.0, !shared, out);
+            }
+        }
+        for (signs, y) in s.warning.iter().zip(&s.staff_y).filter(|_| s.right >= clip.min.x) {
+            for f in signs {
+                out.music(f.glyph, s.x[s.x.len() - 1] + f.x, y + f.y, f.scale, None);
             }
         }
         // Wide enough for the longest words to show while any of them might.

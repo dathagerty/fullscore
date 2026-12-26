@@ -22,7 +22,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Percussion without pitch: instruments on one line, or a whole section or drum set on five, with noteheads to tell sounds
   apart. Written by touch, by letter or by name.
 - Repeats, first and second endings, segno, coda, *Fine*, and every kind of *D.C.* and *D.S.* Playback and MIDI follow them.
-- Continuous score, wrapped parts for small screens, and pages as they will print, with or without the staves that rest for a whole system.
+- Continuous score, wrapped parts for small screens, and pages as they will print, with or without the staves that rest for a whole system. A new key or time is announced at the end of the line before.
 - Playback with sampled orchestral sounds, following dynamics, hairpins, articulations, slurs, tremolos, ornaments, tempo marks,
   fermatas, *pizz.* and *arco*, and mutes on trumpets. It starts from the selection, at any speed, for everyone or
   the part shown. Touch the score while it plays to go there. Any SoundFont file can replace the sounds.
@@ -38,7 +38,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Lyrics
 - Making up your own percussion setup (imported ones are kept)
 - Tuplets other than triplets (imported ones are shown), more than two voices
-- Warning signatures at line ends, manual layout adjustment
+- Manual layout adjustment
 - An iPhone and iPad app in the App Store: you have to build it yourself, on a Mac
 
 ## Getting it

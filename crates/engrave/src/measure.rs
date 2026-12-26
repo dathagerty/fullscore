@@ -424,9 +424,24 @@ fn lead_in(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool,
     } else if show_key || show_time {
         x += 0.8;
     }
+    x = signatures(s, staves, concert, m, header, (show_key, show_time), x, |row, f| out[row].lead.push(f));
+    let repeat = info.repeat_start.then_some(x);
+    if info.repeat_start {
+        x += smufl::REPEAT;
+    }
+    (x + LEAD_PAD, repeat)
+}
+
+/// Places a measure's key and time signature from `x` on, and returns where they end.
+#[expect(clippy::too_many_arguments)]
+fn signatures(
+    s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool, (show_key, show_time): (bool, bool), mut x: f32,
+    mut push: impl FnMut(usize, Fixed),
+) -> f32 {
+    let info = &s.measures[m];
     if show_key {
         let mut widest: f32 = 0.0;
-        for (id, e) in staves.iter().zip(&mut *out) {
+        for (row, id) in staves.iter().enumerate() {
             let r = reading(s, *id, m, concert);
             let mut fifths = r.key.fifths;
             let mut glyph = smufl::accidental(fifths.signum());
@@ -438,7 +453,7 @@ fn lead_in(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool,
             let step = music_bounds(glyph).max.x + if glyph == smufl::accidental(0) { 0.2 } else { 0.02 };
             let mut kx = x;
             for pos in smufl::key_positions(r.clef, fifths) {
-                e.lead.push(Fixed { glyph, x: kx, y: pos as f32 / 2.0, scale: 1.0 });
+                push(row, Fixed { glyph, x: kx, y: pos as f32 / 2.0, scale: 1.0 });
                 kx += step;
             }
             widest = widest.max(kx - x);
@@ -450,17 +465,26 @@ fn lead_in(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool,
     if show_time {
         let digit_width = |n: u8| number(n.into(), 0.0, 0.0, 0.0).len() as f32 * 1.85;
         let width = digit_width(info.time.beats).max(digit_width(info.time.unit));
-        for e in out.iter_mut() {
-            e.lead.extend(number(info.time.beats.into(), x, width, 1.0));
-            e.lead.extend(number(info.time.unit.into(), x, width, 3.0));
+        for row in 0..staves.len() {
+            let digits = number(info.time.beats.into(), x, width, 1.0).into_iter().chain(number(info.time.unit.into(), x, width, 3.0));
+            digits.for_each(|f| push(row, f));
         }
         x += width + 0.6;
     }
-    let repeat = info.repeat_start.then_some(x);
-    if info.repeat_start {
-        x += smufl::REPEAT;
+    x
+}
+
+/// What warns, at the end of a line, of a new key or time in the measure that starts the next: the
+/// signs on each staff, measured from the barline, and their width. Another movement needs none.
+pub fn warning(s: &Score, staves: &[StaffId], concert: bool, m: usize) -> Option<(Vec<Vec<Fixed>>, f32)> {
+    let (last, next) = (s.measures.get(m.checked_sub(1)?)?, s.measures.get(m)?);
+    let new = (last.key != next.key, last.time != next.time);
+    if new == (false, false) || last.barline == Barline::Final {
+        return None;
     }
-    (x + LEAD_PAD, repeat)
+    let mut out: Vec<Vec<Fixed>> = staves.iter().map(|_| vec![]).collect();
+    let width = signatures(s, staves, concert, m, false, new, 0.8, |row, f| out[row].push(f));
+    Some((out, width))
 }
 
 /// Announces clef changes just before the barline, and makes room for a repeat sign.

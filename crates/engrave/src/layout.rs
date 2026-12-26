@@ -2,7 +2,7 @@
 
 use crate::font::{Face, text_width};
 use crate::marks::{Line, Marks, Pin, hairpins};
-use crate::measure::{Chord, MeasureEng, engrave, engrave_rests};
+use crate::measure::{Chord, Fixed, MeasureEng, engrave, engrave_rests, warning};
 use crate::scene::{Elem, Pt, Rect, pt};
 use crate::smufl::{HEAD, barline};
 use score::*;
@@ -57,6 +57,10 @@ pub struct System {
     pub stretch: f32,
     /// Left end of the staff lines.
     pub left: f32,
+    /// Right end of the staff lines: past the last barline if there is a warning.
+    pub right: f32,
+    /// On each staff, signs after the last barline that warn of a new key or time.
+    pub warning: Vec<Vec<Fixed>>,
     /// Top line of each staff. Absolute.
     pub staff_y: Vec<f32>,
     pub top: f32,
@@ -289,9 +293,11 @@ impl Layout {
         self.systems.push(System {
             staves: self.staves.clone(),
             units,
+            right: x[x.len() - 1],
             x,
             stretch: 1.0,
             left,
+            warning: vec![],
             staff_y: ys.iter().map(|y| y + y0).collect(),
             top,
             bottom: y0 + below,
@@ -330,8 +336,17 @@ impl Layout {
                 units.push(next);
                 i += 1;
             }
+            // A new key or time to come takes room at the end, and may push a measure over.
+            let ahead = |i: usize| runs.get(i).and_then(|r| warning(pass.score, &self.staves, pass.concert, r.start));
+            let mut warn = ahead(i);
+            while units.len() > 1 && warn.as_ref().is_some_and(|w| used + w.1 > room) {
+                used -= units.pop().map_or(0.0, |u| u.eng.width(1.0));
+                i -= 1;
+                warn = ahead(i);
+            }
+            let (mut warning, after) = warn.unwrap_or_default();
             let last = i == runs.len();
-            let stretch = justify(&units, room, if last { 1.3 } else { f32::MAX });
+            let stretch = justify(&units, room - after, if last { 1.3 } else { f32::MAX });
 
             let mut x = vec![left];
             units.iter().for_each(|u| x.push(x[x.len() - 1] + u.eng.width(stretch)));
@@ -342,6 +357,9 @@ impl Layout {
                 // Where nobody plays, everybody rests.
                 if !rows.is_empty() && rows.len() < staves.len() {
                     staves = rows.iter().map(|r| staves[*r]).collect();
+                    if after > 0.0 {
+                        warning = rows.iter().map(|r| std::mem::take(&mut warning[*r])).collect();
+                    }
                     units.iter_mut().for_each(|u| u.eng = Rc::new(u.eng.only(&rows)));
                 }
             }
@@ -358,9 +376,11 @@ impl Layout {
             self.systems.push(System {
                 staves,
                 units,
+                right: x[x.len() - 1] + after,
                 x,
                 stretch,
                 left,
+                warning,
                 staff_y: ys.iter().map(|s| s + y0).collect(),
                 top: y,
                 bottom: y0 + below,
