@@ -6,7 +6,7 @@ use crate::font::{Face, music_bounds, text_width};
 use crate::layout::Unit;
 use crate::measure::Chord;
 use crate::scene::{Pt, pt};
-use crate::smufl::{CODA, HEAD, SEGNO};
+use crate::smufl::{CODA, HEAD, SEGNO, barline};
 use score::*;
 
 pub const WORDS: f32 = 2.2;
@@ -154,8 +154,8 @@ impl Line<'_> {
         let xs: Vec<Vec<f32>> = self.units.iter().map(|u| u.eng.xs(self.stretch)).collect();
         for row in 0..self.staves.len() {
             let staves = || self.units.iter().map(|u| &u.eng.staves[row]);
-            let mut top = staves().map(|s| s.top).fold(0.0, f32::min);
-            let mut bottom = staves().map(|s| s.bottom).fold(4.0, f32::max);
+            let mut top = staves().map(|s| s.top).fold(f32::MAX, f32::min);
+            let mut bottom = staves().map(|s| s.bottom).fold(f32::MIN, f32::max);
 
             let first_slur = out.slurs.len();
             for voice in 0..VOICES {
@@ -301,7 +301,8 @@ impl Line<'_> {
 
     /// The highest and lowest points of what is drawn on a staff between two places.
     fn reach(&self, row: usize, (x0, x1): (f32, f32), xs: &[Vec<f32>], slurs: &[Slur]) -> (f32, f32) {
-        let (mut top, mut bottom) = (0.0f32, 4.0f32);
+        let (mut top, mut bottom) = barline(self.score.parts[self.staves[row].part].instrument.lines);
+        let bottom_line = bottom;
         let mut cover = |a: f32, b: f32, t: f32, l: f32| {
             if a <= x1 && b >= x0 {
                 top = top.min(t);
@@ -328,7 +329,7 @@ impl Line<'_> {
                 cover(at(f.col), at(l.col) + HEAD, t.y - 1.0, t.y + 1.0);
             }
             if self.units[u].eng.span > 1 {
-                cover(self.x[u], self.x[u + 1], -2.6, 4.0);
+                cover(self.x[u], self.x[u + 1], -2.6, bottom_line);
             }
         }
         for s in slurs {

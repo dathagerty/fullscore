@@ -1,4 +1,4 @@
-use crate::Interval;
+use crate::{Drum, Interval, drums};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -10,14 +10,17 @@ pub enum Clef {
     Alto,
     Tenor,
     Bass,
+    /// For instruments without definite pitch. Places are named as in the treble clef.
+    Percussion,
 }
 
 impl Clef {
-    pub const ALL: [Clef; 5] = [Clef::Treble, Clef::Treble8vb, Clef::Alto, Clef::Tenor, Clef::Bass];
+    /// Those that say which notes are which.
+    pub const PITCHED: [Clef; 5] = [Clef::Treble, Clef::Treble8vb, Clef::Alto, Clef::Tenor, Clef::Bass];
     /// [`Pitch::diatonic`](crate::Pitch::diatonic) of the top staff line.
     pub fn top_line(self) -> i32 {
         match self {
-            Clef::Treble => 38,
+            Clef::Treble | Clef::Percussion => 38,
             Clef::Treble8vb => 31,
             Clef::Alto => 32,
             Clef::Tenor => 30,
@@ -31,6 +34,7 @@ impl Clef {
             Clef::Alto => "Alto",
             Clef::Tenor => "Tenor",
             Clef::Bass => "Bass",
+            Clef::Percussion => "Percussion",
         }
     }
 }
@@ -79,12 +83,26 @@ pub struct Instrument {
     /// General MIDI program, zero-based.
     #[serde(default)]
     pub program: u8,
+    /// The sounds of an unpitched instrument, for which `program` is a General MIDI kit. Empty for
+    /// all others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kit: Vec<Drum>,
+    /// Lines on each staff: five, or for a kit perhaps one.
+    #[serde(default = "five", skip_serializing_if = "is_five")]
+    pub lines: u8,
+}
+
+fn five() -> u8 {
+    5
+}
+fn is_five(n: &u8) -> bool {
+    *n == 5
 }
 
 type Row = (&'static str, &'static str, &'static str, Family, &'static [Clef], (i8, i8), u8);
 
 const ROWS: &[Row] = {
-    use Clef::*;
+    use Clef::{Alto, Bass, Treble, Treble8vb};
     use Family::*;
     &[
         ("piccolo", "Piccolo", "Picc.", Woodwind, &[Treble], (7, 12), 72),
@@ -128,15 +146,22 @@ const ROWS: &[Row] = {
 
 /// Every instrument the app knows, in score order.
 pub fn catalog() -> impl Iterator<Item = Instrument> {
-    ROWS.iter().map(|&(id, name, short, family, clefs, (d, c), program)| Instrument {
-        id: id.into(),
-        name: name.into(),
-        short: short.into(),
-        family,
-        clefs: clefs.into(),
-        transposition: Interval::new(d, c),
-        program,
-    })
+    let pitched = |r: &Row| {
+        let &(id, name, short, family, clefs, (d, c), program) = r;
+        Instrument {
+            id: id.into(),
+            name: name.into(),
+            short: short.into(),
+            family,
+            clefs: clefs.into(),
+            transposition: Interval::new(d, c),
+            program,
+            kit: vec![],
+            lines: 5,
+        }
+    };
+    let after = ROWS.iter().rposition(|r| r.3 == Family::Percussion).map_or(0, |i| i + 1);
+    ROWS[..after].iter().map(pitched).chain(drums::kits()).chain(ROWS[after..].iter().map(pitched))
 }
 
 /// Looks up a catalog instrument by id.
@@ -150,7 +175,8 @@ pub fn orchestra() -> Vec<Instrument> {
         ("piccolo", ""), ("flute", "1"), ("flute", "2"), ("oboe", "1"), ("oboe", "2"),
         ("clarinet-bb", "1"), ("clarinet-bb", "2"), ("bassoon", "1"), ("bassoon", "2"),
         ("horn-f", "1, 3"), ("horn-f", "2, 4"), ("trumpet-bb", "1"), ("trumpet-bb", "2"),
-        ("trombone", "1, 2"), ("bass-trombone", ""), ("tuba", ""), ("timpani", ""), ("harp", ""),
+        ("trombone", "1, 2"), ("bass-trombone", ""), ("tuba", ""), ("timpani", ""), ("percussion", ""),
+        ("harp", ""),
         ("violin", "I"), ("violin", "II"), ("viola", ""), ("cello", ""), ("double-bass", ""),
     ];
     PLAYERS

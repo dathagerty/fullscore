@@ -45,6 +45,8 @@ pub mod g {
     pub const SAMPLE: usize = 53;
     pub const LOOPING: usize = 54;
     pub const SCALE: usize = 56;
+    /// Sounds of one class cut each other off, as a closing hi-hat does an open one.
+    pub const CLASS: usize = 57;
     pub const ROOT: usize = 58;
 }
 
@@ -129,7 +131,7 @@ fn curve(source: u16, v: f32) -> f32 {
 /// One sample and how to play it, for a range of keys and velocities.
 #[derive(Clone, Debug)]
 pub struct Region {
-    keys: (u8, u8),
+    pub(crate) keys: (u8, u8),
     velocities: (u8, u8),
     pub gens: [i32; GENS],
     pub modulators: Vec<Modulator>,

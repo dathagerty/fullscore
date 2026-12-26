@@ -1,7 +1,7 @@
 //! Standard MIDI files. Notes keep their places in the measure, and tempo marks and fermatas
 //! become changes of tempo, so that a sequencer shows the same barlines as the score.
 
-use perform::{Note, Performance, Track, Unfolded};
+use perform::{Manner, Note, Performance, Track, Unfolded};
 use score::*;
 use std::collections::BTreeMap;
 
@@ -10,6 +10,7 @@ const QUARTER: u16 = 960;
 /// Ticks between steps of a swell.
 const STEP: u32 = 60;
 /// Every channel but the tenth, which is for drums.
+const DRUMS: u8 = 9;
 const CHANNELS: [u8; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
 /// Overlaps up to this many seconds are slurs, not notes held against each other.
 const SLUR: f64 = 0.05;
@@ -34,6 +35,7 @@ pub fn to_midi(score: &Score) -> Vec<u8> {
         starts.push(starts[starts.len() - 1] + m.len());
     }
     let end = ticks(starts[score.measures.len()].to_f64());
+    let kit = kit(&what);
 
     let mut out = b"MThd\0\0\0\x06\0\x01".to_vec();
     out.extend((score.parts.len() as u16 + 1).to_be_bytes());
@@ -47,10 +49,20 @@ pub fn to_midi(score: &Score) -> Vec<u8> {
         if let Some(port) = port {
             lane.meta(0, 0x21, &[port]);
         }
-        play(&what, part, channel, ticks, &mut lane);
+        play(&what, part, (channel, kit), ticks, &mut lane);
         out.extend(lane.finish(end));
     }
     out
+}
+
+/// The kit for all unpitched parts, as they share a channel. The one for orchestras is only good if
+/// nothing is played that it has other sounds for.
+fn kit(what: &Performance) -> u8 {
+    let fine = |t: &Track| t.program == ORCHESTRAL;
+    let same = |n: &Note| !(27..=34).contains(&n.key) && !(41..=53).contains(&n.key);
+    let mut notes = what.notes.iter().filter(|n| what.tracks[n.track].kit);
+    let all = notes.all(|n| fine(&what.tracks[n.track]) && same(n));
+    if all { ORCHESTRAL } else { 0 }
 }
 
 /// A channel for each part and, when there are more parts than channels, a port. Players that know
@@ -69,15 +81,15 @@ fn channels(score: &Score) -> Vec<(u8, Option<u8>)> {
         }
     };
     // Groups of parts, each kept in order and known by its first.
-    let mut groups: Vec<Vec<usize>> = (0..parts.len()).map(|p| vec![p]).collect();
+    let mut groups: Vec<Vec<usize>> = (0..parts.len()).filter(|p| !parts[*p].instrument.is_kit()).map(|p| vec![p]).collect();
+    let many = groups.len() > CHANNELS.len();
     while groups.len() > CHANNELS.len() {
         let pairs = (0..groups.len()).flat_map(|a| (a + 1..groups.len()).map(move |b| (a, b)));
         let Some((a, b)) = pairs.min_by_key(|&(a, b)| cost(groups[a][0], groups[b][0])) else { break };
         let joined = groups.remove(b);
         groups[a].extend(joined);
     }
-    let many = parts.len() > CHANNELS.len();
-    let mut out = vec![(0, None); parts.len()];
+    let mut out = vec![(DRUMS, many.then_some(0)); parts.len()];
     for (group, channel) in groups.iter().zip(CHANNELS) {
         for (port, part) in group.iter().enumerate() {
             out[*part] = (channel, many.then_some(port.min(127) as u8));
@@ -137,10 +149,11 @@ fn signature(info: &MeasureInfo) -> (u8, u8) {
 
 /// Writes one part. Loudness is in how hard notes are struck; those held while it changes are
 /// struck for the loudest moment and turned down (controller 11) around it.
-fn play(what: &Performance, part: usize, channel: u8, ticks: impl Fn(f64) -> u32, lane: &mut Lane) {
+fn play(what: &Performance, part: usize, (channel, kit): (u8, u8), ticks: impl Fn(f64) -> u32, lane: &mut Lane) {
     let track = |n: &Note| -> &Track { &what.tracks[n.track] };
     let notes: Vec<&Note> = what.notes.iter().filter(|n| track(n).staff.part == part).collect();
     let tick = |seconds: f64| ticks(what.clock.whole(seconds));
+    let sound_of = |t: &Track, manner| if t.kit { kit } else { t.sound(manner) };
     let (mut sound, mut turned) = (None, None);
     let mut turn = |lane: &mut Lane, at: u32, to: u8| {
         if turned.replace(to) != Some(to) {
@@ -148,7 +161,7 @@ fn play(what: &Performance, part: usize, channel: u8, ticks: impl Fn(f64) -> u32
         }
     };
     if let Some(t) = what.tracks.iter().find(|t| t.staff.part == part) {
-        let first = notes.first().map_or(t.program, |n| t.sound(n.manner));
+        let first = notes.first().map_or(sound_of(t, Manner::Solo), |n| sound_of(t, n.manner));
         lane.add(0, Rank::Setting, vec![0xC0 | channel, first]);
         sound = Some(first);
         turn(lane, 0, 127);
@@ -174,7 +187,7 @@ fn play(what: &Performance, part: usize, channel: u8, ticks: impl Fn(f64) -> u32
         i = j;
         let level = &track(first).level;
         let (from, to) = (tick(first.start), tick(until));
-        let program = track(first).sound(first.manner);
+        let program = sound_of(track(first), first.manner);
         if sound.replace(program) != Some(program) {
             lane.add(from, Rank::Setting, vec![0xC0 | channel, program]);
         }

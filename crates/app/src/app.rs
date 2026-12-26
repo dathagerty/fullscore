@@ -406,6 +406,11 @@ impl App {
             if write.on_hover_text("Touch the staff to add notes (N)").clicked() {
                 if writing { self.ed.stop_writing() } else { self.ed.start_writing() }
             }
+            // On a phone the far end is out of sight, and these are the quickest way to write drums.
+            let kit = self.ed.on_kit();
+            if kit {
+                self.panel_button(ui, "Drums", "Show its sounds by name");
+            }
             ui.separator();
             for (base, ch, name) in [
                 (Base::Whole, '\u{ECA2}', "Whole note (7)"),
@@ -437,7 +442,7 @@ impl App {
                 (1, '\u{E262}', "Sharp (+)"),
             ] {
                 let on = self.ed.accidental == Some(alter);
-                if self.glyph(ui, ch, 38.0, on, writing || self.ed.has_selection(), name).clicked() {
+                if self.glyph(ui, ch, 38.0, on, !self.ed.on_kit() && (writing || self.ed.has_selection()), name).clicked() {
                     self.ed.accidental(alter);
                 }
             }
@@ -456,13 +461,19 @@ impl App {
                     self.ed.set_voice(v);
                 }
             }
-            if tool(ui, "Piano", self.piano, true).on_hover_text("Show a keyboard").clicked() {
-                self.piano = !self.piano;
-                if self.piano && !writing {
-                    self.ed.start_writing();
-                }
+            if !kit {
+                self.panel_button(ui, "Piano", "Show a keyboard");
             }
         });
+    }
+
+    fn panel_button(&mut self, ui: &mut Ui, name: &str, what: &str) {
+        if tool(ui, name, self.piano, true).on_hover_text(what).clicked() {
+            self.piano = !self.piano;
+            if self.piano && !self.ed.writing {
+                self.ed.start_writing();
+            }
+        }
     }
 
     fn mark_bar(&mut self, ui: &mut Ui) {
@@ -655,14 +666,15 @@ impl App {
         }));
         let staff = self.ed.cursor.staff;
         let clef = self.ed.score().clef_at(staff, m);
-        ui.menu_button("Clef", |ui| {
-            for c in Clef::ALL {
+        let pitched = !self.ed.score().parts[staff.part].instrument.is_kit();
+        ui.add_enabled_ui(pitched, |ui| ui.menu_button("Clef", |ui| {
+            for c in Clef::PITCHED {
                 if ui.selectable_label(clef == c, c.name()).clicked() {
                     self.ed.edit(|x| x.set_clef(staff, m, Some(c)));
                     ui.close();
                 }
             }
-        });
+        }));
         if ui.button("Tempo…").clicked() {
             let t = info.tempo.clone().unwrap_or(Tempo { text: String::new(), quarters: 100.0 });
             self.dialog = Dialog::Tempo { measure: m, text: t.text, quarters: t.quarters };
@@ -766,6 +778,23 @@ impl App {
                 ui.close();
             }
         }
+    }
+
+    /// A button for each sound of the percussion under the cursor.
+    fn drums(&mut self, ui: &mut Ui) {
+        let kit = self.ed.instrument(self.ed.cursor).kit.clone();
+        ScrollArea::vertical().max_height(112.0).auto_shrink([false, true]).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for d in kit {
+                    let on = self.ed.last_written() == Some(d.at);
+                    if ui.add(Button::new(&d.name).selected(on).min_size(vec2(TOUCH * 1.6, TOUCH))).clicked() {
+                        self.ed.writing = true;
+                        self.ed.type_drum(d.at);
+                        self.canvas.reveal = true;
+                    }
+                }
+            });
+        });
     }
 
     fn piano(&mut self, ui: &mut Ui) {
@@ -1002,7 +1031,9 @@ impl eframe::App for App {
         let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(8, 6));
         Panel::top("top").frame(bar).exact_size(56.0).show_separator_line(false).show(ui, |ui| self.top_bar(ui));
         Panel::bottom("bottom").frame(bar).show_separator_line(false).show(ui, |ui| {
-            if self.piano {
+            if self.piano && self.ed.on_kit() {
+                self.drums(ui);
+            } else if self.piano {
                 self.piano(ui);
             }
             let row = |id: &str| ScrollArea::horizontal().id_salt(id).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);

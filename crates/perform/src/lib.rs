@@ -13,7 +13,7 @@ pub use unfold::Unfolded;
 
 use manner::Manners;
 use score::*;
-pub use score::Family;
+pub use score::{Family, ORCHESTRAL};
 
 /// One staff's worth of playing.
 #[derive(Clone, PartialEq, Debug)]
@@ -22,6 +22,8 @@ pub struct Track {
     /// Catalog id of the instrument, and its General MIDI program. See also [`Track::sound`].
     pub instrument: String,
     pub program: u8,
+    /// Whether keys are General MIDI percussion sounds, and `program` one of its kits.
+    pub kit: bool,
     pub family: Family,
     /// Counts from zero among parts for the same instrument, as for second violins.
     pub desk: usize,
@@ -33,6 +35,7 @@ impl Track {
     /// General MIDI program, zero-based, for a manner of playing.
     pub fn sound(&self, manner: Manner) -> u8 {
         match manner {
+            _ if self.kit => self.program,
             Manner::Pizzicato => 45,
             Manner::Tremolo => 44,
             Manner::Section => 48,
@@ -49,7 +52,7 @@ impl Track {
 
     /// Whether held notes can swell and fade.
     pub fn sustains(&self, manner: Manner) -> bool {
-        manner != Manner::Pizzicato && !matches!(self.family, Family::Percussion | Family::Keyboard)
+        manner != Manner::Pizzicato && !self.kit && !matches!(self.family, Family::Percussion | Family::Keyboard)
     }
 }
 
@@ -81,6 +84,8 @@ pub struct Performance {
 
 /// How long slurred notes go on into the next, in seconds.
 const SLUR: f64 = 0.03;
+/// How much softer the grace notes of a flam are than the stroke they lead to.
+const FLAM: f32 = 22.0;
 /// Longest a quick grace note takes, in seconds.
 const GRACE: f64 = 0.09;
 /// Shortest time between the strokes of a tremolo, in seconds.
@@ -121,6 +126,7 @@ impl Performance {
                 staff,
                 instrument: i.id.clone(),
                 program: i.program,
+                kit: i.is_kit(),
                 family: i.family,
                 desk,
                 level,
@@ -242,13 +248,15 @@ fn play(
         line.extend(with_onsets(score.voice(staff, m, voice)).map(|(at, e)| Placed { at: start + at, e }));
         start += info.len();
     }
+    let instrument = &score.parts[staff.part].instrument;
+    let key = |p: Pitch| instrument.drum(p).map_or(p.midi().clamp(0, 127) as u8, |d| d.key);
     let ends = |p: &Placed| p.at + p.e.dur.len();
     let slurred = slurred(&line);
     let (times, graces) = grace_times(clock, &line);
     for q in graces {
         let p = &line[q.of];
         // As loud as the note it belongs to, though that may be a moment later.
-        let accent = level.at(seconds_of(clock, p.at)) - level.at(q.start);
+        let accent = level.at(seconds_of(clock, p.at)) - level.at(q.start) - if instrument.is_kit() { FLAM } else { 0.0 };
         let end = q.end + if q.slurred || slurred[q.of] { SLUR } else { 0.0 };
         let manner = manners.at(p.at);
         out.extend(q.grace.pitches.iter().map(|x| Note { track, key: key(*x), start: q.start, end, accent, manner }));
@@ -322,10 +330,6 @@ fn slurred(line: &[Placed]) -> Vec<bool> {
         }
     }
     out
-}
-
-fn key(p: Pitch) -> u8 {
-    p.midi().clamp(0, 127) as u8
 }
 
 fn accent(e: &Event) -> f32 {

@@ -126,6 +126,13 @@ impl Voice {
         }
     }
 
+    /// Stops it at once, but for a moment to avoid a click.
+    pub fn cut(&mut self) {
+        self.volume.fall = 1000.0 / 0.08;
+        self.release();
+        self.volume.release();
+    }
+
     pub fn is_released(&self) -> bool {
         self.released
     }

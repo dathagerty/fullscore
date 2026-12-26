@@ -416,6 +416,11 @@ impl Event {
             self.graces(after).notes.iter().enumerate().map(move |(index, g)| (GraceId { after, index }, g))
         })
     }
+    /// Every pitch, graces included.
+    pub fn pitches(&self) -> impl Iterator<Item = Pitch> {
+        let graces = self.before.notes.iter().chain(&self.after.notes);
+        self.all_notes().map(|n| n.pitch).chain(graces.flat_map(|g| g.pitches.iter().copied()))
+    }
     pub(crate) fn pitches_mut(&mut self) -> impl Iterator<Item = &mut Pitch> {
         let graces = self.before.notes.iter_mut().chain(&mut self.after.notes);
         let notes = self.notes.iter_mut().chain(&mut self.alternate);
@@ -531,6 +536,9 @@ impl Score {
     /// The clef in force in a measure.
     pub fn clef_at(&self, staff: StaffId, measure: usize) -> Clef {
         let part = &self.parts[staff.part];
+        if part.instrument.is_kit() {
+            return Clef::Percussion;
+        }
         part.staves[staff.staff].measures[..=measure]
             .iter()
             .rev()
@@ -540,6 +548,9 @@ impl Score {
     /// The key a player reads, and the interval from sounding to written pitch.
     pub fn written_key(&self, part: usize, measure: usize, concert: bool) -> (Key, Interval) {
         let key = self.measures[measure].key;
+        if self.parts[part].instrument.is_kit() {
+            return (Key::default(), Interval::UNISON);
+        }
         let t = self.parts[part].instrument.transposition;
         if !concert {
             return key.transpose(t.inverse());

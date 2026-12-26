@@ -17,6 +17,8 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Hairpins, playing instructions and expression text over any selection, on every selected staff that plays; tremolos on one
   note or between two.
 - Grace notes before and after a note, singly, in groups or in chords, with or without a stroke and a slur.
+- Percussion without pitch: instruments on one line, or a whole section or drum set on five, with noteheads to tell sounds
+  apart. Written by touch, by letter or by name.
 - Repeats, first and second endings, segno, coda, *Fine*, and every kind of *D.C.* and *D.S.* Playback and MIDI follow them.
 - Continuous score, wrapped parts for small screens, and pages as they will print.
 - Playback with sampled orchestral sounds, following dynamics, hairpins, articulations, slurs, tremolos, tempo marks,
@@ -29,9 +31,10 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 ## What doesn't, yet
 
 - MIDI input, a mixer, hearing notes as they are written
-- Muted sounds for strings, horns and trombones: they play unmuted
+- Muted sounds for strings, horns and trombones: they play unmuted. A real tam-tam: a slowed cymbal stands in for it
 - Lyrics, trills and other ornaments
-- Unpitched percussion, tuplets other than triplets (imported ones are shown), more than two voices
+- Making up your own percussion setup (imported ones are kept)
+- Tuplets other than triplets (imported ones are shown), more than two voices
 - Hiding empty staves, warning signatures at line ends, manual layout adjustment
 - iPhone and iPad as a native app: use the web build there for now
 
@@ -57,14 +60,14 @@ Web, into `dist/`, which any static file server can host:
 | Space | Play, pause |
 | `N` / `Esc` | Start / stop writing |
 | `1`–`7` | 64th note to whole note |
-| `A`–`G` | Write a note; with Shift, add it to the chord |
+| `A`–`G` | Write a note; with Shift, add it to the chord. For percussion, the sound at that place in the treble clef |
 | `0` | Rest |
 | `.` | Dot |
 | `/` | Add a grace note to the selected note; while writing, make the notes that follow grace notes of the last one |
 | `+` `-` | Sharp, flat |
 | `T` / `S` | Tie, slur |
 | `<` `>` | Crescendo, diminuendo; again to remove |
-| `↑` `↓` | Move by a semitone; with Ctrl/Cmd, by an octave |
+| `↑` `↓` | Move by a semitone, or to the next percussion sound; with Ctrl/Cmd, by an octave |
 | `←` `→` | Move the cursor or selection |
 | Ctrl/Cmd `Z`, `Shift+Z`, `C`, `V`, `A`, `S`, `O` | Undo, redo, copy, paste, select all, save, open |
 

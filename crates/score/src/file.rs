@@ -6,8 +6,8 @@ use std::fmt;
 
 const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
-/// notes.
-const VERSION: u32 = 4;
+/// notes; 5 added unpitched percussion.
+const VERSION: u32 = 5;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -99,6 +99,17 @@ impl Score {
             if p.staves.is_empty() || p.staves.len() != p.instrument.clefs.len() {
                 return Err(format!("{name} has {} staves", p.staves.len()));
             }
+            let kit = &p.instrument.kit;
+            let twice = |i: usize| kit[..i].iter().any(|d| d.at == kit[i].at);
+            if kit.len() > MOST_DRUMS || (0..kit.len()).any(|i| !kit[i].at.is_valid() || kit[i].key > 127 || twice(i)) {
+                return Err(format!("{name} has an impossible set of sounds"));
+            }
+            if !(p.instrument.lines == 5 || p.instrument.lines == 1 && !kit.is_empty()) {
+                return Err(format!("{name} has a staff of {} lines", p.instrument.lines));
+            }
+            if !kit.is_empty() && t != Interval::UNISON {
+                return Err(format!("{name} has no pitch to transpose"));
+            }
             for s in &p.staves {
                 if s.measures.len() != n {
                     return Err(format!("{name} has {} measures, not {n}", s.measures.len()));
@@ -125,6 +136,9 @@ impl Score {
                             }
                             if e.all_notes().any(|n| !n.pitch.is_valid()) {
                                 return Err(format!("{name}, measure {}: an impossible pitch", i + 1));
+                            }
+                            if !kit.is_empty() && e.pitches().any(|p| kit.iter().all(|d| d.at != p)) {
+                                return Err(format!("{name}, measure {}: a sound it doesn't have", i + 1));
                             }
                             if e.tremolo > MAX_STROKES || !e.alternate.is_empty() && (e.notes.is_empty() || e.tremolo == 0) {
                                 return Err(format!("{name}, measure {}: an impossible tremolo", i + 1));

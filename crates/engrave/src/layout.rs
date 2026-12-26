@@ -4,7 +4,7 @@ use crate::font::{Face, text_width};
 use crate::marks::{Line, Marks, Pin, hairpins};
 use crate::measure::{Chord, MeasureEng, engrave, engrave_rests};
 use crate::scene::{Elem, Pt, Rect, pt};
-use crate::smufl::HEAD;
+use crate::smufl::{HEAD, barline};
 use score::*;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -235,6 +235,7 @@ impl Layout {
     /// Heights of the staves from the first one's top line, wide enough apart for their music.
     fn stack(&self, score: &Score, Marks { top, bottom, top_most, .. }: &Marks, extra: f32) -> (f32, Vec<f32>, f32) {
         let n = self.staves.len();
+        let edges = |i: usize| barline(score.parts[self.staves[i].part].instrument.lines);
         let mut y = 0.0;
         let mut out = vec![0.0];
         for i in 1..n {
@@ -246,7 +247,7 @@ impl Layout {
             } else {
                 7.5
             };
-            y += (4.0 + base).max(bottom[i - 1] - top[i] + 1.0) + extra;
+            y += (edges(i - 1).1 + base - edges(i).0).max(bottom[i - 1] - top[i] + 1.0) + extra;
             out.push(y);
         }
         // Room above for measure numbers, tempo and rehearsal marks.

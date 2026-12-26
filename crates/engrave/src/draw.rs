@@ -49,9 +49,10 @@ impl Layout {
     fn system(&self, score: &Score, index: usize, s: &System, clip: Rect, out: &mut Scene) {
         let right = s.x[s.x.len() - 1];
         let (x0, x1) = (s.left.max(clip.min.x), right.min(clip.max.x));
-        for &y in &s.staff_y {
+        for (&y, id) in s.staff_y.iter().zip(&self.staves) {
             if y + 4.0 >= clip.min.y && y <= clip.max.y {
-                for i in 0..5 {
+                let (first, last) = lines(score.parts[id.part].instrument.lines);
+                for i in first as i32..=last as i32 {
                     out.hline(x0, x1.max(x0), y + i as f32, STAFF_LINE, None);
                 }
             }
@@ -153,14 +154,21 @@ impl Layout {
         out.into_iter().map(|(r, n, _)| (r, n)).collect()
     }
 
+    /// The top and bottom of a barline over some rows.
+    fn across(&self, score: &Score, s: &System, rows: std::ops::Range<usize>) -> (f32, f32) {
+        let ends = |row: usize| barline(score.parts[self.staves[row].part].instrument.lines);
+        (s.staff_y[rows.start] + ends(rows.start).0, s.staff_y[rows.end - 1] + ends(rows.end - 1).1)
+    }
+
     fn left_edge(&self, score: &Score, index: usize, s: &System, out: &mut Scene) {
-        let (first, last) = (s.staff_y[0], s.staff_y[s.staff_y.len() - 1] + 4.0);
+        let (first, last) = self.across(score, s, 0..s.staff_y.len());
         if self.staves.len() > 1 {
             out.vline(s.left, first, last, THIN_BAR, None);
         }
         for (rows, parts) in self.families(score) {
             if parts > 1 {
-                let (a, b) = (s.staff_y[rows.start] - 0.3, s.staff_y[rows.end - 1] + 4.3);
+                let (a, b) = self.across(score, s, rows);
+                let (a, b) = (a - 0.3, b + 0.3);
                 let x = s.left - 1.1;
                 out.rect(x, a, x + THICK_BAR, b, None);
                 out.music(BRACKET_TOP, x, a, 1.0, None);
@@ -199,9 +207,9 @@ impl Layout {
             // Voices keep their own barlines, so that words are not struck through.
             let family = score.parts[self.staves[rows.start].part].instrument.family;
             if family == Family::Voice {
-                out.extend(rows.map(|r| (s.staff_y[r], s.staff_y[r] + 4.0)));
+                out.extend(rows.map(|r| self.across(score, s, r..r + 1)));
             } else {
-                out.push((s.staff_y[rows.start], s.staff_y[rows.end - 1] + 4.0));
+                out.push(self.across(score, s, rows));
             }
         }
         out
@@ -352,14 +360,15 @@ fn draw_staff(e: &StaffEng, unit: &Unit, (x0, x1): (f32, f32), y: f32, xs: &[f32
         let glyphs: Vec<char> = digits(eng.span, TIME_ZERO).collect();
         let mut x = (a + b) / 2.0 - glyphs.len() as f32 * 0.94;
         for g in glyphs {
-            out.music(g, x, y - 1.6, 1.0, None);
+            out.music(g, x, y + barline(e.lines).0 - 1.6, 1.0, None);
             x += 1.88;
         }
         return;
     }
     if e.full_rest {
         let x = (x0 + eng.lead - 1.0 + x1) / 2.0 - 0.56;
-        out.music(WHOLE_REST, x, y + 1.0, 1.0, None);
+        let (glyph, ry) = rest(Base::Whole, e.lines);
+        out.music(glyph, x, y + ry, 1.0, None);
     }
 
     let beamed: std::collections::HashSet<usize> = e.beams.iter().flat_map(|b| b.chords.iter().copied()).collect();
@@ -448,10 +457,6 @@ fn draw_chord(c: &Chord, measure: usize, x: f32, y: f32, beamed: bool, out: &mut
     }
     if let Some((g, ry)) = c.rest {
         out.music(g, x, y + ry, 1.0, Some(Elem::new(loc, None)));
-        // Whole and half rests moved off the staff need a line of their own.
-        if matches!(c.dur.base, Base::Whole | Base::Half) && !(0.0..=4.0).contains(&ry) {
-            out.hline(x - 0.4, x + 1.5, y + ry, LEDGER, None);
-        }
     }
     for h in &c.heads {
         let elem = Some(Elem { loc, grace: c.grace, pitch: Some(h.pitch) });
@@ -510,23 +515,42 @@ fn strokes_between(c: &Chord, o: &Chord, (x0, x1): (f32, f32), y: f32, out: &mut
     }
 }
 
-/// A note or rest about to be written, with ledger lines, for previews. `at` is the left edge of
-/// the head and `pos` its half spaces below the top line. Grace notes are `small`.
-pub fn ghost(at: Pt, pos: i32, dur: Dur, is_rest: bool, alter: Option<i8>, small: bool) -> Scene {
+/// A note about to be written.
+#[derive(Clone, Copy, Debug)]
+pub struct Ghost {
+    /// Left edge of the head.
+    pub at: Pt,
+    /// Half spaces below the top line.
+    pub pos: i32,
+    pub dur: Dur,
+    pub is_rest: bool,
+    /// An accidental to show.
+    pub alter: Option<i8>,
+    /// As grace notes are.
+    pub small: bool,
+    pub head: Head,
+    /// Lines on the staff.
+    pub lines: u8,
+}
+
+/// Draws a note or rest about to be written, with ledger lines, for previews.
+pub fn ghost(g: Ghost) -> Scene {
+    let Ghost { at, pos, dur, is_rest, alter, small, .. } = g;
     let mut out = Scene::default();
     let top = at.y - pos as f32 / 2.0;
     if is_rest {
-        let (g, y) = rest(dur.base);
+        let (g, y) = rest(dur.base, g.lines);
         out.music(g, at.x, top + y, 1.0, None);
         return out;
     }
-    let glyph = head(dur.base);
+    let glyph = head(g.head, dur.base);
     let width = music_bounds(glyph).max.x;
     out.music(glyph, at.x, at.y, 1.0, None);
     if dur.base.has_stem() {
-        let up = small || pos > 4;
+        let up = small || pos > 4 || g.lines == 1;
+        let start = at.y + stem_start(glyph, up);
         let (x, y) = if up { (at.x + width - STEM / 2.0, at.y - 3.5) } else { (at.x + STEM / 2.0, at.y + 3.5) };
-        out.vline(x, y.min(at.y), y.max(at.y), STEM, None);
+        out.vline(x, y.min(start), y.max(start), STEM, None);
         if let Some(f) = flag(dur.base, up) {
             out.music(f, x - STEM / 2.0, y, 1.0, None);
         }
@@ -541,7 +565,8 @@ pub fn ghost(at: Pt, pos: i32, dur: Dur, is_rest: bool, alter: Option<i8>, small
     }
     let k = if small { GRACE } else { 1.0 };
     out.shrink(at, k);
-    for p in (pos..=-2).chain(10..=pos).filter(|p| p % 2 == 0) {
+    let (first, last) = lines(g.lines);
+    for p in (pos..=first as i32 * 2 - 2).chain(last as i32 * 2 + 2..=pos).filter(|p| p % 2 == 0) {
         let over = LEDGER_OVERHANG * k;
         out.hline(at.x - over, at.x + width * k + over, top + p as f32 / 2.0, LEDGER, None);
     }

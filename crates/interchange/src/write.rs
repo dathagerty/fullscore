@@ -161,12 +161,26 @@ fn part_list(s: &Score, x: &mut Xml) {
         x.open(&format!("score-part id=\"P{}\"", i + 1));
         x.text("part-name", &ins.name);
         x.text("part-abbreviation", &ins.short);
-        x.open(&format!("score-instrument id=\"P{}-I1\"", i + 1));
-        x.text("instrument-name", &ins.name);
-        x.close("score-instrument");
-        x.open(&format!("midi-instrument id=\"P{}-I1\"", i + 1));
-        x.text("midi-program", ins.program as u32 + 1);
-        x.close("midi-instrument");
+        for (n, d) in ins.kit.iter().enumerate() {
+            x.open(&format!("score-instrument id=\"P{}-I{}\"", i + 1, n + 1));
+            x.text("instrument-name", &d.name);
+            x.close("score-instrument");
+        }
+        for (n, d) in ins.kit.iter().enumerate() {
+            x.open(&format!("midi-instrument id=\"P{}-I{}\"", i + 1, n + 1));
+            x.text("midi-channel", 10);
+            x.text("midi-program", ins.program as u32 + 1);
+            x.text("midi-unpitched", d.key as u32 + 1);
+            x.close("midi-instrument");
+        }
+        if !ins.is_kit() {
+            x.open(&format!("score-instrument id=\"P{}-I1\"", i + 1));
+            x.text("instrument-name", &ins.name);
+            x.close("score-instrument");
+            x.open(&format!("midi-instrument id=\"P{}-I1\"", i + 1));
+            x.text("midi-program", ins.program as u32 + 1);
+            x.close("midi-instrument");
+        }
         x.close("score-part");
         if before && !after {
             x.line(&format!("<part-group type=\"stop\" number=\"{group}\"/>"));
@@ -182,10 +196,13 @@ fn clef(c: Clef, staff: Option<usize>, x: &mut Xml) {
         Clef::Alto => ("C", 3, 0),
         Clef::Tenor => ("C", 4, 0),
         Clef::Bass => ("F", 4, 0),
+        Clef::Percussion => ("percussion", 0, 0),
     };
     x.open(&staff.map_or("clef".into(), |n| format!("clef number=\"{}\"", n + 1)));
     x.text("sign", sign);
-    x.text("line", line);
+    if line > 0 {
+        x.text("line", line);
+    }
     if octave != 0 {
         x.text("clef-octave-change", octave);
     }
@@ -232,7 +249,8 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
         }
         if new_key {
             x.open("key");
-            x.text("fifths", key.fifths);
+            // Percussion has none to show, but may be all there is to say it.
+            x.text("fifths", if p.instrument.is_kit() { info.key.fifths } else { key.fifths });
             x.close("key");
         }
         if new_time {
@@ -246,6 +264,14 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
         }
         for (i, c) in clefs {
             clef(c, several.then_some(i), x);
+        }
+        if m == 0 && p.instrument.lines != 5 {
+            for id in &ids {
+                let number = if several { format!(" number=\"{}\"", id.staff + 1) } else { String::new() };
+                x.open(&format!("staff-details{number}"));
+                x.text("staff-lines", p.instrument.lines);
+                x.close("staff-details");
+            }
         }
         let t = p.instrument.transposition;
         if m == 0 && t != Interval::UNISON {
@@ -410,7 +436,8 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         staff.iter().for_each(|n| x.text("staff", n));
         x.close("direction");
     }
-    graces(e, false, to_written, voice, staff, x);
+    let pen = Pen { part: loc.staff.part, instrument: &s.parts[loc.staff.part].instrument, to_written };
+    graces(e, false, &pen, voice, staff, x);
     let kind = kind(e.dur.base);
     let before = if loc.at > Frac::ZERO {
         with_onsets(s.voice(loc.staff, loc.measure, loc.voice)).take_while(|(at, _)| *at < loc.at).last().map(|p| p.1)
@@ -435,10 +462,7 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         let (stop, start) = n.map_or((false, false), |n| (!second && tied_in(n.pitch), !second && n.tie));
         match n {
             None => x.line("<rest/>"),
-            Some(n) => {
-                let p = n.pitch.transpose(to_written);
-                pitch(p, x);
-            }
+            Some(n) => pen.pitch(n.pitch, x),
         }
         x.text("duration", len);
         if stop {
@@ -447,6 +471,7 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         if start {
             x.line("<tie type=\"start\"/>");
         }
+        n.iter().for_each(|n| pen.sound(n.pitch, x));
         x.text("voice", voice);
         x.text("type", kind);
         (0..e.dur.dots).for_each(|_| x.line("<dot/>"));
@@ -458,6 +483,7 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             x.text("normal-notes", t.normal);
             x.close("time-modification");
         }
+        n.iter().for_each(|n| pen.head(n.pitch, x));
         staff.iter().for_each(|n| x.text("staff", n));
 
         let first = i == 0;
@@ -498,21 +524,56 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         }
         x.close("note");
     }
-    graces(e, true, to_written, voice, staff, x);
+    graces(e, true, &pen, voice, staff, x);
 }
 
 fn kind(b: Base) -> &'static str {
     ["breve", "whole", "half", "quarter", "eighth", "16th", "32nd", "64th"][b as usize]
 }
 
-fn pitch(p: Pitch, x: &mut Xml) {
-    x.open("pitch");
-    x.text("step", p.step.letter());
-    if p.alter != 0 {
-        x.text("alter", p.alter);
+/// Writes notes for one part.
+struct Pen<'a> {
+    part: usize,
+    instrument: &'a Instrument,
+    to_written: Interval,
+}
+
+impl Pen<'_> {
+    fn pitch(&self, p: Pitch, x: &mut Xml) {
+        if self.instrument.is_kit() {
+            // The one line of a staff is the lowest of five to the format.
+            let p = Pitch::from_diatonic(p.diatonic() - if self.instrument.lines == 1 { 4 } else { 0 }, 0);
+            x.open("unpitched");
+            x.text("display-step", p.step.letter());
+            x.text("display-octave", p.octave.max(0));
+            x.close("unpitched");
+            return;
+        }
+        let p = p.transpose(self.to_written);
+        x.open("pitch");
+        x.text("step", p.step.letter());
+        if p.alter != 0 {
+            x.text("alter", p.alter);
+        }
+        x.text("octave", p.octave);
+        x.close("pitch");
     }
-    x.text("octave", p.octave);
-    x.close("pitch");
+    /// Which sound of a kit it is.
+    fn sound(&self, p: Pitch, x: &mut Xml) {
+        if let Some(n) = self.instrument.kit.iter().position(|d| d.at == p) {
+            x.line(&format!("<instrument id=\"P{}-I{}\"/>", self.part + 1, n + 1));
+        }
+    }
+    fn head(&self, p: Pitch, x: &mut Xml) {
+        let name = match self.instrument.drum(p).map(|d| d.head) {
+            None | Some(Head::Normal) => return,
+            Some(Head::X) => "x",
+            Some(Head::CircleX) => "circle-x",
+            Some(Head::Diamond) => "diamond",
+            Some(Head::Triangle) => "triangle",
+        };
+        x.text("notehead", name);
+    }
 }
 
 /// Number of the slur between a note and its graces, apart from longer ones.
@@ -521,7 +582,7 @@ fn voice_slur(voice: usize) -> usize {
 }
 
 /// The grace notes on one side of a note.
-fn graces(e: &Event, after: bool, to_written: Interval, voice: usize, staff: Option<usize>, x: &mut Xml) {
+fn graces(e: &Event, after: bool, pen: &Pen, voice: usize, staff: Option<usize>, x: &mut Xml) {
     let all = e.graces(after);
     for (i, g) in all.notes.iter().enumerate() {
         for (n, p) in g.pitches.iter().enumerate() {
@@ -532,10 +593,12 @@ fn graces(e: &Event, after: bool, to_written: Interval, voice: usize, staff: Opt
             if n > 0 {
                 x.line("<chord/>");
             }
-            pitch(p.transpose(to_written), x);
+            pen.pitch(*p, x);
+            pen.sound(*p, x);
             x.text("voice", voice);
             x.text("type", kind(g.dur.base));
             (0..g.dur.dots).for_each(|_| x.line("<dot/>"));
+            pen.head(*p, x);
             staff.iter().for_each(|n| x.text("staff", n));
             // The slur runs between the note and the grace farthest from it.
             let far = if after { i + 1 == all.notes.len() } else { i == 0 };

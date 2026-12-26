@@ -33,8 +33,13 @@ WANTED = {
 for bank, keys in {20: (55, 100), 25: (55, 96), 30: (48, 88), 40: (36, 79), 50: (23, 64)}.items():
     WANTED |= {(bank + 1, 48): keys, (bank + 1, 44): keys, (bank, 45): keys}
 
+# Unpitched percussion: for each kit, the keys to keep. The orchestra's kit has kettledrums from 41 to
+# 53, where the standard one has tom-toms and cymbals.
+DRUMS = 128
+KITS = {48: {*range(35, 41), *range(54, 88)}, 0: {*range(35, 88)}}
+
 # Compression for each group of sounds, 0 (best) to 1.
-QUALITY = {"wind": 0.6, "strings": 1.0, "piano": 0.9}
+QUALITY = {"drums": 0.6, "wind": 0.6, "strings": 1.0, "piano": 0.9}
 
 
 def read(path):
@@ -104,24 +109,34 @@ def main(source, target):
     new_presets, new_instruments, made, used = [], [], {}, {}
     for i, p in enumerate(presets[:-1]):
         low_high = WANTED.get((p[2], p[1]))
+        keys = frozenset(KITS.get(p[1], ())) if p[2] == DRUMS else None
+        if keys:
+            low_high = ANY
         if low_high is None:
             continue
-        group = "piano" if p[1] == 0 else "strings" if p[2] >= 20 else "wind"
+        group = "drums" if keys else "piano" if p[1] == 0 else "strings" if p[2] >= 20 else "wind"
         found = zones(pbag, pgen, pmod, p[3], presets[i + 1][3])
         common = [z for z in found[:1] if get(z, INSTRUMENT) is None]
         # The highest layers are the same samples again, sped up.
         inner = [z for z in found[len(common):] if keys_of(z)[0] < 96]
+        kept = []
         for z in inner:
             low, high = keys_of(z)
             if high >= 79 and get(z, KEYS) is not None:
                 put(z, KEYS, low | 127 << 8)
             old = get(z, INSTRUMENT)
-            if (old, low_high) not in made:
-                made[old, low_high] = len(new_instruments)
+            parts = zones(ibag, igen, imod, instruments[old][1], instruments[old + 1][1])
+            if keys:
+                parts = parts[:1] * (get(parts[0], SAMPLE) is None) + [x for x in parts if get(x, SAMPLE) is not None and keys_of(x)[0] in keys]
+                if all(get(x, SAMPLE) is None for x in parts):
+                    continue
+            if (old, low_high, keys) not in made:
+                made[old, low_high, keys] = len(new_instruments)
                 new_instruments.append((instruments[old][0], instrument(
-                    zones(ibag, igen, imod, instruments[old][1], instruments[old + 1][1]), heads, low_high, group, used)))
-            put_last(z, INSTRUMENT, made[old, low_high])
-        new_presets.append((p, common + inner))
+                    parts, heads, low_high, group, used)))
+            put_last(z, INSTRUMENT, made[old, low_high, keys])
+            kept.append(z)
+        new_presets.append((p, common + kept))
 
     order = sorted(used)
     number = {old: new for new, old in enumerate(order)}

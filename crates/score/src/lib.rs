@@ -5,11 +5,15 @@
 //! are transposed when they are displayed. A part extracted for a player is a view of the same
 //! data, never a copy, so score and parts cannot drift apart.
 //!
+//! Unpitched percussion uses the same notes, but there a pitch says only where on the staff the note
+//! is written. The instrument's [`kit`](Instrument::kit) says what sounds there.
+//!
 //! All mutation goes through [`Document::edit`], which records inverse operations for undo and
 //! bumps a revision per touched measure so that layout can be incremental.
 
 mod demo;
 mod document;
+mod drums;
 mod edit;
 mod file;
 mod frac;
@@ -21,6 +25,7 @@ mod route;
 
 pub use demo::demo;
 pub use document::{Document, Op, Tx};
+pub use drums::{Drum, Head, MOST_DRUMS, ORCHESTRAL};
 pub use edit::Clip;
 pub use file::{FileError, from_json, to_json};
 pub use frac::Frac;

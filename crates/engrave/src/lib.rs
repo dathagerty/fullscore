@@ -16,7 +16,7 @@ mod pdf;
 mod scene;
 mod smufl;
 
-pub use draw::ghost;
+pub use draw::{Ghost, ghost};
 pub use font::{Face, Glyph, Seg, glyph, text_width};
 pub use layout::{Engraver, Flow, Layout, Place, View, slots};
 pub use marks::bezier;

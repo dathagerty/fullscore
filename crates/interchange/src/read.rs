@@ -1,3 +1,4 @@
+use crate::kits::{self, Sounds};
 use crate::signs::Signs;
 use roxmltree::{Document, Node, ParsingOptions};
 use score::{Note, *};
@@ -94,16 +95,16 @@ pub fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
     n.children().find(|c| c.has_tag_name(name))
 }
 
-fn all<'a>(n: Node<'a, 'a>, name: &'static str) -> impl Iterator<Item = Node<'a, 'a>> {
+pub fn all<'a>(n: Node<'a, 'a>, name: &'static str) -> impl Iterator<Item = Node<'a, 'a>> {
     n.children().filter(move |c| c.has_tag_name(name))
 }
 
-fn text(n: Node, name: &str) -> Option<String> {
+pub fn text(n: Node, name: &str) -> Option<String> {
     let t = child(n, name)?.text()?.split_whitespace().collect::<Vec<_>>().join(" ");
     (!t.is_empty()).then_some(t)
 }
 
-fn number(n: Node, name: &str) -> Option<f64> {
+pub fn number(n: Node, name: &str) -> Option<f64> {
     text(n, name)?.parse().ok().filter(|x: &f64| x.is_finite())
 }
 
@@ -153,12 +154,12 @@ struct Marks {
 type Spot = (usize, Frac, usize, String);
 
 #[derive(Default)]
-struct PartState {
+pub struct PartState {
     divisions: i64,
     clock: Clock,
     transposition: Interval,
     fifths: i8,
-    clefs: BTreeMap<usize, Clef>,
+    pub clefs: BTreeMap<usize, Clef>,
 }
 
 /// The shortest note, of which measures are made up.
@@ -222,12 +223,14 @@ struct Reader<'a> {
     parts: Vec<Vec<Node<'a, 'a>>>,
     lost: BTreeMap<&'static str, usize>,
     signs: Signs,
+    /// For each part without pitch, how to read its notes.
+    kits: Vec<Option<Sounds>>,
 }
 
 impl<'a> Reader<'a> {
     fn new(root: Node<'a, 'a>) -> Self {
         let parts = all(root, "part").map(|p| all(p, "measure").collect()).collect();
-        Reader { root, parts, lost: BTreeMap::new(), signs: Signs::default() }
+        Reader { root, parts, lost: BTreeMap::new(), signs: Signs::default(), kits: Vec::new() }
     }
 
     fn lose(&mut self, what: &'static str) {
@@ -277,12 +280,14 @@ impl<'a> Reader<'a> {
     /// Key, time and measure lengths, which belong to the whole score here but to each part in the file.
     fn measures(&mut self, count: usize) -> Vec<MeasureInfo> {
         let mut times: BTreeMap<usize, TimeSig> = BTreeMap::new();
-        // By measure: the key, and whether it came from a part written as it sounds.
-        let mut keys: BTreeMap<usize, (Key, bool)> = BTreeMap::new();
+        // By measure: the key, and how far the part it came from is to be trusted: most if it is
+        // written as it sounds, and least if it has no pitch, since many programs then give no key.
+        let mut keys: BTreeMap<usize, (Key, u8)> = BTreeMap::new();
         let mut lens = vec![Frac::ZERO; count];
         let mut implicit = vec![false; count];
         for part in self.parts.clone() {
             let mut st = PartState { divisions: 1, ..Default::default() };
+            let unpitched = kits::any_unpitched(&part);
             for (m, node) in part.iter().enumerate() {
                 implicit[m] |= node.attribute("implicit") == Some("yes");
                 st.clock = Clock::default();
@@ -296,11 +301,11 @@ impl<'a> Reader<'a> {
                             }
                         }
                         if child(n, "key").is_some() {
-                            let plain = st.transposition.diatonic % 7 == 0;
+                            let trust = if unpitched { 0 } else if st.transposition.diatonic % 7 == 0 { 2 } else { 1 };
                             let key = Key::new(st.fifths).transpose(st.transposition).0;
-                            let e = keys.entry(m).or_insert((key, plain));
-                            if plain && !e.1 {
-                                *e = (key, true);
+                            let e = keys.entry(m).or_insert((key, trust));
+                            if trust > e.1 {
+                                *e = (key, trust);
                             }
                         }
                     }
@@ -346,6 +351,13 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+        let kit = kits::find(entry, &name, short.clone(), &self.parts[part], staves);
+        if let Some(found) = kit {
+            found.lost.into_iter().for_each(|l| self.lose(l));
+            self.kits.push(Some(found.sounds));
+            return found.instrument;
+        }
+        self.kits.push(None);
         // Only what is stated before the first note describes the instrument itself.
         if let Some(m) = self.parts[part].first() {
             for n in m.children().take_while(|n| !n.has_tag_name("note")) {
@@ -354,7 +366,7 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        let known = recognise(&name, program, st.transposition);
+        let known = recognise(&name, program, st.transposition, false);
         let clefs = (1..=staves)
             .map(|s| st.clefs.get(&s).copied().unwrap_or(if s == 1 { Clef::Treble } else { Clef::Bass }))
             .collect();
@@ -366,6 +378,8 @@ impl<'a> Reader<'a> {
             clefs,
             transposition: st.transposition,
             program: program.unwrap_or(known.program),
+            kit: vec![],
+            lines: 5,
         }
     }
 
@@ -377,6 +391,7 @@ impl<'a> Reader<'a> {
         let mut marks = Marks::default();
         let mut slurs = Slurs::default();
         let mut clefs = st.clefs.clone();
+        let is_kit = self.kits[part].is_some();
 
         for (m, node) in nodes.iter().enumerate() {
             let mut bar: BTreeMap<(usize, String), Vec<Raw>> = BTreeMap::new();
@@ -385,7 +400,7 @@ impl<'a> Reader<'a> {
             let mut last = Frac::ZERO;
             // A change stated part-way through the previous measure takes effect here.
             for (s, c) in &st.clefs {
-                if clefs.get(s) != Some(c) && *s <= staves && m > 0 {
+                if clefs.get(s) != Some(c) && *s <= staves && m > 0 && !is_kit {
                     score.parts[part].staves[s - 1].measures[m].clef = Some(*c);
                 }
             }
@@ -399,15 +414,15 @@ impl<'a> Reader<'a> {
                         if m > 0 && st.transposition != before {
                             self.lose("changes of transposition (the notes still sound right)");
                         }
-                        all(n, "clef").filter(|c| !plain_clef(*c)).for_each(|_| self.lose("unusual clefs, replaced by the nearest"));
+                        all(n, "clef").filter(|c| !is_kit && !plain_clef(*c)).for_each(|_| self.lose("unusual clefs, replaced by the nearest"));
                         if at.is_zero() {
                             for (s, c) in &st.clefs {
-                                if m > 0 && clefs.get(s) != Some(c) && *s <= staves {
+                                if m > 0 && clefs.get(s) != Some(c) && *s <= staves && !is_kit {
                                     score.parts[part].staves[s - 1].measures[m].clef = Some(*c);
                                 }
                             }
                             clefs = st.clefs.clone();
-                        } else if at < full && child(n, "clef").is_some() {
+                        } else if at < full && child(n, "clef").is_some() && !is_kit {
                             self.lose("clef changes inside a measure, moved to the next barline");
                         }
                     }
@@ -454,6 +469,9 @@ impl<'a> Reader<'a> {
             return self.lose("cue notes");
         }
         all(n, "lyric").for_each(|_| self.lose("syllables of lyrics"));
+        if kits::head(n).is_none_or(|h| h != Head::Normal && self.kits[part].is_none()) {
+            self.lose("unusual noteheads, shown as ordinary ones");
+        }
         let staff = number(n, "staff").map_or(0, |s| (s as usize).clamp(1, staves) - 1);
         let voice = text(n, "voice").unwrap_or_else(|| "1".into());
         if let Some(g) = child(n, "grace") {
@@ -655,6 +673,13 @@ impl<'a> Reader<'a> {
     }
 
     fn pitch(&mut self, n: Node, st: &PartState, part: usize, m: usize, score: &Score) -> Option<Pitch> {
+        if let Some(kit) = &self.kits[part] {
+            let (at, exact) = kit.read(n, &st.clefs, &score.parts[part].instrument)?;
+            if !exact {
+                self.lose("pitched notes among unpitched percussion, shown as the nearest of its sounds");
+            }
+            return Some(at);
+        }
         let step = |s: Option<String>| s.and_then(|s| s.chars().next()).and_then(Step::from_letter);
         let octave = |o: Option<f64>| o.unwrap_or(4.0).clamp(-1.0, 10.0) as i8;
         if let Some(p) = child(n, "pitch") {
@@ -1123,7 +1148,7 @@ fn duration(n: Node) -> Option<Dur> {
     Some(Dur { tuplet, ..value(n)? }).filter(|d| d.is_valid())
 }
 
-fn attributes(n: Node, st: &mut PartState) {
+pub fn attributes(n: Node, st: &mut PartState) {
     if let Some(d) = number(n, "divisions") {
         st.divisions = (d.round() as i64).clamp(1, 1 << 20);
     }
@@ -1150,6 +1175,7 @@ fn attributes(n: Node, st: &mut PartState) {
 fn clef(c: Node) -> Clef {
     let line = number(c, "line").map(|l| l as i32);
     match (text(c, "sign").as_deref(), line, number(c, "clef-octave-change").unwrap_or(0.0) as i32) {
+        (Some("percussion"), ..) => Clef::Percussion,
         (Some("F"), ..) => Clef::Bass,
         (Some("C"), Some(4 | 5), _) => Clef::Tenor,
         (Some("C"), ..) => Clef::Alto,
@@ -1161,7 +1187,7 @@ fn clef(c: Node) -> Clef {
 /// Whether [`clef`] keeps this clef as it is.
 fn plain_clef(c: Node) -> bool {
     let octave = number(c, "clef-octave-change").unwrap_or(0.0) as i32;
-    matches!(
+    text(c, "sign").as_deref() == Some("percussion") || matches!(
         (text(c, "sign").as_deref(), number(c, "line").map(|l| l as i32), octave),
         (Some("G"), None | Some(2), -1 | 0) | (Some("F"), None | Some(4), 0) | (Some("C"), None | Some(3 | 4), 0)
     )
@@ -1194,16 +1220,18 @@ fn dynamic(name: &str) -> Option<Dynamic> {
     Dynamic::ALL.into_iter().find(|d| d.name() == name)
 }
 
-struct Known {
-    id: String,
+pub struct Known {
+    pub id: String,
     short: String,
     family: Family,
     program: u8,
-    exact: bool,
+    /// Whether it is in the catalog.
+    pub exact: bool,
 }
 
-/// Finds the catalog instrument a part is for, by name if possible, otherwise by MIDI program.
-fn recognise(name: &str, program: Option<u8>, transposition: Interval) -> Known {
+/// Finds the catalog instrument a part is for, by name if possible, otherwise by MIDI program. Looks
+/// only among those without pitch, or those with it.
+pub fn recognise(name: &str, program: Option<u8>, transposition: Interval, kit: bool) -> Known {
     let words = |s: &str| -> Vec<String> {
         let s = s.to_lowercase().replace('♭', "b");
         s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
@@ -1217,12 +1245,19 @@ fn recognise(name: &str, program: Option<u8>, transposition: Interval) -> Known 
         ("tromba", "trumpet-c"), ("clarinet", "clarinet-bb"), ("trumpet", "trumpet-bb"),
         ("violino", "violin"), ("viole", "viola"), ("contrabasso", "double-bass"), ("timpano", "timpani"),
         ("cello", "cello"), ("violine", "violin"), ("bratsche", "viola"), ("saxophone", "alto-sax"),
+        ("snare", "snare-drum"), ("side drum", "snare-drum"), ("tamburo", "snare-drum"), ("kleine trommel", "snare-drum"),
+        ("caisse claire", "snare-drum"), ("gran cassa", "bass-drum"), ("grosse caisse", "bass-drum"),
+        ("grosse trommel", "bass-drum"), ("cymbal", "cymbals"), ("piatti", "cymbals"), ("becken", "cymbals"),
+        ("gong", "tam-tam"), ("tamtam", "tam-tam"), ("triangolo", "triangle"), ("triangel", "triangle"),
+        ("tamburin", "tambourine"), ("wood block", "wood-block"), ("woodblock", "wood-block"), ("clave", "claves"),
+        ("tom", "tom-toms"), ("drumset", "drum-set"), ("drumkit", "drum-set"), ("drum kit", "drum-set"),
+        ("drums", "drum-set"), ("schlagzeug", "percussion"), ("batterie", "percussion"), ("batteria", "percussion"),
     ];
     let named = catalog().map(|i| (words(&i.name), i));
     let aliased = other.iter().filter_map(|(n, id)| Some((words(n), instrument(id)?)));
     let best = named
         .chain(aliased)
-        .filter(|(w, _)| w.iter().all(|w| has(w)))
+        .filter(|(w, i)| i.is_kit() == kit && w.iter().all(|w| has(w)))
         .max_by_key(|(w, i)| (w.len(), i.transposition == transposition));
     if let Some((_, i)) = best {
         return Known { id: i.id, short: i.short, family: i.family, program: i.program, exact: true };

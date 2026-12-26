@@ -6,7 +6,7 @@ use crate::playback::Playhead;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Ui, pos2, vec2};
 use engrave::{Layout, Pt, Scene};
-use score::{Base, Dur, Frac, Loc, Pitch, Score};
+use score::{Base, Dur, Frac, Head, Loc, Pitch, Score};
 use std::sync::Arc;
 
 /// Width of the frozen instrument names, in points.
@@ -431,7 +431,17 @@ impl Canvas {
         let small = t.grace.is_some();
         // Without its stroke, but as long as it will be.
         let dur = if small { Dur::new(Base::Eighth) } else { ed.dur };
-        engrave::ghost(t.at, t.pos, dur, ed.rest && !small, ed.accidental.map(|_| t.written.alter), small)
+        let i = ed.instrument(t.loc);
+        engrave::ghost(engrave::Ghost {
+            at: t.at,
+            pos: t.pos,
+            dur,
+            is_rest: ed.rest && !small,
+            alter: ed.accidental.filter(|_| !i.is_kit()).map(|_| t.written.alter),
+            small,
+            head: i.drum(t.written).map_or(Head::Normal, |d| d.head),
+            lines: i.lines,
+        })
     }
 
     fn ghost(&mut self, painter: &egui::Painter, ed: &Editor, cam: Camera, pixel: f32, t: Target) {
@@ -472,7 +482,8 @@ impl Canvas {
         self.painter.scene(&ghost, cam, pixel, &mut mesh, |_| color);
         painter.with_clip_rect(view).add(Shape::mesh(mesh));
 
-        let what = if ed.rest { "Rest".into() } else { pitch_name(t.written) };
+        let drum = || ed.instrument(t.loc).drum(t.written).map(|d| d.name.clone());
+        let what = if ed.rest { "Rest".into() } else { drum().unwrap_or_else(|| pitch_name(t.written)) };
         let place = match t.grace {
             Some(g) if g.id.after => "grace note after".into(),
             Some(_) => "grace note".into(),
@@ -523,16 +534,22 @@ fn target(ed: &mut Editor, width: f32, p: Pt) -> Option<Target> {
     if grace {
         let (g, x) = ed.grace_place(width, place.staff, place.measure, p.x)?;
         let (layout, score) = ed.laid_out(width);
-        let at = engrave::pt(x - 0.4, layout.staff_top(place.staff, place.measure)? + place.pos as f32 / 2.0);
-        let step = place.written_diatonic(score);
+        let (top, step) = (layout.staff_top(place.staff, place.measure)?, place.written_diatonic(score));
         let written = ed.written_at(g.loc, Some(g.id), step);
-        return Some(Target { loc: g.loc, written, at, pos: place.pos, grace: Some(g) });
+        let pos = shown_at(ed, g.loc, place.pos, step, written);
+        return Some(Target { loc: g.loc, written, at: engrave::pt(x - 0.4, top + pos as f32 / 2.0), pos, grace: Some(g) });
     }
     let loc = place.snap(layout, score, voice, dur)?;
-    let at = engrave::pt(layout.x_of(loc.measure, loc.at)?, layout.staff_top(loc.staff, loc.measure)? + place.pos as f32 / 2.0);
+    let (x, top) = (layout.x_of(loc.measure, loc.at)?, layout.staff_top(loc.staff, loc.measure)?);
     let step = place.written_diatonic(score);
     let written = ed.written_at(loc, None, step);
-    Some(Target { loc, written, at, pos: place.pos, grace: None })
+    let pos = if ed.rest { place.pos } else { shown_at(ed, loc, place.pos, step, written) };
+    Some(Target { loc, written, at: engrave::pt(x, top + pos as f32 / 2.0), pos, grace: None })
+}
+
+/// Percussion has only some places to be, so what is under a finger may not be where it points.
+fn shown_at(ed: &Editor, loc: Loc, pos: i32, step: i32, written: Pitch) -> i32 {
+    if ed.instrument(loc).is_kit() { pos + step - written.diatonic() } else { pos }
 }
 
 fn ink(item: &engrave::Item, selected: Selection) -> Color32 {
@@ -575,6 +592,19 @@ pub fn beat_name(score: &Score, loc: Loc) -> String {
 
 /// Keyboard shortcuts, following MuseScore where it has one.
 pub fn shortcuts(ui: &Ui, ed: &mut Editor, canvas: &mut Canvas) {
+    // Keys struck between two frames are taken one by one, each with the text it gave, so that a
+    // quick run of notes stays in order.
+    let events = ui.input_mut(|i| std::mem::take(&mut i.events));
+    let mut left = Vec::new();
+    for strokes in events.chunk_by(|_, e| !matches!(e, egui::Event::Key { pressed: true, .. })) {
+        ui.input_mut(|i| i.events = strokes.to_vec());
+        shortcut(ui, ed, canvas);
+        left.append(&mut ui.input_mut(|i| std::mem::take(&mut i.events)));
+    }
+    ui.input_mut(|i| i.events = left);
+}
+
+fn shortcut(ui: &Ui, ed: &mut Editor, canvas: &mut Canvas) {
     use egui::Modifiers as M;
     let hit = |m: M, k: Key| ui.input_mut(|i| i.consume_key(m, k));
     if hit(M::COMMAND | M::SHIFT, Key::Z) || hit(M::COMMAND, Key::Y) {

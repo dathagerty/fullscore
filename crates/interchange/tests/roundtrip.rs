@@ -45,6 +45,7 @@ fn every_instrument_and_key_survives() {
         for p in &mut s.parts {
             let notes = [Step::C, Step::F, Step::G, Step::B].map(|step| {
                 let pitch = Pitch::new(step, Key::new(fifths).alter(step), 4);
+                let pitch = p.instrument.nearest_drum(pitch.diatonic(), None).map_or(pitch, |d| d.at);
                 Event::chord(Dur::new(Base::Quarter), vec![Note::new(pitch)])
             });
             p.staves[0].measures[0].voices[0] = notes.to_vec();
@@ -417,4 +418,75 @@ fn a_length_the_file_could_have_stated_is_believed() {
     let swung = [note("C", 16, "eighth", ""), note("D", 8, "eighth", ""), note("E", 72, "half", "<dot/>")].concat();
     let i = from_musicxml(doc(&format!("<measure number=\"1\">{start}{swung}</measure>")).as_bytes()).unwrap();
     assert_eq!(onsets(&i, 0), ["0/1", "1/6", "1/4"]);
+}
+
+/// A part with these instruments, clef and notes.
+fn drums(name: &str, sounds: &[(&str, &str, u8)], attributes: &str, notes: &str) -> Import {
+    let list: String = sounds.iter().map(|(id, n, _)| format!("<score-instrument id=\"{id}\"><instrument-name>{n}</instrument-name></score-instrument>")).collect();
+    let keys: String = sounds
+        .iter()
+        .map(|(id, _, k)| format!("<midi-instrument id=\"{id}\"><midi-channel>10</midi-channel><midi-unpitched>{k}</midi-unpitched></midi-instrument>"))
+        .collect();
+    let xml = format!(
+        "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>{name}</part-name>{list}{keys}</score-part></part-list>\
+         <part id=\"P1\"><measure number=\"1\"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time>{attributes}</attributes>\
+         {notes}</measure></part></score-partwise>"
+    );
+    from_musicxml(xml.as_bytes()).unwrap()
+}
+fn hit(place: &str, id: &str, more: &str) -> String {
+    let (step, octave) = place.split_at(1);
+    let which = if id.is_empty() { String::new() } else { format!("<instrument id=\"{id}\"/>") };
+    format!(
+        "<note><unpitched><display-step>{step}</display-step><display-octave>{octave}</display-octave></unpitched><duration>1</duration>{which}\
+         <voice>1</voice><type>quarter</type>{more}</note>"
+    )
+}
+const PERCUSSION: &str = "<clef><sign>percussion</sign></clef>";
+/// The key and shape of each note.
+fn struck(i: &Import) -> Vec<(u8, Head, String)> {
+    let p = &i.score.parts[0];
+    let of = |n: &Note| p.instrument.drum(n.pitch).map(|d| (d.key, d.head, d.at.to_string())).unwrap();
+    p.staves[0].measures[0].voices[0].iter().flat_map(|e| &e.notes).map(of).collect()
+}
+
+#[test]
+fn drums_from_other_programs_are_told_apart() {
+    let notes = hit("F4", "K", "") + &hit("G5", "H", "<notehead>x</notehead>") + &hit("G5", "O", "<notehead>circle-x</notehead>") + &hit("C5", "S", "");
+    let i = drums("Drumset", &[("K", "Kick", 37), ("H", "Hi-Hat", 43), ("O", "Open", 47), ("S", "Snare", 39)], PERCUSSION, &notes);
+    assert_eq!(i.lost, Vec::<String>::new());
+    let p = &i.score.parts[0].instrument;
+    assert_eq!((&p.id[..], p.lines, p.program), ("drum-set", 5, 0));
+    let s = struck(&i);
+    assert_eq!(s.iter().map(|s| s.0).collect::<Vec<_>>(), [36, 42, 46, 38]);
+    assert_eq!(s.iter().map(|s| s.1).collect::<Vec<_>>(), [Head::Normal, Head::X, Head::CircleX, Head::Normal]);
+    assert_eq!(s[1].2[..1], s[2].2[..1]);
+    assert_ne!(s[1].2, s[2].2);
+    // The rest of the kit can still be written.
+    assert!(p.kit.iter().any(|d| d.name == "Crash cymbal"));
+    assert_eq!(back(&i.score).score, i.score);
+}
+
+#[test]
+fn one_line_staves_are_read_whichever_line_they_mean() {
+    let one = "<staff-details><staff-lines>1</staff-lines></staff-details>";
+    for place in ["E4", "B4"] {
+        let i = drums("Triangle", &[("T", "Triangle", 82)], &format!("{PERCUSSION}{one}"), &hit(place, "T", "").repeat(4));
+        assert_eq!(i.lost, Vec::<String>::new());
+        assert_eq!(i.score.parts[0].instrument.lines, 1);
+        assert_eq!(struck(&i), vec![(81, Head::Normal, "B4".to_string()); 4]);
+        assert_eq!(back(&i.score).score, i.score);
+    }
+}
+
+#[test]
+fn sounds_a_file_leaves_out_are_guessed_and_what_is_odd_is_reported() {
+    // No instruments named at all, in a part known by its name.
+    let i = drums("Bass Drum", &[], PERCUSSION, &hit("A4", "", "").repeat(4));
+    assert_eq!((struck(&i)[0].0, i.lost.len()), (36, 0));
+    let i = drums("Brake drum", &[], PERCUSSION, &hit("A4", "", "").repeat(4));
+    assert_eq!(i.lost.len(), 1, "{:?}", i.lost);
+    let i = drums("Cowbell", &[], PERCUSSION, &(hit("A4", "", "<notehead>arrow up</notehead>") + &note("C", 1, "quarter", "") + &hit("A4", "", "").repeat(2)));
+    assert_eq!(i.lost.len(), 2, "{:?}", i.lost);
+    assert_eq!(struck(&i).iter().map(|s| s.0).collect::<Vec<_>>(), [56; 4]);
 }

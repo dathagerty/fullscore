@@ -579,9 +579,12 @@ impl Tx<'_> {
         written
     }
 
-    /// Transposes everything on the staves by an interval.
+    /// Transposes everything on the staves by an interval, but for unpitched percussion.
     pub fn transpose(&mut self, staves: &[StaffId], measures: std::ops::Range<usize>, by: Interval) {
         for &s in staves {
+            if self.score.parts[s.part].instrument.is_kit() {
+                continue;
+            }
             for m in measures.clone() {
                 for v in 0..VOICES {
                     let mut events = self.score.voice(s, m, v).to_vec();

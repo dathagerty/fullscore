@@ -187,6 +187,8 @@ pub struct StaffEng {
     pub lead: Vec<Fixed>,
     /// A clef change for the next measure; `x` is measured back from the barline.
     pub tail: Vec<Fixed>,
+    /// Lines the staff has.
+    pub lines: u8,
     /// Silent: centre a whole rest.
     pub full_rest: bool,
     /// Pitches tied in from the previous measure, drawn when this measure starts a system.
@@ -195,6 +197,13 @@ pub struct StaffEng {
     hairpins: Vec<(Frac, Frac, f32)>,
     pub top: f32,
     pub bottom: f32,
+}
+
+impl StaffEng {
+    fn new(lines: u8) -> StaffEng {
+        let (top, bottom) = smufl::barline(lines);
+        StaffEng { lines, top, bottom, ..Default::default() }
+    }
 }
 
 pub struct Column {
@@ -247,15 +256,16 @@ fn space_for(len: f32) -> f32 {
     3.3 * (len * 4.0).powf(0.58)
 }
 
-struct Reading {
+struct Reading<'a> {
+    of: &'a Instrument,
     clef: Clef,
     key: Key,
     to_written: Interval,
 }
 
-fn reading(s: &Score, id: StaffId, m: usize, concert: bool) -> Reading {
+fn reading(s: &Score, id: StaffId, m: usize, concert: bool) -> Reading<'_> {
     let (key, to_written) = s.written_key(id.part, m, concert);
-    Reading { clef: s.clef_at(id, m), key, to_written }
+    Reading { of: &s.parts[id.part].instrument, clef: s.clef_at(id, m), key, to_written }
 }
 
 pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool) -> MeasureEng {
@@ -352,7 +362,7 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
 /// A rest standing for several silent measures.
 pub fn engrave_rests(s: &Score, staves: &[StaffId], concert: bool, ms: Range<usize>, header: bool) -> MeasureEng {
     let mut out: Vec<StaffEng> =
-        staves.iter().map(|_| StaffEng { bottom: 4.0, top: -2.6, ..Default::default() }).collect();
+        staves.iter().map(|id| StaffEng { top: -2.6, ..StaffEng::new(s.parts[id.part].instrument.lines) }).collect();
     let (lead, repeat) = lead_in(s, staves, concert, ms.start, header, &mut out);
     let tail = tail(s, staves, ms.end - 1, &mut out);
     let cols = vec![Column { at: Frac::ZERO, rod: 8.0, ideal: 11.0 }];
@@ -447,8 +457,8 @@ fn tail(s: &Score, staves: &[StaffId], m: usize, out: &mut [StaffEng]) -> f32 {
 }
 
 fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
-    let mut out = StaffEng { top: 0.0, bottom: 4.0, ..Default::default() };
     let r = reading(s, id, m, concert);
+    let mut out = StaffEng::new(r.of.lines);
     let content = s.staff_measure(id, m);
     let top_line = r.clef.top_line();
     let both = content.voices.iter().all(|v| !v.is_empty());
@@ -501,7 +511,7 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
             let from_tie = tied_in.contains(&pitch);
             if from_tie {
                 out.tied_in.push((top_line - d, v == 0 && both));
-            } else if p.alter != current {
+            } else if p.alter != current && !r.of.is_kit() {
                 state.insert(d, p.alter);
                 shown.entry((v, i, side)).or_default().push(p);
             }
@@ -636,10 +646,15 @@ fn chord(
         grace_slurs: [false; 2],
     };
     if e.is_rest() {
-        let (glyph, y) = smufl::rest(e.dur.base);
+        let (glyph, y) = smufl::rest(e.dur.base, r.of.lines);
         let shift = if !both { 0.0 } else if voice == 0 { -2.0 } else { 2.0 };
         c.rest = Some((glyph, y + shift));
         c.right = music_bounds(glyph).max.x;
+        // Whole and half rests moved off the staff need a line of their own.
+        let (first, last) = smufl::lines(r.of.lines);
+        if matches!(e.dur.base, Base::Whole | Base::Half) && !(first..=last).contains(&(y + shift)) {
+            c.ledgers.push((-0.4, 1.5, y + shift));
+        }
         for i in 0..e.dur.dots {
             c.dots.push((c.right + 0.3 + i as f32 * 0.6, 1.5 + shift));
         }
@@ -656,10 +671,12 @@ fn chord(
     notes.sort_by_key(|n| n.0);
     let (hi, lo) = (notes[0].0, notes[notes.len() - 1].0);
     if !both {
-        c.up = up.unwrap_or(lo - 4 > 4 - hi);
+        // On a single line stems all go up.
+        c.up = up.unwrap_or(r.of.lines == 1 || lo - 4 > 4 - hi);
     }
-    let glyph = smufl::head(e.dur.base);
-    let head_width = music_bounds(glyph).max.x;
+    let shape = |p: Pitch| r.of.drum(p).map_or(score::Head::Normal, |d| d.head);
+    let glyphs: Vec<char> = notes.iter().map(|n| smufl::head(shape(n.1), e.dur.base)).collect();
+    let head_width = glyphs.iter().map(|g| music_bounds(*g).max.x).fold(0.0, f32::max);
 
     // Seconds: every other head moves to the far side of the stem.
     let mut displaced = vec![false; notes.len()];
@@ -668,8 +685,9 @@ fn chord(
         displaced[w[1]] = (notes[w[0]].0 - notes[w[1]].0).abs() <= 1 && !displaced[w[0]];
     }
     let shift = if c.up { head_width - smufl::STEM } else { -(head_width - smufl::STEM) };
-    for (n, d) in notes.iter().zip(&displaced) {
-        c.heads.push(Head { pos: n.0, dx: if *d { shift } else { 0.0 }, glyph, pitch: n.1, tie: n.2 });
+    for ((n, d), &glyph) in notes.iter().zip(&displaced).zip(&glyphs) {
+        let dx = beside_stem(glyph, head_width, c.up) + if *d { shift } else { 0.0 };
+        c.heads.push(Head { pos: n.0, dx, glyph, pitch: n.1, tie: n.2 });
     }
     let any = displaced.contains(&true);
     let (min_dx, max_dx) = (if any && !c.up { shift } else { 0.0 }, if any && c.up { shift } else { 0.0 });
@@ -704,7 +722,9 @@ fn chord(
     // Ledger lines.
     let over = smufl::LEDGER_OVERHANG;
     let (l0, l1) = (min_dx - over, head_width + max_dx + over);
-    let lines = (hi..=-2).chain(10..=lo).filter(|p| p % 2 == 0);
+    let (first, last) = smufl::lines(r.of.lines);
+    let (first, last) = ((first * 2.0) as i32, (last * 2.0) as i32);
+    let lines = (hi..=first - 2).chain(last + 2..=lo).filter(|p| p % 2 == 0);
     for p in lines {
         c.ledgers.push((l0, l1, p as f32 / 2.0));
     }
@@ -738,10 +758,11 @@ fn chord(
         let long = (3.5 + flags).max(strokes);
         let (near, far) = if c.up { (lo, hi) } else { (hi, lo) };
         let (base, far) = (near as f32 / 2.0, far as f32 / 2.0);
+        let start = smufl::stem_start(if c.up { glyphs[glyphs.len() - 1] } else { glyphs[0] }, c.up);
         c.stem = Some(if c.up {
-            Stem { dx: head_width - smufl::STEM / 2.0, base: base - 0.168, tip: (far - long).min(2.0), up: true }
+            Stem { dx: head_width - smufl::STEM / 2.0, base: base + start, tip: (far - long).min(2.0), up: true }
         } else {
-            Stem { dx: smufl::STEM / 2.0, base: base + 0.168, tip: (far + long).max(2.0), up: false }
+            Stem { dx: smufl::STEM / 2.0, base: base + start, tip: (far + long).max(2.0), up: false }
         });
         c.flag = smufl::flag(e.dur.base, c.up);
     }
@@ -762,6 +783,7 @@ fn chord(
     if let (true, None, Some((_, y, h))) = (c.up, &c.stem, c.strokes()) {
         far_y = far_y.min(y - h / 2.0);
     }
+    let (first, last) = smufl::lines(r.of.lines);
     let mut marks = e.artics.clone();
     marks.sort_by_key(|a| *a as u8);
     for a in marks {
@@ -776,26 +798,31 @@ fn chord(
             let from = if c.up { &mut far_y } else { &mut near_y };
             let mut base = *from - 0.35;
             // Dots and dashes inside the staff belong in a space; the rest stay outside it.
-            if small && base > 0.0 {
+            if small && base > first {
                 base = base.floor() + 0.5 + h / 2.0 - if (base.floor() + 0.5 + h / 2.0) > base { 1.0 } else { 0.0 };
             } else {
-                base = base.min(-0.3);
+                base = base.min(first - 0.3);
             }
             c.marks.push((glyph, x, base));
             *from = base - h;
         } else {
             let mut top = near_y + 0.35;
-            if small && top < 4.0 {
+            if small && top < last {
                 let centre = (top + h / 2.0 - 0.5).ceil() + 0.5;
                 top = centre - h / 2.0;
             } else {
-                top = top.max(4.3);
+                top = top.max(last + 0.3);
             }
             c.marks.push((glyph, x, top));
             near_y = top + h;
         }
     }
     c
+}
+
+/// Heads narrower than others on their stem still touch it.
+fn beside_stem(glyph: char, widest: f32, up: bool) -> f32 {
+    if up { widest - music_bounds(glyph).max.x } else { 0.0 }
 }
 
 /// Moves the lower voice aside where heads of both voices would collide.
@@ -875,7 +902,7 @@ fn group_beams(e: &mut StaffEng, time: TimeSig) {
         let both = e.chords.iter().any(|c| c.voice != e.chords[g[0]].voice);
         let hi = g.iter().filter_map(|i| e.chords[*i].heads.first()).map(|h| h.pos).min().unwrap_or(4);
         let lo = g.iter().filter_map(|i| e.chords[*i].heads.last()).map(|h| h.pos).max().unwrap_or(4);
-        let up = if both { e.chords[g[0]].voice == 0 } else { lo - 4 > 4 - hi };
+        let up = if both { e.chords[g[0]].voice == 0 } else { e.lines == 1 || lo - 4 > 4 - hi };
         let flags: Vec<usize> = g.iter().map(|i| e.chords[*i].dur.base.flags()).collect();
         let runs = beam_runs(&flags);
         for &i in &g {
@@ -912,25 +939,26 @@ fn beam_runs(flags: &[usize]) -> Vec<(usize, Range<usize>, bool)> {
 /// Points a chord's stem the other way.
 fn turn(c: &mut Chord, up: bool) {
     c.up = up;
-    let width = c.heads.first().map_or(HEAD, |h| music_bounds(h.glyph).max.x);
+    let width = c.heads.iter().map(|h| music_bounds(h.glyph).max.x).fold(0.0, f32::max);
     let (Some(hi), Some(lo)) = (c.heads.iter().map(|h| h.pos).min(), c.heads.iter().map(|h| h.pos).max()) else {
         return;
     };
     // Displaced heads swap sides, and the chord slides so its main column stays put.
-    let had = c.heads.iter().any(|h| h.dx != 0.0);
+    let shift = width - smufl::STEM;
+    let mut heads: Vec<usize> = (0..c.heads.len()).collect();
+    if up {
+        heads.reverse();
+    }
+    let mut prev: Option<(i32, bool)> = None;
+    let mut had = false;
+    for i in heads {
+        let h = &mut c.heads[i];
+        let d = prev.is_some_and(|(p, was)| (p - h.pos).abs() <= 1 && !was);
+        h.dx = beside_stem(h.glyph, width, up) + if !d { 0.0 } else if up { shift } else { -shift };
+        prev = Some((h.pos, d));
+        had |= d;
+    }
     if had {
-        let shift = width - smufl::STEM;
-        let mut heads: Vec<usize> = (0..c.heads.len()).collect();
-        if up {
-            heads.reverse();
-        }
-        let mut prev: Option<(i32, bool)> = None;
-        for i in heads {
-            let pos = c.heads[i].pos;
-            let d = prev.is_some_and(|(p, was)| (p - pos).abs() <= 1 && !was);
-            c.heads[i].dx = if !d { 0.0 } else if up { shift } else { -shift };
-            prev = Some((pos, d));
-        }
         if up {
             c.right = c.right.max(width + shift);
         } else {
@@ -951,10 +979,12 @@ fn turn(c: &mut Chord, up: bool) {
             m.2 = if up { l + (h - y) } else { h - (y - l) };
         }
     }
+    let ends = if up { c.heads.last() } else { c.heads.first() };
+    let start = ends.map_or(0.0, |h| smufl::stem_start(h.glyph, up));
     c.stem = Some(if up {
-        Stem { dx: width - smufl::STEM / 2.0, base: lo as f32 / 2.0 - 0.168, tip: (hi as f32 / 2.0 - 3.5).min(2.0), up }
+        Stem { dx: width - smufl::STEM / 2.0, base: lo as f32 / 2.0 + start, tip: (hi as f32 / 2.0 - 3.5).min(2.0), up }
     } else {
-        Stem { dx: smufl::STEM / 2.0, base: hi as f32 / 2.0 + 0.168, tip: (lo as f32 / 2.0 + 3.5).max(2.0), up }
+        Stem { dx: smufl::STEM / 2.0, base: hi as f32 / 2.0 + start, tip: (lo as f32 / 2.0 + 3.5).max(2.0), up }
     });
 }
 
@@ -1046,13 +1076,14 @@ fn finish_staff(e: &mut StaffEng, xs: &[f32]) {
         e.top = e.top.min(c.top());
         e.bottom = e.bottom.max(c.bottom());
     }
+    let (first, last) = smufl::lines(e.lines);
     for t in &mut e.tuplets {
         let cs = &e.chords[t.chords.clone()];
         if t.above {
-            t.y = cs.iter().flat_map(Chord::all).map(Chord::top).fold(-0.3, f32::min) - 0.7;
+            t.y = cs.iter().flat_map(Chord::all).map(Chord::top).fold(first - 0.3, f32::min) - 0.7;
             e.top = e.top.min(t.y - 1.2);
         } else {
-            t.y = cs.iter().flat_map(Chord::all).map(Chord::bottom).fold(4.3, f32::max) + 0.7;
+            t.y = cs.iter().flat_map(Chord::all).map(Chord::bottom).fold(last + 0.3, f32::max) + 0.7;
             e.bottom = e.bottom.max(t.y + 1.2);
         }
     }

@@ -166,7 +166,7 @@ fn an_orchestra_fits_in_sixteen_channels() {
     for (track, part) in tracks[1..].iter().zip(&score.parts) {
         let channel = track.iter().find(|e| e.1[0] < 0xF0).unwrap().1[0] & 0xF;
         assert!(track.iter().all(|e| e.1[0] == 0xFF || e.1[0] & 0xF == channel));
-        assert_ne!(channel, 9);
+        assert_eq!(channel == 9, part.instrument.is_kit());
         assert_eq!(*seen.entry(channel).or_insert(part.instrument.program), part.instrument.program, "strangers on one channel");
         assert!(places.insert((metas(track, 0x21)[0].1[0], channel)), "nobody else has the same port and channel");
         assert!(metas(track, 0x03)[0].1.is_ascii());
@@ -193,4 +193,26 @@ fn repeats_are_written_out() {
     let tempo: Vec<u32> = metas(&tracks[0], 0x51).iter().map(|m| m.0 / 3840).collect();
     assert_eq!(tempo, [0, 1, 2], "the usual speed comes back with the repeat");
     assert_eq!(tracks[0].last().unwrap().0, 4 * 3840);
+}
+
+#[test]
+fn percussion_shares_the_channel_kept_for_it() {
+    let mut doc = blank(&["flute", "snare-drum", "tom-toms"], 1);
+    let on = |part| Loc { staff: StaffId { part, staff: 0 }, ..loc(0, 0) };
+    write(&mut doc, on(0), &[("C5", "1/1")]);
+    write(&mut doc, on(1), &[("B4", "1/2"), ("B#4", "1/2")]);
+    let channels = |tracks: &[Vec<(u32, Vec<u8>)>]| -> Vec<Vec<u8>> {
+        let of = |t: &Vec<(u32, Vec<u8>)>| t.iter().filter(|e| e.1[0] >> 4 == 9).map(|e| e.1[0] & 15).collect();
+        tracks.iter().map(of).filter(|c: &Vec<u8>| !c.is_empty()).collect()
+    };
+    let tracks = read(&to_midi(doc.score()));
+    assert_eq!(channels(&tracks), [vec![0], vec![9, 9]]);
+    let drums = &tracks[2];
+    assert_eq!(notes(drums).iter().map(|n| n.2).collect::<Vec<_>>(), [38, 37]);
+    let kits = |t: &[(u32, Vec<u8>)]| t.iter().filter(|e| e.1[0] == 0xC9).map(|e| e.1[1]).collect::<Vec<_>>();
+    assert_eq!(kits(drums), [48]);
+    // The kit for orchestras has kettledrums for toms, so then everything uses the standard one.
+    write(&mut doc, on(2), &[("E5", "1/1")]);
+    let tracks = read(&to_midi(doc.score()));
+    assert_eq!((kits(&tracks[2]), kits(&tracks[3])), (vec![0], vec![0]));
 }

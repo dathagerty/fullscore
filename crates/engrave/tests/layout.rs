@@ -45,7 +45,7 @@ fn incremental_layout_matches_layout_from_scratch() {
     let mut e = Engraver::default();
     let view = full(&doc);
     e.layout(&doc, &view, Flow::Continuous);
-    const VIOLIN: StaffId = StaffId { part: 18, staff: 0 };
+    const VIOLIN: StaffId = StaffId { part: 19, staff: 0 };
     fn at(measure: usize) -> Loc {
         Loc { staff: VIOLIN, measure, voice: 0, at: Frac::new(1, 2) }
     }
@@ -331,7 +331,7 @@ fn signs() -> Score {
 #[test]
 fn nothing_above_a_system_runs_into_anything_else() {
     let doc = Document::new(signs());
-    let views = [full(&doc), View { parts: vec![18], concert: false }, View { parts: vec![1], concert: false }];
+    let views = [full(&doc), View { parts: vec![19], concert: false }, View { parts: vec![1], concert: false }];
     for (view, flow) in views.iter().flat_map(|v| FLOWS.map(|f| (v, f))) {
         let scene = Engraver::default().layout(&doc, view, flow).draw(doc.score(), Rect::EVERYTHING);
         let glyphs: Vec<&Item> = scene.items.iter().filter(|i| matches!(i.shape, Shape::Glyph { .. })).collect();

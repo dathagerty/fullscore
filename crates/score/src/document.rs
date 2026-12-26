@@ -130,6 +130,10 @@ impl Tx<'_> {
                 if events.iter().all(|e| e.is_rest() && e.dynamic.is_none()) {
                     events.clear();
                 }
+                let instrument = &self.score.parts[staff.part].instrument;
+                if instrument.is_kit() {
+                    instrument.fit(&mut events);
+                }
                 let slot = &mut self.staff_measure(staff, measure).voices[voice];
                 if *slot == events {
                     return;

@@ -1,4 +1,4 @@
-use crate::bank::{Bank, Patch};
+use crate::bank::{Bank, Patch, g};
 use crate::hall::Hall;
 use crate::stage::{Seat, lift, patch, seat};
 use crate::voice::{BLOCK, Voice};
@@ -10,6 +10,8 @@ use std::sync::Arc;
 const VOICES: usize = 320;
 /// Overall loudness, set so that a full orchestra playing fff just reaches the limiter.
 const MASTER: f32 = 0.45 / 32768.0;
+/// How long percussion rings if nothing stops it, in seconds.
+const RING: f64 = 15.0;
 /// How long the room rings on after the last note, in seconds.
 const TAIL: f32 = 2.0;
 
@@ -43,6 +45,7 @@ struct Sounding {
     voice: Voice,
     track: usize,
     end: f64,
+    class: i32,
     accent: f32,
     gain: f32,
     /// The level it started at, for sounds that can't follow it by themselves.
@@ -145,9 +148,18 @@ impl Player {
         let from = (follow && !patch.is_expressive()).then_some(level.max(1.0));
         let Seat { detune, gain, .. } = self.seats[n.track];
         let gain = gain * lift(t, n.manner);
-        for r in patch.regions.iter().filter(|r| r.covers(n.key, velocity(level))) {
+        // Struck once, percussion rings however long the note written.
+        let end = if t.kit { n.start + RING } else { n.end };
+        let struck = || patch.regions.iter().filter(|r| r.covers(n.key, velocity(level)));
+        for s in self.voices.iter_mut().filter(|s| t.kit && s.track == n.track && s.class > 0) {
+            if struck().any(|r| r.gens[g::CLASS] == s.class) {
+                s.voice.cut();
+            }
+        }
+        for r in struck() {
+            let class = r.gens[g::CLASS];
             if let Some(voice) = Voice::new(&self.bank, r, n.key, f32::from(velocity(level)), level, detune, self.rate) {
-                self.voices.push(Sounding { voice, track: n.track, end: n.end, accent: n.accent, gain, from });
+                self.voices.push(Sounding { voice, track: n.track, end, class, accent: n.accent, gain, from });
             }
         }
         while self.voices.len() > VOICES {

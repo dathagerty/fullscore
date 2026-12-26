@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 4,
+  "version": 5,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -33,11 +33,13 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 Fields at their default (empty, false, none) may be left out. Readers must refuse a `version` higher than they know.
 
 Version 2 added `directions`, `tremolo` and `alternate`. Version 3 added repeats, endings and jumps to
-`measures`. Version 4 added `before` and `after` to events. Older files are valid version 4 files without them.
+`measures`. Version 4 added `before` and `after` to events. Version 5 added `kit` and `lines` to
+instruments, and the `percussion` clef. Older files are valid version 5 files without them.
 
 ## Rules
 
-- **Pitches are sounding pitches.** Written pitch is worked out from the instrument's transposition when displayed.
+- **Pitches are sounding pitches.** Written pitch is worked out from the instrument's transposition when displayed. Percussion
+  with a `kit` is the exception: see below.
 - Every staff has exactly one entry per entry in the top-level `measures`.
 - A part has one staff per clef in its instrument.
 - Each voice in a measure is either empty, meaning silent, or its durations add up to exactly the measure's length.
@@ -68,7 +70,20 @@ taken again and only the last ending is played. Each jump is made once. `until: 
 semitones. `program` is a General MIDI program counted from zero. `family` is one of `woodwind`, `brass`, `percussion`,
 `keyboard`, `voice`, `strings`.
 
-Clefs are `treble`, `treble8vb`, `alto`, `tenor` and `bass`. A staff's measure may have a `clef`, which takes effect at its start
+An instrument without pitch has a `kit`, a list of its sounds, at most 128. Each has:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | What it is, such as `"Side stick"`. |
+| `at` | Where it is written, as the pitch at that place in the treble clef. Sounds that share a place differ in their `b`s and `#`s, which are not shown. No two have the same `at`. |
+| `head` | Its notehead: `normal` (default), `x`, `circle-x`, `diamond` or `triangle`. |
+| `key` | Its sound, as a key of General MIDI's percussion, such as 38 for a snare drum. |
+
+A note for it has the `at` of one of these as its `pitch`. Such an instrument has only `percussion` clefs and no transposition, and
+its `program` is a General MIDI kit: 0, or 48 for an orchestra's. `lines` is 5 (default) or 1 and says how many lines its staves
+have. The one line is where `B4` is written.
+
+Clefs are `treble`, `treble8vb`, `alto`, `tenor`, `bass` and `percussion`. A staff's measure may have a `clef`, which takes effect at its start
 and lasts until the next.
 
 `voices` holds two lists of events. An event has:

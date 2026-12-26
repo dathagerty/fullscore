@@ -36,20 +36,23 @@ const MUSIC: &[(usize, usize, usize, &str)] = &[
     (15, 0, 0, "D2:w!f | F#2:w | G2:w | A2:h. r:q | B1:w!ff | G1:w | A1:w | D2:w"),
     // Timpani
     (16, 0, 0, "D3:q!f D3:e D3:e D3:q D3:q | D3:q r:h. | r:w | A2:e!mf A2:e A2:e A2:e A2:s A2:s A2:s A2:s A2:q | D3:q!ff r:h. | r:w | A2:q A2:q A2:s A2:s A2:s A2:s A2:q | D3:w!tr3"),
+    // Percussion: bass drum F4, snare drum C5, clash cymbals F5, suspended cymbal G5, triangle A5
+    (17, 0, 0, "F4+F5:q!f r:q r:h | r:w | F4:q r:q r:h | r:h C5:h!mf!tr3 | F4+F5:q!ff r:q r:h | r:w | F4:q r:q C5:s C5:s C5:s C5:s C5:q | F4+G5:w!ff!tr3"),
+    (17, 0, 8, "A5:h.!pp | r:h. | A5:h."),
     // Harp
-    (17, 0, 8, "F4:e!p A4:e C5:e F5:e A5:e C6:e | G4:e Bb4:e C5:e E5:e G5:e Bb5:e | A4:e C5:e F5:e G4:e Bb4:e E5:e | F4+A4+C5+F5:h."),
-    (17, 1, 8, "F2:h. | C3:h. | C2:h. | F2+C3:h."),
+    (18, 0, 8, "F4:e!p A4:e C5:e F5:e A5:e C6:e | G4:e Bb4:e C5:e E5:e G5:e Bb5:e | A4:e C5:e F5:e G4:e Bb4:e E5:e | F4+A4+C5+F5:h."),
+    (18, 1, 8, "F2:h. | C3:h. | C2:h. | F2+C3:h."),
     // Strings
-    (18, 0, 0, "D5:q.!f( E5:e) F#5:q A5:q | A5:h( F#5:q D5:q) | B5:q.( A5:e) G5:q B5:q | A5:h.~ A5:e E5:e | D6:q.!ff( C#6:e) B5:q F#5:q | G5:q B5:q D6:h | C#6:e( B5:e A5:e G5:e) F#5:q E5:q | D5:w"),
-    (18, 0, 8, "r:h. | r:h. | r:h. | C6:h.!pp!fe"),
-    (19, 0, 0, "F#4:e!f A4:e F#4:e A4:e D5:e A4:e F#4:e A4:e | F#4:e A4:e D5:e A4:e F#4:e A4:e D5:e A4:e | G4:e B4:e D5:e B4:e G4:e B4:e D5:e B4:e | A4:s B4:s C#5:s D5:s E5:e C#5:e A4:h | B4+D5:h!ff!tr3 F#4+D5:h!tr3 | B4_D5:w!tr3 | E4_G4:h!tr3 C#5_E5:h!tr3 | A3+F#4:w"),
-    (19, 0, 8, "r:h. | r:h. | r:h. | A4:h.!pp!fe"),
-    (20, 0, 0, "D4:e.!f!ac A3:s D4:e.!ac A3:s D4:h | D4:q A3:q D4:h | D4:h B3:h | C#4:e. A3:s C#4:e. E4:s A4:h | F#4:w!ff | G4:h D4:h | C#4:h G3:h | F#3+D4:w"),
-    (20, 0, 8, "C4:h.!pp | C4:h. | Bb3:h. | A3:h.!fe"),
-    (21, 0, 0, "D3:q!f F#3:q A3:q D4:q | F#3:q A3:q D4:q F#3:q | G3:q B3:q D4:q G3:q | A3:q G3:e F#3:e E3:e D3:e C#3:e A2:e | B2:q!ff D3:q F#3:q B3:q | G3:q D3:q B2:q G2:q | A2:h A3:h | D3:w"),
-    (21, 0, 8, "F3:q!pp C3:q F2:q | E3:q C3:q C2:q | C3:h. | F2:h.!fe"),
-    (22, 0, 0, "D2:h!f D2:h | F#2:h F#2:h | G2:h G2:h | A2:h. A2:q | B1:h!ff B1:h | G1:h G1:h | A1:h A1:h | D2:w"),
-    (22, 0, 8, "F1:h.!pp | C2:h. | C2:h. | F1:h.!fe"),
+    (19, 0, 0, "D5:q.!f( E5:e) F#5:q A5:q | A5:h( F#5:q D5:q) | B5:q.( A5:e) G5:q B5:q | A5:h.~ A5:e E5:e | D6:q.!ff( C#6:e) B5:q F#5:q | G5:q B5:q D6:h | C#6:e( B5:e A5:e G5:e) F#5:q E5:q | D5:w"),
+    (19, 0, 8, "r:h. | r:h. | r:h. | C6:h.!pp!fe"),
+    (20, 0, 0, "F#4:e!f A4:e F#4:e A4:e D5:e A4:e F#4:e A4:e | F#4:e A4:e D5:e A4:e F#4:e A4:e D5:e A4:e | G4:e B4:e D5:e B4:e G4:e B4:e D5:e B4:e | A4:s B4:s C#5:s D5:s E5:e C#5:e A4:h | B4+D5:h!ff!tr3 F#4+D5:h!tr3 | B4_D5:w!tr3 | E4_G4:h!tr3 C#5_E5:h!tr3 | A3+F#4:w"),
+    (20, 0, 8, "r:h. | r:h. | r:h. | A4:h.!pp!fe"),
+    (21, 0, 0, "D4:e.!f!ac A3:s D4:e.!ac A3:s D4:h | D4:q A3:q D4:h | D4:h B3:h | C#4:e. A3:s C#4:e. E4:s A4:h | F#4:w!ff | G4:h D4:h | C#4:h G3:h | F#3+D4:w"),
+    (21, 0, 8, "C4:h.!pp | C4:h. | Bb3:h. | A3:h.!fe"),
+    (22, 0, 0, "D3:q!f F#3:q A3:q D4:q | F#3:q A3:q D4:q F#3:q | G3:q B3:q D4:q G3:q | A3:q G3:e F#3:e E3:e D3:e C#3:e A2:e | B2:q!ff D3:q F#3:q B3:q | G3:q D3:q B2:q G2:q | A2:h A3:h | D3:w"),
+    (22, 0, 8, "F3:q!pp C3:q F2:q | E3:q C3:q C2:q | C3:h. | F2:h.!fe"),
+    (23, 0, 0, "D2:h!f D2:h | F#2:h F#2:h | G2:h G2:h | A2:h. A2:q | B1:h!ff B1:h | G1:h G1:h | A1:h A1:h | D2:w"),
+    (23, 0, 8, "F1:h.!pp | C2:h. | C2:h. | F1:h.!fe"),
 ];
 
 /// Marks by part index and measure: offset in quarters, then what. `<n` and `>n` are hairpins n
@@ -68,18 +71,19 @@ const MARKS: &[(usize, usize, i64, &str)] = &[
     (13, 3, 0, "<3"),
     (15, 3, 0, "<3"),
     (16, 3, 0, "<4"),
-    (18, 3, 0, "<4"),
-    (18, 10, 0, "con sord."),
-    (19, 3, 2, "<2"),
+    (17, 3, 2, "<2"),
+    (19, 3, 0, "<4"),
     (19, 10, 0, "con sord."),
-    (20, 3, 0, "<4"),
-    (20, 5, 0, "div."),
-    (20, 6, 0, "unis."),
+    (20, 3, 2, "<2"),
+    (20, 10, 0, "con sord."),
     (21, 3, 0, "<4"),
-    (21, 8, 0, "pizz."),
-    (21, 10, 0, "arco"),
-    (21, 10, 0, ">3"),
+    (21, 5, 0, "div."),
+    (21, 6, 0, "unis."),
     (22, 3, 0, "<4"),
+    (22, 8, 0, "pizz."),
+    (22, 10, 0, "arco"),
+    (22, 10, 0, ">3"),
+    (23, 3, 0, "<4"),
 ];
 
 /// The demonstration score.
@@ -118,7 +122,7 @@ pub fn demo() -> Score {
         m.directions.push(Direction { at: Frac::new(quarters, 4), kind });
     }
     // The violas divide for a measure.
-    s.parts[20].staves[0].measures[5].voices =
+    s.parts[21].staves[0].measures[5].voices =
         ["G4:h D4:h", "B3:q D4:q B3:q G3:q"].map(|t| t.split_whitespace().map(token).collect());
     s
 }

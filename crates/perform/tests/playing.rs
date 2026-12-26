@@ -313,3 +313,19 @@ fn a_grace_is_as_loud_as_the_note_it_leads_to() {
     assert!((loud(&p.notes[1]) - loud(&p.notes[2])).abs() < 0.01);
     assert!(loud(&p.notes[1]) > loud(&p.notes[0]) + 40.0);
 }
+
+#[test]
+fn percussion_is_struck_by_name_not_pitch() {
+    let mut doc = blank(&["percussion"], 1);
+    write(&mut doc, 0, &[("F4 F5", "1/4"), ("C#5", "1/4"), ("C5", "1/2")]);
+    doc.edit(|t| t.set_tremolo(loc(0, 0, f(1, 2)), 3));
+    doc.edit(|t| t.set_graces(loc(0, 0, f(1, 4)), false, |g| g.notes = vec![Grace { dur: Dur::new(Base::Eighth), pitches: vec!["C5".parse().unwrap()] }]));
+    let p = Performance::new(doc.score());
+    assert!(p.tracks[0].kit && p.tracks[0].sound(Manner::Solo) == ORCHESTRAL);
+    let keys: Vec<u8> = p.notes.iter().map(|n| n.key).collect();
+    // Bass drum and cymbals, a flam on the rim, then a roll on the snare.
+    assert_eq!(keys[..4], [36, 57, 38, 37]);
+    assert!(p.notes[2].accent < p.notes[3].accent - 10.0);
+    let roll = &p.notes[4..];
+    assert!(roll.len() > 15 && roll.iter().all(|n| n.key == 38), "{}", roll.len());
+}

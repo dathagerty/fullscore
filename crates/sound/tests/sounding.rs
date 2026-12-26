@@ -176,7 +176,7 @@ fn every_instrument_has_its_own_sound() {
     for part in &score.parts {
         let i = &part.instrument;
         let p = u16::from(i.program);
-        assert!(has(17, p) || has(0, p) || p == 48, "{}", i.id);
+        assert!(has(17, p) || has(0, p) || p == 48 || i.is_kit() && has(128, p), "{}", i.id);
     }
     for section in [20, 25, 30, 40, 50] {
         assert!(has(section + 1, 48) && has(section + 1, 44) && has(section, 45));
@@ -247,4 +247,49 @@ fn a_tutti_stays_within_bounds() {
     // Nobody jumps from one side of the wave to the other: that would be a click.
     let jump = out.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max);
     assert!(jump < 0.35, "{jump}");
+}
+
+#[test]
+fn every_drum_makes_a_sound_of_its_own() {
+    let mut heard = Vec::new();
+    for i in catalog().filter(Instrument::is_kit) {
+        for d in &i.kit {
+            let mut doc = piece(&[&i.id], &d.at.to_string(), 1);
+            dynamic(&mut doc, 0, Dynamic::F);
+            let x = play(&mut player(&doc), 0.5);
+            assert!(loudness(&x) > 0.005, "{} {}: {}", i.id, d.name, loudness(&x));
+            if i.id == "drum-set" {
+                heard.push(x);
+            }
+        }
+    }
+    for (n, a) in heard.iter().enumerate() {
+        assert!(heard[..n].iter().all(|b| a != b), "{n}");
+    }
+}
+
+#[test]
+fn drums_ring_on_but_a_hi_hat_shuts() {
+    let mut doc = piece(&["drum-set"], "G#5", 1);
+    doc.edit(|t| t.set_info(0, |i| i.tempo = Some(Tempo { text: String::new(), quarters: 240.0 })));
+    let l = |n| Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::new(n, 4) };
+    let hit = |doc: &mut Document, n, p: &str| {
+        let pitches: Vec<Pitch> = p.split_whitespace().map(|p| p.parse().unwrap()).collect();
+        doc.edit(|t| t.enter(l(n), Dur::new(Base::Quarter), &pitches));
+    };
+    (0..4).for_each(|n| hit(&mut doc, n, if n == 0 { "G#5" } else { "" }));
+    let after = |doc: &Document| loudness(&play(&mut player(doc), 1.0)[seconds(0.7, 0.9)]);
+    let open = after(&doc);
+    // The pedal is a quiet sound, but it stops the louder one.
+    hit(&mut doc, 1, "D4");
+    let shut = after(&doc);
+    assert!(open > 0.0005 && shut < open * 0.7, "{open} {shut}");
+}
+
+#[test]
+fn a_file_without_percussion_leaves_it_silent() {
+    let doc = piece(&["snare-drum"], "B4", 1);
+    let bank = Arc::new(Bank::new(sine(&[])).unwrap());
+    let mut p = Player::new(bank, Arc::new(Performance::new(doc.score())), 48000.0);
+    assert_eq!(loudness(&play(&mut p, 1.0)), 0.0);
 }

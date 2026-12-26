@@ -1,6 +1,6 @@
 //! Which SMuFL character stands for what, and standard engraving measurements.
 
-use score::{Articulation, Base, Clef, Dynamic};
+use score::{Articulation, Base, Clef, Dynamic, Head};
 
 pub const STAFF_LINE: f32 = 0.13;
 pub const STEM: f32 = 0.12;
@@ -34,6 +34,7 @@ pub fn clef(c: Clef) -> (char, f32) {
         Clef::Alto => ('\u{E05C}', 2.0),
         Clef::Tenor => ('\u{E05C}', 1.0),
         Clef::Bass => ('\u{E062}', 1.0),
+        Clef::Percussion => ('\u{E069}', 2.0),
     }
 }
 
@@ -66,19 +67,45 @@ pub fn key_positions(clef: Clef, fifths: i8) -> Vec<i32> {
     row[..n].to_vec()
 }
 
-pub fn head(b: Base) -> char {
-    match b {
-        Base::Breve => '\u{E0A0}',
-        Base::Whole => '\u{E0A2}',
-        Base::Half => '\u{E0A3}',
-        _ => '\u{E0A4}',
+pub fn head(shape: Head, b: Base) -> char {
+    let row = match shape {
+        Head::Normal => ['\u{E0A0}', '\u{E0A2}', '\u{E0A3}', '\u{E0A4}'],
+        Head::X => ['\u{E0A6}', '\u{E0A7}', '\u{E0A8}', '\u{E0A9}'],
+        Head::CircleX => ['\u{E0B0}', '\u{E0B1}', '\u{E0B2}', '\u{E0B3}'],
+        Head::Diamond => ['\u{E0D7}', '\u{E0D8}', '\u{E0D9}', '\u{E0DB}'],
+        Head::Triangle => ['\u{E0BA}', '\u{E0BB}', '\u{E0BC}', '\u{E0BE}'],
+    };
+    row[(b as usize).min(3)]
+}
+
+/// How far below the middle of a head its stem starts.
+pub fn stem_start(head: char, up: bool) -> f32 {
+    let toward = if up { -1.0 } else { 1.0 };
+    match head {
+        '\u{E0A3}' | '\u{E0A4}' => 0.168 * toward,
+        '\u{E0A8}' | '\u{E0A9}' => 0.4 * toward,
+        // Both ways, from the corners at the foot.
+        '\u{E0BC}' | '\u{E0BE}' => 0.45,
+        _ => 0.0,
     }
 }
 
-pub fn rest(b: Base) -> (char, f32) {
+/// The top and bottom lines of a staff. One line lies where the middle of five would.
+pub fn lines(n: u8) -> (f32, f32) {
+    if n == 1 { (2.0, 2.0) } else { (0.0, 4.0) }
+}
+
+/// The ends of a barline across a staff.
+pub fn barline(n: u8) -> (f32, f32) {
+    if n == 1 { (1.0, 3.0) } else { (0.0, 4.0) }
+}
+
+/// The rest and its height on a staff of so many lines.
+pub fn rest(b: Base, lines: u8) -> (char, f32) {
     match b {
         Base::Breve => ('\u{E4E2}', 2.0),
-        Base::Whole => (WHOLE_REST, 1.0),
+        // It hangs from a line, and there may be only one.
+        Base::Whole => (WHOLE_REST, if lines == 1 { 2.0 } else { 1.0 }),
         Base::Half => ('\u{E4E4}', 2.0),
         Base::Quarter => ('\u{E4E5}', 2.0),
         Base::Eighth => ('\u{E4E6}', 2.0),

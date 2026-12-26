@@ -1,5 +1,6 @@
 //! MusicXML, for moving scores to and from other notation programs, and MIDI for sequencers.
 
+mod kits;
 mod midi;
 mod read;
 mod signs;

@@ -242,7 +242,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":4"#, r#""version":5"#),
+        (r#""version":5"#, r#""version":6"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -378,8 +378,8 @@ fn a_tremolo_goes_on_over_the_barline_and_ends_with_the_note() {
 fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
-    for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#] {
-        let old = new.replacen(r#""version":4"#, version, 1);
+    for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#] {
+        let old = new.replacen(r#""version":5"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -511,6 +511,57 @@ fn impossible_grace_notes_in_a_file_are_refused() {
         (r#""notes":[{"pitch":"C5"}],"#, ""),
     ] {
         assert!(good.contains(from), "{from}: {good}");
+        assert!(from_json(&good.replacen(from, to, 1)).is_err(), "{to}");
+    }
+}
+
+/// A violin and a kit.
+fn with_kit(id: &str) -> Document {
+    let i = vec![instrument("violin").unwrap(), instrument(id).unwrap()];
+    Document::new(Score::new("", i, 2, TimeSig::new(4, 4), Key::new(2)))
+}
+const KIT: StaffId = StaffId { part: 1, staff: 0 };
+
+#[test]
+fn percussion_only_ever_holds_its_own_sounds() {
+    let mut doc = with_kit("snare-drum");
+    let on_kit = |m, n, d| Loc { staff: KIT, ..at(m, n, d) };
+    doc.edit(|t| t.enter(on_kit(0, 0, 1), d("1/4"), &[p("B#4")]));
+    // Whatever the note written, there is only one place for it here.
+    doc.edit(|t| t.enter(on_kit(0, 1, 4), d("1/4"), &[p("F5"), p("C3")]));
+    assert_eq!(show(&doc, KIT, 0), "B#4 1/4, B4 1/4, r 1/2 | -");
+    // The other way round, a drum's place becomes an ordinary note.
+    doc.edit(|t| t.enter(at(0, 0, 1), d("1/4"), &[p("F#5")]));
+    assert_eq!(show(&doc, V1, 0), "F#5 1/4, r 1/4, r 1/2 | -");
+    assert_eq!(doc.score().clef_at(KIT, 1), Clef::Percussion);
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+}
+
+#[test]
+fn transposing_leaves_percussion_alone() {
+    let mut doc = with_kit("percussion");
+    doc.edit(|t| t.enter(at(0, 0, 1), d("1/1"), &[p("D5")]));
+    doc.edit(|t| t.enter(Loc { staff: KIT, ..at(0, 0, 1) }, d("1/1"), &[p("F4"), p("C#5")]));
+    let up = Interval { diatonic: 1, chromatic: 2 };
+    doc.edit(|t| t.transpose(&[V1, KIT], 0..2, up));
+    assert_eq!(show(&doc, V1, 0), "E5 1/1 | -");
+    assert_eq!(show(&doc, KIT, 0), "F4+C#5 1/1 | -");
+}
+
+#[test]
+fn impossible_percussion_in_a_file_is_refused() {
+    let mut doc = with_kit("wood-block");
+    doc.edit(|t| t.enter(Loc { staff: KIT, ..at(0, 0, 1) }, d("1/1"), &[p("C5")]));
+    let good = to_json(doc.score());
+    assert!(from_json(&good).is_ok());
+    for (from, to) in [
+        (r#""lines":1"#, r#""lines":3"#),
+        (r#""key":76"#, r#""key":200"#),
+        // Two sounds in one place, and a note where there are none.
+        (r#""at":"A4""#, r#""at":"C5""#),
+        (r#""pitch":"C5""#, r#""pitch":"C6""#),
+    ] {
+        assert!(good.contains(from), "{from} in {good}");
         assert!(from_json(&good.replacen(from, to, 1)).is_err(), "{to}");
     }
 }

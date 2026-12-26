@@ -209,10 +209,27 @@ impl Editor {
 
     // Writing.
 
-    /// The written pitch a tap at this staff step would give, accidental included.
+    /// The written pitch a tap at this staff step would give, accidental included. For unpitched
+    /// percussion it is where the nearest sound goes, and of several there the last one used.
     pub fn written_at(&self, loc: Loc, grace: Option<GraceId>, diatonic: i32) -> Pitch {
+        if let Some(d) = self.instrument(loc).nearest_drum(diatonic, self.last) {
+            return d.at;
+        }
         let implied = || self.score().implied_alter(loc, grace, diatonic, self.view.concert);
         Pitch::from_diatonic(diatonic, self.accidental.unwrap_or_else(implied))
+    }
+
+    pub fn instrument(&self, loc: Loc) -> &Instrument {
+        &self.score().parts[loc.staff.part].instrument
+    }
+
+    pub fn last_written(&self) -> Option<Pitch> {
+        self.last
+    }
+
+    /// Whether the cursor is on unpitched percussion.
+    pub fn on_kit(&self) -> bool {
+        self.instrument(self.cursor).is_kit()
     }
 
     fn to_sounding(&self, loc: Loc, written: Pitch) -> Pitch {
@@ -297,9 +314,11 @@ impl Editor {
             return;
         };
         let (_, to_written) = self.score().written_key(e.loc.staff.part, e.loc.measure, self.view.concert);
-        let line = near.transpose(to_written).diatonic() + 1;
+        // On a drum the usual one is a flam, on the same sound.
+        let up = if self.instrument(e.loc).is_kit() { 0 } else { 1 };
+        let line = near.transpose(to_written).diatonic() + up;
         let accidental = self.accidental.take();
-        let written = self.written_at(e.loc, Some(id), line);
+        let written = if up == 0 { near } else { self.written_at(e.loc, Some(id), line) };
         self.accidental = accidental;
         self.write_grace(GracePlace { loc: e.loc, id, onto: false }, written);
     }
@@ -416,41 +435,50 @@ impl Editor {
         self.cursor
     }
 
-    /// Writes a note by letter, in the octave nearest the previous note.
-    pub fn type_step(&mut self, step: Step) {
+    /// Writes a note where typing goes, the pitch depending on the place.
+    fn type_with(&mut self, written: impl FnOnce(&Editor, Loc, Option<GraceId>) -> Option<Pitch>) {
         let grace = if self.grace { self.typed_grace() } else { None };
         if self.grace && grace.is_none() {
             self.notice = Some(BESIDE_A_NOTE.into());
             return;
         }
         let loc = grace.map_or_else(|| self.typing_place(), |g| g.loc);
+        match (written(self, loc, grace.map(|g| g.id)), grace) {
+            (Some(p), Some(g)) => self.write_grace(g, p),
+            (Some(p), None) => self.write(loc, p),
+            (None, _) => {}
+        }
+    }
+
+    /// Writes a note by letter, in the octave nearest the previous note. For percussion the letters
+    /// are those of the treble clef.
+    pub fn type_step(&mut self, step: Step) {
+        self.type_with(|e, loc, grace| Some(e.lettered(loc, grace, step)));
+    }
+
+    fn lettered(&self, loc: Loc, grace: Option<GraceId>, step: Step) -> Pitch {
         let near = self.last.map_or_else(
             || self.score().clef_at(loc.staff, loc.measure).top_line() - 4,
             Pitch::diatonic,
         );
         let up = (step as i32 - near).rem_euclid(7);
         let d = near + if up > 3 { up - 7 } else { up };
-        let written = self.written_at(loc, grace.map(|g| g.id), d);
-        match grace {
-            Some(g) => self.write_grace(g, written),
-            None => self.write(loc, written),
-        }
+        let named = self.instrument(loc).kit.iter().map(|k| k.at.diatonic()).filter(|k| (k - d) % 7 == 0);
+        let d = named.min_by_key(|k| (k - d).abs()).unwrap_or(d);
+        self.written_at(loc, grace, d)
     }
 
     /// Writes a note from a piano key.
     pub fn type_key(&mut self, midi: i32) {
-        let grace = if self.grace { self.typed_grace() } else { None };
-        if self.grace && grace.is_none() {
-            self.notice = Some(BESIDE_A_NOTE.into());
-            return;
-        }
-        let loc = grace.map_or_else(|| self.typing_place(), |g| g.loc);
-        let (key, _) = self.score().written_key(loc.staff.part, loc.measure, self.view.concert);
-        let written = Pitch::from_midi(midi, key);
-        match grace {
-            Some(g) => self.write_grace(g, written),
-            None => self.write(loc, written),
-        }
+        self.type_with(|e, loc, _| {
+            let (key, _) = e.score().written_key(loc.staff.part, loc.measure, e.view.concert);
+            (!e.instrument(loc).is_kit()).then(|| Pitch::from_midi(midi, key))
+        });
+    }
+
+    /// Writes one of the sounds of unpitched percussion.
+    pub fn type_drum(&mut self, at: Pitch) {
+        self.type_with(|e, loc, _| e.instrument(loc).drum(at).map(|d| d.at));
     }
 
     pub fn type_rest(&mut self) {
@@ -794,9 +822,12 @@ impl Editor {
         self.repair();
     }
 
-    /// Moves notes along the staff, staying in the key.
+    /// Moves notes along the staff, staying in the key, or to the next sound of a kit.
     pub fn step(&mut self, by: i32) {
         self.repitch(|e, l, p| {
+            if let Some(d) = e.instrument(l).drum_beside(p, by) {
+                return d.at;
+            }
             let (key, w) = e.score().written_key(l.staff.part, l.measure, e.view.concert);
             let d = p.transpose(w).diatonic() + by;
             let natural = Pitch::from_diatonic(d, 0);
@@ -805,20 +836,29 @@ impl Editor {
     }
     pub fn semitone(&mut self, by: i32) {
         self.repitch(|e, l, p| {
+            if let Some(d) = e.instrument(l).drum_beside(p, by) {
+                return d.at;
+            }
             let (key, w) = e.score().written_key(l.staff.part, l.measure, e.view.concert);
             Pitch::from_midi(p.transpose(w).midi() + by, key).transpose(w.inverse())
         });
     }
     pub fn octave(&mut self, by: i32) {
-        self.repitch(|_, _, p| Pitch { octave: p.octave + by as i8, ..p });
+        self.repitch(|e, l, p| if e.instrument(l).is_kit() { p } else { Pitch { octave: p.octave + by as i8, ..p } });
     }
 
     /// Sets the accidental of the next note when writing, else of the selected notes.
     pub fn accidental(&mut self, alter: i8) {
         if self.writing {
+            if self.on_kit() {
+                return;
+            }
             self.accidental = if self.accidental == Some(alter) { None } else { Some(alter) };
         } else {
             self.repitch(|e, l, p| {
+                if e.instrument(l).is_kit() {
+                    return p;
+                }
                 let (_, w) = e.score().written_key(l.staff.part, l.measure, e.view.concert);
                 Pitch { alter, ..p.transpose(w) }.transpose(w.inverse())
             });
@@ -1365,6 +1405,42 @@ mod tests {
             e.layout(80.0);
         }
         e.type_step(Step::C);
+        e.score().check().unwrap();
+    }
+
+    #[test]
+    fn percussion_is_written_by_place_letter_or_name() {
+        let i = ["percussion", "violin"].iter().filter_map(|i| instrument(i)).collect();
+        let mut e = Editor::new(Score::new("", i, 2, TimeSig::new(4, 4), Key::new(3)));
+        e.start_writing();
+        e.set_base(Base::Quarter);
+        assert!(e.on_kit());
+        // Letters find the drum with that name, nearest the last. There is no G below the staff.
+        e.accidental(1);
+        e.type_step(Step::F);
+        e.type_step(Step::C);
+        e.type_step(Step::B);
+        e.type_drum("C#5".parse().unwrap());
+        let kit = e.score().parts[0].instrument.clone();
+        let got = pitches(&e, 0, 0);
+        assert!(got.iter().all(|p| kit.drum(p.parse().unwrap()).is_some()), "{got:?}");
+        assert_eq!((&got[0][..1], &got[1][..], &got[3][..]), ("F", "C5", "C#5"));
+        // Of two in one place, a tap gives the one last used.
+        assert_eq!(e.written_at(e.cursor, None, "C5".parse::<Pitch>().unwrap().diatonic()).to_string(), "C#5");
+        // Piano keys mean nothing here.
+        e.type_key(60);
+        assert_eq!(pitches(&e, 0, 1), Vec::<String>::new());
+        e.stop_writing();
+        // Arrows go from sound to sound and stop at the ends.
+        e.selection = Selection::Note(Elem::new(Loc { staff: staff(0), measure: 0, voice: 0, at: Frac::ZERO }, Some(got[0].parse().unwrap())));
+        (0..20).for_each(|_| e.step(-1));
+        assert_eq!(pitches(&e, 0, 0)[0], "D4");
+        (0..20).for_each(|_| e.semitone(1));
+        e.octave(1);
+        e.accidental(-1);
+        assert_eq!(pitches(&e, 0, 0)[0], "A5");
+        e.add_grace(false);
+        assert_eq!(e.score().event(e.events()[0]).unwrap().before.notes[0].pitches[0].to_string(), "A5");
         e.score().check().unwrap();
     }
 }
