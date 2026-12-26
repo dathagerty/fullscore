@@ -118,10 +118,17 @@ impl Scene {
     }
 }
 
+/// The direction square to the way from one point to another: down, if that goes right.
+pub fn across(a: Pt, b: Pt) -> Pt {
+    let len = (b.x - a.x).hypot(b.y - a.y).max(0.001);
+    pt((a.y - b.y) / len, (b.x - a.x) / len)
+}
+
 /// The two edges of a curve that swells to `thickness` in the middle.
 pub fn lens(p: &[Pt; 4], thickness: f32) -> ([Pt; 4], [Pt; 4]) {
     // Offsetting both control points by d moves the middle by three quarters of d.
     let d = thickness * 2.0 / 3.0;
-    let edge = |d: f32| [p[0], pt(p[1].x, p[1].y + d), pt(p[2].x, p[2].y + d), p[3]];
+    let across = across(p[0], p[3]);
+    let edge = |d: f32| [p[0], pt(p[1].x + across.x * d, p[1].y + across.y * d), pt(p[2].x + across.x * d, p[2].y + across.y * d), p[3]];
     (edge(-d), edge(d))
 }

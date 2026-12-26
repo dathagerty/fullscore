@@ -111,6 +111,34 @@ fn compound_time_rests_show_the_beat() {
 }
 
 #[test]
+fn slurs_between_staves_keep_to_their_notes() {
+    let mut doc = Document::new(Score::new("", vec![instrument("piano").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let on = |staff, measure, q| Loc { staff: StaffId { part: 0, staff }, measure, voice: 0, at: Frac::new(q, 4) };
+    let (from, to) = (on(1, 0, 3), on(0, 1, 1));
+    for (l, n) in [(from, "C3"), (to, "C5"), (on(0, 1, 0), "B4")] {
+        doc.edit(|t| t.enter(l, d("1/4"), &[p(n)]));
+    }
+    assert!(!doc.edit(|t| t.toggle_leap(to, from)));
+    assert!(doc.edit(|t| t.toggle_leap(from, to)));
+    assert_eq!(doc.score().leaps(0), [(from, to)]);
+    let s = doc.score();
+    assert_eq!(from_json(&to_json(s)).unwrap(), *s);
+
+    // Measures between make it longer, and without them it is as it was.
+    doc.edit(|t| t.insert_measures(1, 2));
+    assert_eq!(doc.score().leaps(0), [(from, on(0, 3, 1))]);
+    doc.edit(|t| t.remove_measures(1..3));
+    assert_eq!(doc.score().leaps(0), [(from, to)]);
+
+    // Without its last note it ends on the one before, and without its first it goes.
+    doc.edit(|t| t.delete(to));
+    assert_eq!(doc.score().leaps(0), [(from, on(0, 1, 0))]);
+    doc.edit(|t| t.delete(from));
+    assert_eq!(doc.score().leaps(0), []);
+    doc.score().check().unwrap();
+}
+
+#[test]
 fn accidentals_remind_when_asked_to() {
     let mut doc = doc(2, (4, 4));
     let mut l = at(0, 0, 1);
@@ -325,7 +353,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":16"#, r#""version":17"#),
+        (r#""version":17"#, r#""version":18"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -466,7 +494,7 @@ fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
     for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#, r#""version":8"#, r#""version":9"#] {
-        let old = new.replacen(r#""version":16"#, version, 1);
+        let old = new.replacen(r#""version":17"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -710,7 +738,7 @@ fn files_from_when_there_were_two_voices_open() {
     assert_eq!(text.matches(one).count(), 1);
     // They always held both.
     let end = text.find("]]").expect("the end of the voices");
-    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":16"#, r#""version":9"#);
+    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":17"#, r#""version":9"#);
     assert_eq!(from_json(&old).unwrap(), *doc.score());
 }
 

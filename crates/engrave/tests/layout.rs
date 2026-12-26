@@ -869,6 +869,33 @@ fn a_tuplet_over_several_beats_has_one_beam_and_one_number() {
 }
 
 #[test]
+fn slurs_go_from_staff_to_staff_and_over_line_breaks() {
+    let mut doc = Document::new(Score::new("", vec![instrument("piano").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let on = |staff, measure, q| Loc { staff: StaffId { part: 0, staff }, measure, voice: 0, at: Frac::new(q, 4) };
+    let all = [on(1, 0, 0), on(0, 0, 2), on(0, 1, 2)];
+    for l in all {
+        doc.edit(|t| t.enter(l, Dur::new(Base::Quarter), &[Pitch::new(Step::C, 0, 5 - 2 * l.staff.staff as i8)]));
+    }
+    let slurs = |doc: &Document, flow| -> Vec<[Pt; 4]> {
+        let layout = Engraver::default().layout(doc, &View::full(doc.score(), false), flow);
+        let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+        scene.items.iter().filter_map(|i| if let Shape::Curve { p, .. } = i.shape { Some(p) } else { None }).collect()
+    };
+    let without = slurs(&doc, Flow::Continuous).len();
+    doc.edit(|t| t.toggle_leap(all[0], all[1]));
+    let one = slurs(&doc, Flow::Continuous);
+    assert_eq!(one.len(), without + 1);
+    // Up from the lower staff to the upper.
+    let p = one.last().unwrap();
+    assert!(p[0].x < p[3].x && p[0].y > p[3].y + 5.0, "{p:?}");
+    doc.edit(|t| t.toggle_leap(all[0], all[1]));
+
+    // In two halves where there is a line between.
+    doc.edit(|t| t.toggle_leap(all[0], all[2]));
+    assert_eq!(slurs(&doc, Flow::Wrapped { width: 24.0 }).len(), without + 2);
+}
+
+#[test]
 fn beams_follow_the_groups_of_a_time_signature() {
     let id = StaffId { part: 0, staff: 0 };
     let beams = |time: TimeSig| {

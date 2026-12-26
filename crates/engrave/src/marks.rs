@@ -5,7 +5,7 @@
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::Unit;
 use crate::measure::{CHORD, Chord, SUNG, goes_up};
-use crate::scene::{Pt, pt};
+use crate::scene::{Pt, across, pt};
 use crate::smufl::{self, CODA, HEAD, PED, SEGNO, SMALL, WAVE_STEP, barline};
 use score::*;
 use std::collections::BTreeMap;
@@ -130,6 +130,55 @@ pub struct Slur {
     pub curve: [Pt; 4],
 }
 
+/// A slur from one staff to another. Its curve waits until they have their places.
+pub struct Crossing {
+    pub rows: [usize; 2],
+    ends: [Pt; 2],
+    over: bool,
+    /// What it has to clear, by row.
+    under: Vec<(usize, Pt)>,
+}
+
+impl Crossing {
+    /// Its curve, given where a row is. As these can be steep, they bend away from the straight
+    /// way between their ends rather than up or down.
+    pub fn curve(&self, y: impl Fn(usize) -> f32) -> [Pt; 4] {
+        let at = |row: usize, p: Pt| pt(p.x, p.y + y(row));
+        let (start, end) = (at(self.rows[0], self.ends[0]), at(self.rows[1], self.ends[1]));
+        let under: Vec<Pt> = self.under.iter().map(|(row, p)| at(*row, *p)).collect();
+        let (dx, dy) = (end.x - start.x, end.y - start.y);
+        let len = dx.hypot(dy).max(0.1);
+        let down = across(start, end);
+        let out = if self.over { pt(-down.x, -down.y) } else { down };
+        let curve = |h: f32| {
+            let on = |k: f32| pt(start.x + dx * k + out.x * h, start.y + dy * k + out.y * h);
+            [start, on(0.25), on(0.75), end]
+        };
+        let mut h = (0.8 + len * 0.09).min(4.0);
+        let hits = |c: &[Pt; 4]| under.iter().any(|q| {
+            let t = ((q.x - start.x) * dx + (q.y - start.y) * dy) / (len * len);
+            let p = bezier(c, t.clamp(0.0, 1.0));
+            t > 0.05 && t < 0.95 && (q.x - p.x) * out.x + (q.y - p.y) * out.y > 0.0
+        });
+        while h < 12.0 && hits(&curve(h)) {
+            h += 0.4;
+        }
+        curve(h)
+    }
+}
+
+/// A slur from place to place, raised until nothing is in its way.
+fn arch(start: Pt, end: Pt, over: bool, hits: impl Fn(&[Pt; 4], f32) -> bool) -> [Pt; 4] {
+    let sign = if over { -1.0 } else { 1.0 };
+    let w = end.x - start.x;
+    let mut h = (0.8 + w * 0.09).min(4.0);
+    let curve = |h: f32| [start, pt(start.x + w * 0.25, start.y + sign * h), pt(end.x - w * 0.25, end.y + sign * h), end];
+    while h < 12.0 && hits(&curve(h), w.max(0.1)) {
+        h += 0.4;
+    }
+    curve(h)
+}
+
 /// What is already drawn around a staff.
 #[derive(Clone, Copy)]
 struct Around<'a> {
@@ -203,6 +252,7 @@ pub const HOOK: f32 = 2.0;
 pub struct Marks {
     pub marks: Vec<Mark>,
     pub slurs: Vec<Slur>,
+    pub crossings: Vec<Crossing>,
     pub brackets: Vec<Bracket>,
     pub over: Vec<Over>,
     /// The highest baseline among those.
@@ -357,6 +407,7 @@ pub struct Spans {
     shifts: Vec<Shift>,
     presses: Vec<Press>,
     arcs: Vec<Arc>,
+    leaps: Vec<(Loc, Loc)>,
     joins: Vec<Join>,
     /// Staves with words under them and all other marks above.
     sung: Vec<StaffId>,
@@ -374,7 +425,10 @@ impl Spans {
                 arcs.extend(slurs.map(|(from, to)| Arc { staff, voice, phrase, from, to }));
             }
         }
-        Spans { pins: hairpins(score, staves), shifts: shifts(score, staves), presses: presses(score, staves), arcs, joins: all, sung }
+        let mut parts: Vec<usize> = staves.iter().map(|s| s.part).collect();
+        parts.dedup();
+        let leaps = parts.into_iter().flat_map(|p| score.leaps(p)).collect();
+        Spans { pins: hairpins(score, staves), shifts: shifts(score, staves), presses: presses(score, staves), arcs, leaps, joins: all, sung }
     }
 }
 
@@ -407,6 +461,7 @@ impl Line<'_> {
             for voice in 0..VOICES {
                 self.slurs(row, voice, &xs, &spans.arcs, &mut out.slurs);
             }
+            self.leaps(row, &xs, &spans.leaps, &mut out);
             let first_mark = out.marks.len();
             let slurs = &out.slurs[first_slur..];
             let mut ornaments = Vec::new();
@@ -449,6 +504,12 @@ impl Line<'_> {
             }
             out.top.push(top);
             out.bottom.push(bottom);
+        }
+        for c in &out.crossings {
+            for (row, p) in c.rows.into_iter().zip(c.ends) {
+                out.top[row] = out.top[row].min(p.y - 1.0);
+                out.bottom[row] = out.bottom[row].max(p.y + 1.0);
+            }
         }
         self.over(&xs, &mut out);
         // All of this went as if nothing had been moved by hand, so that moving one mark leaves the
@@ -1073,7 +1134,7 @@ impl Line<'_> {
         let end = last.measure + last.eng.span;
         let find = |(measure, at): (usize, Frac)| {
             let u = self.unit_of(measure)?;
-            chords(u).find(|(_, c)| c.at == at).map(|(i, _)| (u, i))
+            chords(u).find(|(_, c)| c.at == at).map(|_| (u, at))
         };
         let mine = arcs.iter().filter(|a| (a.staff, a.voice) == (self.staves[row], voice));
         let drawn = out.len();
@@ -1081,8 +1142,60 @@ impl Line<'_> {
             let ends = [a.from, a.to].map(|m| if (first..end).contains(&m.0) { find(m).map(Some) } else { Some(None) });
             let [Some(from), Some(to)] = ends else { continue };
             let inner = if a.phrase { &out[drawn..] } else { &[] };
-            let s = self.slur(row, voice, from, to, xs, inner);
+            let s = self.slur(row, [voice; 2], from, to, xs, inner);
             out.extend(s);
+        }
+    }
+
+    /// Slurs from this staff to another voice, or what there is of them on this system.
+    fn leaps(&self, row: usize, xs: &[Vec<f32>], leaps: &[(Loc, Loc)], out: &mut Marks) {
+        let first = self.units[0].measure;
+        let last = &self.units[self.units.len() - 1];
+        let here = first..last.measure + last.eng.span;
+        let row_of = |l: &Loc| self.staves.iter().position(|s| *s == l.staff);
+        for (from, to) in leaps.iter().filter(|(a, b)| a.measure < here.end && b.measure >= here.start) {
+            let (Some(a), Some(b)) = (row_of(from), row_of(to)) else { continue };
+            let chord = |row: usize, l: &Loc| {
+                let u = self.unit_of(l.measure)?;
+                self.units[u].eng.staves[row].chords.iter().find(|c| (c.voice, c.at) == (l.voice, l.at)).map(|c| (u, c))
+            };
+            match (here.contains(&from.measure), here.contains(&to.measure)) {
+                (true, true) if a == b => {
+                    let (Some(f), Some(t)) = (chord(a, from), chord(a, to)) else { continue };
+                    if a == row {
+                        let s = self.slur(row, [from.voice, to.voice], Some((f.0, from.at)), Some((t.0, to.at)), xs, &[]);
+                        out.slurs.extend(s);
+                    }
+                }
+                (true, true) if a == row => {
+                    let (Some((u, f)), Some((v, t))) = (chord(a, from), chord(b, to)) else { continue };
+                    let Some(t) = t.sides().last() else { continue };
+                    let x = |u: usize, c: &Chord| self.x[u] + xs[u][c.col] + c.dx + HEAD * c.scale / 2.0;
+                    // Over, unless all stems point up and leave the room under them free.
+                    let over = !(f.up && t.up);
+                    let edge = |c: &Chord| if over { c.top() - 0.4 } else { c.bottom() + 0.4 };
+                    let ends = [pt(x(u, f), edge(f)), pt(x(v, t), edge(t))];
+                    let mut under = Vec::new();
+                    for (row, voice) in [(a, from.voice), (b, to.voice)] {
+                        for (u, unit) in self.units.iter().enumerate().take(v + 1).skip(u) {
+                            let chords = unit.eng.staves[row].chords.iter().filter(|c| c.voice == voice && !c.heads.is_empty());
+                            let places = chords.map(|c| pt(x(u, c), edge(c)));
+                            under.extend(places.filter(|p| p.x > ends[0].x && p.x < ends[1].x).map(|p| (row, p)));
+                        }
+                    }
+                    out.crossings.push(Crossing { rows: [a, b], ends, over, under });
+                }
+                (true, false) if a == row => {
+                    let start = chord(a, from).map(|c| (c.0, from.at));
+                    out.slurs.extend(start.and_then(|s| self.slur(row, [from.voice; 2], Some(s), None, xs, &[])));
+                }
+                (false, true) if b == row => {
+                    let end = chord(b, to).map(|c| (c.0, to.at));
+                    out.slurs.extend(end.and_then(|e| self.slur(row, [to.voice; 2], None, Some(e), xs, &[])));
+                }
+                (false, false) if a == row => out.slurs.extend(self.slur(row, [from.voice; 2], None, None, xs, &[])),
+                _ => {}
+            }
         }
     }
 
@@ -1124,27 +1237,36 @@ impl Line<'_> {
     fn slur(
         &self,
         row: usize,
-        voice: usize,
-        from: Option<(usize, usize)>,
-        to: Option<(usize, usize)>,
+        voices: [usize; 2],
+        from: Option<(usize, Frac)>,
+        to: Option<(usize, Frac)>,
         xs: &[Vec<f32>],
         inner: &[Slur],
     ) -> Option<Slur> {
-        let (a, b) = (from.unwrap_or((0, 0)), to.unwrap_or((self.units.len() - 1, usize::MAX)));
+        let end = self.units.len() - 1;
+        let (a, b) = (from.unwrap_or((0, Frac::ZERO)), to.unwrap_or((end, self.units[end].eng.len)));
         let mut under: Vec<(f32, &Chord)> = Vec::new();
+        // The chords at both ends.
+        let (mut f, mut l) = (None, None);
         let mut small: Vec<(f32, &Chord)> = Vec::new();
         for u in a.0..=b.0 {
-            for (i, c) in self.units[u].eng.staves[row].chords.iter().enumerate() {
-                if (u, i) >= a && (u, i) <= b && c.voice == voice && !c.heads.is_empty() {
+            for c in &self.units[u].eng.staves[row].chords {
+                if (u, c.at) >= a && (u, c.at) <= b && voices.contains(&c.voice) && !c.heads.is_empty() {
                     let place = |c: &'_ Chord| self.x[u] + xs[u][c.col] + c.dx + HEAD * c.scale / 2.0;
+                    if c.voice == voices[0] && (from.is_none() || (u, c.at) == a) {
+                        f = f.or(c.sides().next().map(|c| (place(c), c)));
+                    }
+                    if c.voice == voices[1] && (to.is_none() || (u, c.at) == b) {
+                        l = c.sides().last().map(|c| (place(c), c)).or(l);
+                    }
                     under.extend(c.sides().map(|c| (place(c), c)));
                     small.extend(c.graces.iter().map(|c| (place(c), c)));
                 }
             }
         }
-        let (f, l) = (under.first()?, under.last()?);
-        let both = self.units[a.0].eng.staves[row].chords.iter().any(|c| c.voice != voice);
-        let over = if both { goes_up(voice) } else { under.iter().any(|(_, c)| !c.up) };
+        let (f, l) = (f?, l?);
+        let both = self.units[a.0].eng.staves[row].chords.iter().any(|c| c.voice != voices[0]);
+        let over = if both { voices.into_iter().any(goes_up) } else { under.iter().any(|(_, c)| !c.up) };
         let edge = |c: &Chord| if over { c.top() - 0.4 } else { c.bottom() + 0.4 };
         let sign = if over { -1.0 } else { 1.0 };
         let start = if from.is_some() { pt(f.0, edge(f.1)) } else { pt(self.x[0] + self.units[0].eng.lead - 1.5, edge(f.1)) };
@@ -1156,27 +1278,17 @@ impl Line<'_> {
         };
         let (start, end) = (clear(start), clear(end));
         let arches: Vec<Pt> = inner.iter().flat_map(|s| (0..=8).map(|i| bezier(&s.curve, i as f32 / 8.0))).collect();
-        let w = end.x - start.x;
-        let mut h = (0.8 + w * 0.09).min(4.0);
-        let curve = |h: f32| {
-            [start, pt(start.x + w * 0.25, start.y + sign * h), pt(end.x - w * 0.25, end.y + sign * h), end]
-        };
         // Raise the arch until it clears every note beneath it.
-        while h < 12.0 {
-            let p = curve(h);
+        let curve = arch(start, end, over, |p, w| {
             let hits = under.iter().chain(&small).any(|(x, c)| {
-                let t = ((x - start.x) / w.max(0.1)).clamp(0.0, 1.0);
-                t > 0.02 && t < 0.98 && (bezier(&p, t).y - edge(c)) * sign < 0.0
+                let t = ((x - start.x) / w).clamp(0.0, 1.0);
+                t > 0.02 && t < 0.98 && (bezier(p, t).y - edge(c)) * sign < 0.0
             });
-            let hits = hits || arches.iter().filter(|q| q.x > start.x + 0.5 && q.x < end.x - 0.5).any(|q| {
-                (bezier(&p, (q.x - start.x) / w.max(0.1)).y - q.y) * sign < 0.6
-            });
-            if !hits {
-                break;
-            }
-            h += 0.4;
-        }
-        Some(Slur { row, curve: curve(h) })
+            hits || arches.iter().filter(|q| q.x > start.x + 0.5 && q.x < end.x - 0.5).any(|q| {
+                (bezier(p, (q.x - start.x) / w).y - q.y) * sign < 0.6
+            })
+        });
+        Some(Slur { row, curve })
     }
 }
 

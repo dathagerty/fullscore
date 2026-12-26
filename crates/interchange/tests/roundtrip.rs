@@ -248,6 +248,29 @@ fn time_signatures_survive_as_they_are_written() {
 }
 
 #[test]
+fn slurs_between_staves_and_voices_survive_the_trip() {
+    let mut doc = Document::new(Score::new("", vec![instrument("piano").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let on = |staff, voice, measure, q| Loc { staff: StaffId { part: 0, staff }, measure, voice, at: Frac::new(q, 4) };
+    let spots = [on(0, 0, 0, 0), on(1, 0, 0, 2), on(0, 1, 1, 0), on(1, 0, 1, 3), on(0, 0, 1, 3)];
+    for l in spots {
+        doc.edit(|t| t.enter(l, Dur::new(Base::Quarter), &[Pitch::new(Step::C, 0, 5 - l.staff.staff as i8 * 2 - l.voice as i8)]));
+    }
+    let slurs = [(spots[0], spots[1]), (spots[0], spots[2]), (spots[2], spots[4]), (spots[1], spots[4])];
+    for (a, b) in slurs {
+        assert!(doc.edit(|t| t.toggle_leap(a, b)));
+    }
+    let i = back(doc.score());
+    assert_eq!(i.lost, Vec::<String>::new());
+    let sorted = |s: &Score| {
+        let mut all = s.leaps(0);
+        all.sort_by_key(|(a, b)| (a.measure, a.at, a.staff, a.voice, b.measure, b.at, b.staff, b.voice));
+        all
+    };
+    assert_eq!(sorted(&i.score), sorted(doc.score()));
+    assert_eq!(sorted(doc.score()).len(), 4);
+}
+
+#[test]
 fn only_accidentals_that_are_not_needed_are_reminders() {
     let sharp = "<note><pitch><step>F</step><alter>1</alter><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><accidental>sharp</accidental></note>";
     let more = [note("F", 2, "quarter", "<accidental>natural</accidental>"), note("G", 2, "quarter", "<accidental>natural</accidental>"), note("A", 2, "quarter", "<accidental parentheses=\"yes\">natural</accidental>")];

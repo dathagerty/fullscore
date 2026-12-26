@@ -199,6 +199,9 @@ struct Marks {
 /// A measure and how far into it.
 type Moment = (usize, Frac);
 
+/// What the file calls each voice of a staff in a measure.
+type Slots = BTreeMap<(usize, usize), [Option<String>; VOICES]>;
+
 /// Where a note is, for pairing up slurs.
 type Spot = (usize, Frac, usize, String);
 
@@ -657,12 +660,13 @@ impl<'a> Reader<'a> {
         slurs.open.iter().for_each(|_| self.lose("slurs without an end"));
         slurs.ends.iter().for_each(|_| self.lose("slurs without a start"));
         let slurs = self.attach_graces(slurs, &mut bars);
-        self.keep_slurs(slurs, &mut bars);
+        let leaps = self.keep_slurs(slurs, &mut bars);
         marks.wedges.iter().for_each(|_| self.lose("hairpins without an end"));
         marks.pedal.iter().for_each(|_| self.lose("pedal marks without an end"));
         marks.shifts.iter().for_each(|_| self.lose("octave lines without an end (the notes are at true pitch)"));
         self.settle_hairpins(part, score);
-        self.voices(part, bars, marks.dynamics, score);
+        let slots = self.voices(part, bars, marks.dynamics, score);
+        self.keep_leaps(part, leaps, &slots, score);
         needed_signs(part, score);
         // Words that only say what is shown for every change of instrument.
         let Part { changes, staves, .. } = &mut score.parts[part];
@@ -1501,7 +1505,8 @@ impl<'a> Reader<'a> {
     }
 
     /// The model has one slur at a time in each voice, so of overlapping ones the longest stays.
-    fn keep_slurs(&mut self, mut slurs: Vec<(Spot, Spot)>, bars: &mut [BTreeMap<(usize, String), Vec<Raw>>]) {
+    fn keep_slurs(&mut self, mut slurs: Vec<(Spot, Spot)>, bars: &mut [BTreeMap<(usize, String), Vec<Raw>>]) -> Vec<(Spot, Spot)> {
+        let mut leaps = Vec::new();
         slurs.sort_by(|a, b| {
             let voice = |s: &Spot| (s.2, s.3.clone(), s.0, s.1);
             voice(&a.0).cmp(&voice(&b.0)).then((b.1.0, b.1.1).cmp(&(a.1.0, a.1.1)))
@@ -1514,7 +1519,7 @@ impl<'a> Reader<'a> {
         let time = |s: &Spot| (s.0, s.1);
         for (i, (from, to)) in slurs.iter().enumerate() {
             if voice(from) != voice(to) {
-                self.lose("slurs from one voice to another");
+                leaps.push((from.clone(), to.clone()));
                 continue;
             }
             // One that lies over others is best made a phrase mark.
@@ -1534,6 +1539,33 @@ impl<'a> Reader<'a> {
             }
             last[usize::from(phrase)] = Some(to.clone());
         }
+        leaps
+    }
+
+    /// Puts slurs between voices on their first notes, once it is known where each voice went.
+    fn keep_leaps(&mut self, part: usize, leaps: Vec<(Spot, Spot)>, slots: &Slots, score: &mut Score) {
+        let place = |(measure, at, staff, name): &Spot| {
+            let voice = slots.get(&(*measure, *staff))?.iter().position(|s| s.as_ref() == Some(name))?;
+            Some(Loc { staff: StaffId { part, staff: *staff }, measure: *measure, voice, at: *at })
+        };
+        for (from, to) in &leaps {
+            let (Some(from), Some(to)) = (place(from), place(to)) else {
+                self.lose("slurs from one voice to another");
+                continue;
+            };
+            let len = score.between((from.measure, from.at), (to.measure, to.at));
+            let events = &mut score.parts[part].staves[from.staff.staff].measures[from.measure].voices[from.voice];
+            let mut at = Frac::ZERO;
+            let first = events.iter_mut().find(|e| {
+                let here = at;
+                at += e.dur.len();
+                here == from.at && !e.is_rest() && e.leaps.len() < MOST_LEAPS
+            });
+            match first.filter(|_| len > Frac::ZERO) {
+                Some(e) => e.leaps.push(Leap { staff: to.staff.staff, voice: to.voice, len }),
+                None => self.lose("slurs from one voice to another"),
+            }
+        }
     }
 
     /// Fits the notes of each staff into two voices that fill their measures.
@@ -1543,7 +1575,8 @@ impl<'a> Reader<'a> {
         bars: Vec<BTreeMap<(usize, String), Vec<Raw>>>,
         marks: Vec<Loud>,
         score: &mut Score,
-    ) {
+    ) -> Slots {
+        let mut all = Slots::new();
         let order = |v: &String| (v.parse::<u32>().unwrap_or(u32::MAX), v.clone());
         let mut names: BTreeMap<usize, BTreeSet<(u32, String)>> = BTreeMap::new();
         for (staff, voice) in bars.iter().flat_map(|b| b.keys()) {
@@ -1608,7 +1641,9 @@ impl<'a> Reader<'a> {
                     None => self.mark((m, *moment), StaffId { part, staff: *staff }, DirectionKind::Dynamic(*d), score),
                 }
             }
+            all.extend(taken.into_iter().map(|(staff, slots)| ((m, staff), slots)));
         }
+        all
     }
 
     /// Turns loose notes into events that exactly fill a measure, adding rests in the gaps.

@@ -4,7 +4,7 @@
 //! one-pixel transparent fringe along every edge in place of multisampling.
 
 use eframe::egui::{Color32, Mesh, Pos2, Vec2, epaint::Vertex, epaint::WHITE_UV, pos2, vec2};
-use engrave::{Face, Item, Pt, Scene, Seg, Shape, bezier, glyph, lens};
+use engrave::{Face, Item, Pt, Scene, Seg, Shape, bezier, glyph, lens, across};
 use lyon_tessellation as lyon;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -142,13 +142,18 @@ fn curve(p: &[Pt; 4], thickness: f32, cam: Camera, pixel: f32, color: Color32, m
     for i in 0..=n {
         let t = i as f32 / n as f32;
         let (top, bottom) = (cam.to_screen(bezier(&a, t)), cam.to_screen(bezier(&b, t)));
-        let slack = vec2(0.0, (half - (bottom.y - top.y) / 2.0).max(0.0));
+        // Square to the way it goes here: down, where it goes right.
+        let way = across(bezier(p, (t - 0.02).max(0.0)), bezier(p, (t + 0.02).min(1.0)));
+        let down = vec2(way.x, way.y);
+        let wide = |top: Pos2, bottom: Pos2| (bottom - top).dot(down);
+        let slack = down * (half - wide(top, bottom) / 2.0).max(0.0);
         let (top, bottom) = (top - slack, bottom + slack);
+        let inside = down * half.min(wide(top, bottom) / 2.0);
         mesh.vertices.extend([
-            vertex(top - vec2(0.0, half), Color32::TRANSPARENT),
-            vertex(top + vec2(0.0, half.min((bottom.y - top.y) / 2.0)), color),
-            vertex(bottom - vec2(0.0, half.min((bottom.y - top.y) / 2.0)), color),
-            vertex(bottom + vec2(0.0, half), Color32::TRANSPARENT),
+            vertex(top - down * half, Color32::TRANSPARENT),
+            vertex(top + inside, color),
+            vertex(bottom - inside, color),
+            vertex(bottom + down * half, Color32::TRANSPARENT),
         ]);
     }
     for i in 0..n as u32 {

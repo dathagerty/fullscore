@@ -133,6 +133,13 @@ impl Layout {
             let p = l.curve.map(|p| pt(p.x, p.y + s.staff_y[l.row]));
             out.push(Shape::Curve { p, thickness: 0.22 }, None);
         }
+        for c in s.marks.crossings.iter() {
+            let p = c.curve(|row| s.staff_y[row]);
+            let (y0, y1) = p.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+            if p[3].x >= clip.min.x && p[0].x <= clip.max.x && y1 >= clip.min.y && y0 <= clip.max.y {
+                out.push(Shape::Curve { p, thickness: 0.22 }, None);
+            }
+        }
         for b in s.marks.brackets.iter().filter(|b| seen(0, b.x0, b.x1)) {
             let y = s.staff_y[0] + b.y;
             out.hline(b.x0, b.x1, y, THIN_BAR, None);

@@ -14,6 +14,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Touch entry: press the staff, slide to the pitch under a magnifier, lift to write. A second finger cancels and pans or
   pinches instead.
 - Keyboard and on-screen piano entry. Up to four voices per staff, chords, ties, slurs and phrase marks over them, any tuplet, dynamics, articulations.
+- Slurs between the staves of a piano or harp, and between voices.
 - Octave lines (8va, 8vb, 15ma, 15mb), which move notes on the page and never change how they sound.
 - Dynamics, hairpins, words and other marks find places of their own, clear of the notes and each other. Any of them can be dragged elsewhere,
   in the score and the part apart.

@@ -89,8 +89,9 @@ pub fn to_musicxml(s: &Score) -> String {
     let whole = marks.chain(ends).chain(clefs).chain(tempos).chain(over).fold(whole, grid);
     for (i, p) in s.parts.iter().enumerate() {
         x.open(&format!("part id=\"P{}\"", i + 1));
+        let leaps = s.leaps(i);
         for m in 0..s.measures.len() {
-            measure(s, i, p, m, whole, &lines, &mut x);
+            measure(s, i, p, m, whole, &lines, &leaps, &mut x);
         }
         x.close("part");
     }
@@ -261,7 +262,8 @@ fn clef(c: Clef, staff: Option<usize>, x: &mut Xml) {
     x.close("clef");
 }
 
-fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair], x: &mut Xml) {
+#[allow(clippy::too_many_arguments)]
+fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair], leaps: &[(Loc, Loc)], x: &mut Xml) {
     let info = &s.measures[m];
     let units = |f: Frac| f.num() * whole / f.den();
     let implicit = if info.actual.is_some() { " implicit=\"yes\"" } else { "" };
@@ -423,6 +425,10 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
                 let edge = Edge {
                     start: groups.iter().any(|(r, _)| r.start == i),
                     stop: groups.iter().any(|(r, _)| r.end == i + 1),
+                    leaps: leaps.iter().enumerate().flat_map(|(n, l)| {
+                        let number = LEAPS + n % 4;
+                        [(l.1 == loc).then_some((number, false)), (l.0 == loc).then_some((number, true))]
+                    }).flatten().collect(),
                 };
                 clefs.extract_if(.., |c| c.at == loc.at).for_each(|c| change(c, x));
                 mark_until(loc.at, loc.at + e.dur.len(), x);
@@ -549,7 +555,12 @@ const SPEED: u8 = 9;
 struct Edge {
     start: bool,
     stop: bool,
+    /// Slurs to and from other voices, by number, and whether they start here.
+    leaps: Vec<(usize, bool)>,
 }
+
+/// The numbers of slurs between voices are after those of all others.
+const LEAPS: usize = 3 * VOICES + 1;
 
 #[allow(clippy::too_many_arguments)]
 fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: usize, staff: Option<usize>, edge: Edge, x: &mut Xml) {
@@ -624,7 +635,8 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             phrase_end: e.phrase_end && second == pair,
             ..Event::rest(e.dur)
         };
-        let edge = Edge { start: edge.start && !second, stop: edge.stop && second == pair };
+        let leaps = edge.leaps.iter().copied().filter(|(_, starts)| if *starts { !second } else { second == pair }).collect();
+        let edge = Edge { start: edge.start && !second, stop: edge.stop && second == pair, leaps };
         // A slur from the graces before ends on the first note, and one to those after starts on the last.
         let graced = first && (e.before.slur && !second || e.after.slur && second == pair);
         let gliss_out = if second == pair { slid(e, s.next_event(loc).map(|n| n.1), i, second) } else { None };
@@ -638,7 +650,7 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         let trill = trill.flatten().filter(|t| t.0 || t.1);
         let spread = e.arpeggio.is_some() && !second;
         let marked = graced || slides || spread || trill.is_some() || first
-            && (!shown.artics.is_empty() || shown.slur_start || shown.slur_end || shown.phrase_start || shown.phrase_end || edge.start || edge.stop || e.tremolo > 0);
+            && (!shown.artics.is_empty() || shown.slur_start || shown.slur_end || shown.phrase_start || shown.phrase_end || edge.start || edge.stop || !edge.leaps.is_empty() || e.tremolo > 0);
         if stop || start || marked {
             x.open("notations");
             if stop {
@@ -885,6 +897,9 @@ fn notations(e: &Event, voice: usize, edge: &Edge, x: &mut Xml) {
         for kind in [end.then_some("stop"), start.then_some("start")].into_iter().flatten() {
             x.line(&format!("<slur type=\"{kind}\" number=\"{number}\"/>"));
         }
+    }
+    for (number, starts) in &edge.leaps {
+        x.line(&format!("<slur type=\"{}\" number=\"{number}\"/>", if *starts { "start" } else { "stop" }));
     }
     if edge.start {
         x.line("<tuplet type=\"start\"/>");

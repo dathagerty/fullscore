@@ -48,6 +48,9 @@ pub struct Editor {
     pub grace: bool,
     /// The next selection extends the current one, as if shift were held.
     pub extend: bool,
+    /// The two notes that were chosen, in order, where selecting from one to the other, in another
+    /// voice, took in whole measures.
+    pair: Option<(Selection, Loc, Loc)>,
     /// Accidental for the next note only.
     pub accidental: Option<i8>,
     pub notice: Option<String>,
@@ -105,6 +108,7 @@ impl Editor {
             struck: vec![],
             grace: false,
             extend: false,
+            pair: None,
             accidental: None,
             notice: None,
             sounded: None,
@@ -746,7 +750,10 @@ impl Editor {
                 Selection::Span { from, to }
             }
             Some(s) if extend => {
-                Selection::Measures { from: (s.staff, s.measure), to: (e.loc.staff, e.loc.measure) }
+                let all = Selection::Measures { from: (s.staff, s.measure), to: (e.loc.staff, e.loc.measure) };
+                let ordered = (s.measure, s.at) <= (e.loc.measure, e.loc.at);
+                self.pair = Some(if ordered { (all, s, e.loc) } else { (all, e.loc, s) });
+                all
             }
             _ => {
                 if let Some(ev) = self.score().event(e.loc) {
@@ -1268,6 +1275,12 @@ impl Editor {
         if matches!(self.selection, Selection::Note(Elem { grace: Some(_), .. })) {
             return self.change_graces(|g| g.slur = !g.slur);
         }
+        if let Some((_, from, to)) = self.pair.filter(|p| p.0 == self.selection) {
+            if !self.edit(|t| t.toggle_leap(from, to)) {
+                self.notice = Some("A slur between voices needs one note after another, of the same player.".into());
+            }
+            return;
+        }
         let (from, to) = match self.selection {
             Selection::Span { from, to } => (from, to),
             Selection::Note(e) => match self.score().next_event(e.loc) {
@@ -1275,7 +1288,7 @@ impl Editor {
                 None => return,
             },
             _ => {
-                self.notice = Some("Select two notes in one voice to slur them.".into());
+                self.notice = Some("Select a note, choose Extend, and then the note to slur it to.".into());
                 return;
             }
         };
@@ -2014,6 +2027,31 @@ mod tests {
         assert_eq!(heard(&mut e), None);
         e.octave(1);
         assert!(heard(&mut e).unwrap().1.contains(' '), "the first chord of those moved");
+    }
+
+    #[test]
+    fn a_slur_joins_two_notes_chosen_on_two_staves() {
+        let mut e = Editor::new(Score::new("", vec![instrument("piano").unwrap(), instrument("violin").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+        let at = |part, staff, q| Loc { staff: StaffId { part, staff }, measure: 0, voice: 0, at: Frac::new(q, 4) };
+        let c = |octave| Pitch::new(Step::C, 0, octave);
+        for (l, p) in [(at(0, 1, 0), c(3)), (at(0, 0, 2), c(5)), (at(1, 0, 3), c(5))] {
+            e.edit(|t| t.enter(l, Dur::new(Base::Quarter), &[p]));
+        }
+        let choose = |e: &mut Editor, a: Loc, b: Loc| {
+            e.selection = Selection::None;
+            e.select(Elem::new(a, None), false);
+            e.select(Elem::new(b, None), true);
+            e.slur();
+        };
+        // In either order, and again to take it off.
+        choose(&mut e, at(0, 0, 2), at(0, 1, 0));
+        assert_eq!(e.score().leaps(0), [(at(0, 1, 0), at(0, 0, 2))]);
+        e.slur();
+        assert_eq!(e.score().leaps(0), []);
+        // Not to another player.
+        choose(&mut e, at(0, 0, 2), at(1, 0, 3));
+        assert_eq!(e.score().leaps(0), []);
+        assert!(e.notice.is_some());
     }
 
     #[test]

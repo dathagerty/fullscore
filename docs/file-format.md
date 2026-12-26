@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 16,
+  "version": 17,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -45,8 +45,8 @@ have two. Version 12 added
 to `directions`, and `pages`. Version 14 added `pedal` to `directions`, and
 `cue` to a staff's measures. Version 15 added `above` to
 `directions`. Version 16 added `moved` to
-`directions`, `dynamic_moved` to events, `look` and `groups` to `time`, `reminder` to
-notes, and `remind` to `style`. Older files are valid version 16 files.
+`directions`, `dynamic_moved` to events, and `look` and `groups` to `time`. Version 17 added `reminder` to
+notes, `leaps` to events, and `remind` to `style`. Older files are valid version 17 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -139,6 +139,7 @@ the second and fourth down. An event has:
 | `notes` | Its pitches, lowest first. None means a rest. |
 | `artics` | Any of `staccato`, `tenuto`, `accent`, `marcato`, `fermata`, `harmonic`, `up-bow`, `down-bow`, `breath`. A breath follows the note. |
 | `dynamic` | `n` (nothing), `pppp` to `ffff`, `fp`, `sfp`, `sf`, `sfz`, `sffz`, `fz`, `rf` or `rfz`, taking effect here. |
+| `leaps` | Slurs from here to a note in another voice or on another staff of the part. Each has that `staff` and `voice`, both counted from 0, and `len`, how long after this note that one starts. |
 | `dynamic_moved` | How far that dynamic was moved by hand: see `moved` under `directions`. |
 | `slur_start`, `slur_end` | A slur starts or ends here. |
 | `phrase_start`, `phrase_end` | A second slur that lies over or across the others, such as a phrase mark, starts or ends here. |

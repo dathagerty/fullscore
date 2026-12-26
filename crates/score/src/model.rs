@@ -732,6 +732,9 @@ pub struct Event {
     pub phrase_start: bool,
     #[serde(default, skip_serializing_if = "is_default")]
     pub phrase_end: bool,
+    /// Slurs from here to other voices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaps: Vec<Leap>,
     /// Tremolo strokes, on top of any flags or beams.
     #[serde(default, skip_serializing_if = "is_default")]
     pub tremolo: u8,
@@ -769,6 +772,7 @@ impl Event {
             artics: vec![],
             dynamic: None,
             dynamic_moved: Moved::default(),
+            leaps: vec![],
             slur_start: false,
             slur_end: false,
             phrase_start: false,
@@ -839,6 +843,19 @@ impl Event {
 pub(crate) fn sort_notes(notes: &mut [Note]) {
     notes.sort_by_key(|n| (n.pitch.diatonic(), n.pitch.alter));
 }
+
+/// A slur to a note in another voice, or on another staff of the part.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Leap {
+    /// Which staff of the part.
+    pub staff: usize,
+    pub voice: usize,
+    /// How long after the start of the first note the last one starts, or is held.
+    pub len: Frac,
+}
+
+/// Most of those that can start on one note.
+pub const MOST_LEAPS: usize = 4;
 
 /// Most tremolo strokes that can be written.
 pub const MAX_STROKES: u8 = 5;
@@ -930,6 +947,50 @@ impl Score {
             }
         }
         out
+    }
+    /// The slurs of a part from one voice to another, by the notes at both ends.
+    pub fn leaps(&self, part: usize) -> Vec<(Loc, Loc)> {
+        let mut out = Vec::new();
+        for staff in (0..self.parts[part].staves.len()).map(|staff| StaffId { part, staff }) {
+            for (measure, m) in self.parts[part].staves[staff.staff].measures.iter().enumerate() {
+                for (voice, events) in m.voices.iter().enumerate() {
+                    for (at, e) in with_onsets(events).filter(|(_, e)| !e.leaps.is_empty()) {
+                        let from = Loc { staff, measure, voice, at };
+                        out.extend(e.leaps.iter().filter_map(|l| Some((from, self.leaps_to(from, *l)?))));
+                    }
+                }
+            }
+        }
+        out
+    }
+    /// The note a slur to another voice ends on, if there still is one: the last that has started by then.
+    pub fn leaps_to(&self, from: Loc, leap: Leap) -> Option<Loc> {
+        let staff = StaffId { staff: leap.staff, ..from.staff };
+        if leap.voice >= VOICES || leap.staff >= self.parts[staff.part].staves.len() {
+            return None;
+        }
+        let (mut measure, mut at) = (from.measure, from.at + leap.len);
+        while at >= self.measures[measure].len() && measure + 1 < self.measures.len() {
+            at = at - self.measures[measure].len();
+            measure += 1;
+        }
+        // Just after that moment, so that what starts there is found.
+        let last = with_onsets(self.voice(staff, measure, leap.voice)).take_while(|(t, _)| *t <= at).last();
+        let place = Loc { staff, measure, voice: leap.voice, at: last.map_or(Frac::ZERO, |l| l.0) };
+        let mut found = match last {
+            Some((_, e)) => Some((place, e)),
+            None => self.previous_event(place),
+        };
+        while let Some((l, e)) = found {
+            if (l.measure, l.at) <= (from.measure, from.at) {
+                return None;
+            }
+            if !e.is_rest() {
+                return Some(l);
+            }
+            found = self.previous_event(l);
+        }
+        None
     }
     /// The event before the one at `loc` in the same voice, crossing barlines.
     pub fn previous_event(&self, loc: Loc) -> Option<(Loc, &Event)> {

@@ -66,6 +66,7 @@ fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
             p.slur_end &= last;
             p.phrase_start &= first;
             p.phrase_end &= last;
+            p.leaps.retain(|_| first);
             p.artics.retain(|a| if a.ends() { last } else { first });
             p.gliss &= last;
             if !first {
@@ -604,6 +605,28 @@ impl Tx<'_> {
         true
     }
 
+    /// Slurs a note to a later one in another voice or on another staff of its part, or removes
+    /// that slur.
+    pub fn toggle_leap(&mut self, from: Loc, to: Loc) -> bool {
+        let sounding = |l: Loc| self.score.event(l).is_some_and(|e| !e.is_rest());
+        let ordered = (from.measure, from.at) < (to.measure, to.at);
+        let apart = (from.staff.staff, from.voice) != (to.staff.staff, to.voice);
+        if from.staff.part != to.staff.part || !apart || !ordered || !sounding(from) || !sounding(to) {
+            return false;
+        }
+        let len = self.score.between((from.measure, from.at), (to.measure, to.at));
+        let there: Vec<Leap> = self.score.event(from).map(|e| e.leaps.clone()).unwrap_or_default();
+        let kept: Vec<Leap> = there.iter().copied().filter(|l| self.score.leaps_to(from, *l) != Some(to)).collect();
+        let new = kept.len() == there.len();
+        if new && kept.len() == MOST_LEAPS {
+            return false;
+        }
+        self.modify(from, |e| {
+            e.leaps = kept;
+            e.leaps.extend(new.then_some(Leap { staff: to.staff.staff, voice: to.voice, len }));
+        })
+    }
+
     /// Draws or takes away one slur. Ends in between that belong to none are cleared, or they
     /// would become its own.
     fn set_slur(&mut self, (from, to): (Loc, Loc), phrase: bool, on: bool) {
@@ -998,6 +1021,21 @@ impl Tx<'_> {
                     }
                 }
                 self.set_directions(staff, m, all);
+                for voice in 0..VOICES {
+                    let mut events = self.score.voice(staff, m, voice).to_vec();
+                    if events.iter().all(|e| e.leaps.is_empty()) {
+                        continue;
+                    }
+                    let mut at = Frac::ZERO;
+                    for e in &mut events {
+                        let before = self.score.between((m, at), (measure, Frac::ZERO));
+                        for l in e.leaps.iter_mut().filter(|l| l.len >= before) {
+                            l.len += change(l.len - before);
+                        }
+                        at += e.dur.len();
+                    }
+                    self.apply(Op::Voice { staff, measure: m, voice, events });
+                }
             }
         }
     }
@@ -1292,6 +1330,7 @@ fn strip(e: &mut Event) {
     e.artics.clear();
     e.slur_start = false;
     e.slur_end = false;
+    e.leaps.clear();
     e.phrase_start = false;
     e.phrase_end = false;
     e.tremolo = 0;

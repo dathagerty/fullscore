@@ -788,7 +788,7 @@ impl App {
             if tool(ui, "Tie", false, any).on_hover_text("Tie to the next note (T)").clicked() {
                 self.ed.tie();
             }
-            if tool(ui, "Slur", false, any).on_hover_text("Slur the selected notes (S)").clicked() {
+            if tool(ui, "Slur", false, any).on_hover_text("Slur the selected notes (S). To slur to another staff or voice, choose a note, Extend, and the other note.").clicked() {
                 self.ed.slur();
             }
             for (a, ch, name) in [

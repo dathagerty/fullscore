@@ -498,6 +498,8 @@ fn slurred(line: &[Placed]) -> Vec<bool> {
             }
         }
     }
+    // The way to another voice begins like any other slur.
+    line.iter().zip(&mut out).filter(|(p, _)| !p.e.leaps.is_empty()).for_each(|(_, o)| *o = true);
     out
 }
 
