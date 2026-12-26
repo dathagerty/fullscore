@@ -6,7 +6,7 @@ use crate::playback::Playhead;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Ui, pos2, vec2};
 use engrave::{Layout, Pt, Scene};
-use score::{Base, Dur, Frac, Head, Loc, Pitch, Score, Tuplet};
+use score::{Base, Dur, Frac, Head, Loc, Pitch, Score, Tuplet, Turn};
 use std::sync::Arc;
 
 /// Width of the frozen instrument names, in points.
@@ -180,6 +180,21 @@ impl Canvas {
         }
         if let Some((_, mesh)) = &self.mesh {
             painter.add(Shape::Mesh(mesh.clone()));
+        }
+
+        // Breaks that were asked for, which aren't printed.
+        for (at, turn) in ed.layout(width).turns() {
+            let c = cam.to_screen(at) + vec2(3.0, -2.0) * cam.zoom.min(12.0);
+            let k = cam.zoom.clamp(3.0, 12.0) * 0.8;
+            let arrow = [vec2(1.0, -1.0), vec2(1.0, 0.4), vec2(-1.0, 0.4)].map(|v| c + v * k).to_vec();
+            let head = [vec2(-0.4, -0.2), vec2(-1.0, 0.4), vec2(-0.4, 1.0)].map(|v| c + v * k).to_vec();
+            for line in [arrow, head] {
+                painter.add(Shape::line(line, (1.5, theme::ACCENT)));
+            }
+            if turn == Turn::Page {
+                let sheet = Rect::from_center_size(c, vec2(3.4, 4.0) * k);
+                painter.rect_stroke(sheet, 2.0, (1.5, theme::ACCENT), egui::StrokeKind::Middle);
+            }
         }
 
         if ed.writing {

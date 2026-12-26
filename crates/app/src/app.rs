@@ -79,6 +79,8 @@ enum Dialog {
     Tempo { measure: usize, at: Frac, text: String, quarters: f32 },
     /// A gradual change of tempo, or the end of it: where, and whether one is there.
     Pace { measure: usize, at: Frac, len: Frac, text: String, way: PaceWords, to: Option<f32>, old: bool },
+    /// Paper for the full score or one part, and whether every part is to have the same.
+    Pages { part: Option<usize>, pages: Pages, all: bool },
     /// Words for the selection: whether they are expression, and what they say.
     Words { expression: bool, text: String },
     /// The chord symbol at a place, as it is read there.
@@ -307,7 +309,7 @@ impl App {
         // A phone on its side has room for little more.
         let wide = ui.available_width() >= 800.0;
         ui.horizontal_centered(|ui| {
-            ui.menu_button(RichText::new("☰").size(20.0), |ui| self.file_menu(ui)).response.named("Score menu");
+            ui.menu_button(RichText::new("☰").size(20.0), |ui| tall(ui, |ui| self.file_menu(ui))).response.named("Score menu");
             self.play_button(ui);
             if !phone {
                 ui.menu_button("⏷", |ui| self.sound_menu(ui)).response.named("How to play it");
@@ -541,6 +543,10 @@ impl App {
         let mut pages = self.ed.paper == Paper::Pages;
         if ui.checkbox(&mut pages, "Show pages").changed() {
             self.set_paper(if pages { Paper::Pages } else { Paper::Scroll });
+        }
+        if ui.button("Page setup…").on_hover_text("Paper and staff size").clicked() {
+            let part = self.ed.view.part();
+            self.dialog = Dialog::Pages { part, pages: self.ed.score().pages(part), all: false };
         }
         let mut style = self.ed.score().style;
         let tip = "On pages and in the PDF, leave out instruments that rest for a whole system. The first system shows them all.";
@@ -861,6 +867,24 @@ impl App {
         }
     }
 
+    /// Where pages go on to a new line or page.
+    fn turn_menu(&mut self, ui: &mut Ui, measure: usize) {
+        let part = self.ed.view.part();
+        let who = part.map_or("the full score".into(), |p| self.ed.score().parts[p].instrument.name.clone());
+        ui.label(RichText::new(format!("After measure {}, for {who}", measure + 1)).small().color(theme::FAINT));
+        let now = self.ed.score().turn(part, measure);
+        for (turn, name, says) in [(Turn::Line, "New line", "a new line"), (Turn::Page, "New page", "a new page")] {
+            if ui.selectable_label(now == Some(turn), name).clicked() {
+                let set = (now != Some(turn)).then_some(turn);
+                self.ed.edit(|t| t.set_turn(part, measure, set));
+                if set.is_some() && self.ed.paper == Paper::Scroll {
+                    self.ed.notice = Some(format!("Pages and the PDF now start {says} after measure {}.", measure + 1));
+                }
+                ui.close();
+            }
+        }
+    }
+
     fn chord_symbols(&mut self) {
         if let Some(at) = self.ed.chord_place() {
             self.dialog = Dialog::Chord { at, text: self.ed.chord_at(at) };
@@ -1094,6 +1118,7 @@ impl App {
         let last = self.ed.block().map_or(m, |b| b.1.end - 1);
         ui.menu_button("Repeats and endings", |ui| tall(ui, |ui| self.repeat_menu(ui, m..last + 1)));
         ui.menu_button("Segno, coda and Fine", |ui| tall(ui, |ui| self.jump_menu(ui, m, last)));
+        ui.menu_button("Line and page breaks", |ui| self.turn_menu(ui, last));
         ui.menu_button("Barline", |ui| {
             for (b, name) in [(Barline::Single, "Single"), (Barline::Double, "Double"), (Barline::Final, "Final")] {
                 if ui.selectable_label(self.ed.score().measures[last].barline == b, name).clicked() {
@@ -1269,6 +1294,8 @@ impl App {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         let mut open = true;
+        // Whether to go and see what became of the pages.
+        let mut shown = false;
         let mut dialog = std::mem::take(&mut self.dialog);
         let title = match &dialog {
             Dialog::None => return,
@@ -1281,6 +1308,7 @@ impl App {
             Dialog::Header(_) => "Title and composer",
             Dialog::Tempo { .. } => "Tempo",
             Dialog::Pace { .. } => "Change of tempo",
+            Dialog::Pages { .. } => "Page setup",
             Dialog::Words { .. } => "Text",
             Dialog::Chord { .. } => "Chord symbol",
             Dialog::Lost(_) => "Some markings were left out",
@@ -1440,6 +1468,46 @@ impl App {
                         open = false;
                     }
                 }
+                Dialog::Pages { part, pages, all } => {
+                    let who = part.map_or("The full score".into(), |p| format!("Part for {}", self.ed.score().parts[p].instrument.name));
+                    ui.label(RichText::new(who).color(theme::FAINT));
+                    ui.add_space(4.0);
+                    ScrollArea::vertical().max_height(ctx.content_rect().height() - 190.0).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut pages.paper, None, "Automatic").on_hover_text("A4, or A3 for more than 14 staves");
+                            for p in PaperSize::ALL {
+                                ui.selectable_value(&mut pages.paper, Some(p), p.name());
+                            }
+                        });
+                        ui.checkbox(&mut pages.landscape, "Landscape");
+                        ui.horizontal(|ui| {
+                            let usual = if part.is_some() { 7.0 } else { 5.0 };
+                            let mut set = pages.staff.is_some();
+                            if ui.checkbox(&mut set, "Staff height").on_hover_text("Otherwise as large as is usual and fits").changed() {
+                                pages.staff = set.then_some(usual);
+                            }
+                            let mut mm = pages.staff.unwrap_or(usual);
+                            let drag = egui::DragValue::new(&mut mm).range(Pages::SMALLEST..=Pages::LARGEST).speed(0.05).fixed_decimals(1).suffix(" mm");
+                            if ui.add_enabled(set, drag).changed() {
+                                pages.staff = Some(mm);
+                            }
+                        });
+                        if part.is_some() {
+                            ui.checkbox(all, "The same for every part");
+                        }
+                    });
+                    if let Some(ok) = confirm(ui, "Apply") {
+                        if ok {
+                            let parts = if *all { 0..self.ed.score().parts.len() } else { 0..0 };
+                            self.ed.edit(|t| {
+                                t.set_pages(*part, *pages);
+                                parts.for_each(|p| t.set_pages(Some(p), *pages));
+                            });
+                            shown = true;
+                        }
+                        open = false;
+                    }
+                }
                 Dialog::Pace { measure, at, len, text, way, to, old } => {
                     let most = ctx.content_rect().height() - if *old { 190.0 } else { 150.0 };
                     ScrollArea::vertical().max_height(most).show(ui, |ui| {
@@ -1493,6 +1561,9 @@ impl App {
                 }
             }
         });
+        if shown {
+            self.set_paper(Paper::Pages);
+        }
         // A dialog is centred by the size it had before. Without another look it would stay off centre
         // and jump away from the next tap.
         let (id, size) = (egui::Id::unique("dialog size"), modal.response.rect.size());

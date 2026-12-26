@@ -8,7 +8,7 @@ const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
 /// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing;
 /// 7 added clef changes inside a measure; 8 added lyrics, and notes
-/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`.
+/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`, `pages` and `turn`.
 const VERSION: u32 = 13;
 
 #[derive(Serialize)]
@@ -133,6 +133,9 @@ impl Score {
             if !m.ending.is_sorted_by(|a, b| a < b) || !m.ending.iter().all(|n| (1..=MOST_TIMES).contains(n)) {
                 return Err(format!("measure {} has an impossible ending", i + 1));
             }
+        }
+        if !self.style.pages.check() || !self.parts.iter().all(|p| p.pages.check()) {
+            return Err("staves are to be printed impossibly large or small".into());
         }
         for p in &self.parts {
             let name = &p.instrument.name;

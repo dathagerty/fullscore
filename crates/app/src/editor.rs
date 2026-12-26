@@ -144,13 +144,16 @@ impl Editor {
         (&self.layout.as_ref().expect("just laid out").1, self.doc.score())
     }
 
-    /// Pages sized for the music: A4, or A3 once there are too many staves to read on A4.
+    /// Pages sized for the music, or as asked for.
     fn paged(&mut self) -> Layout {
         let staves = self.view.staves(self.doc.score()).len();
-        let (w, h) = if staves > 14 { (297.0, 420.0) } else { (210.0, 297.0) };
+        let pages = self.doc.score().pages(self.view.part());
+        let (w, h) = pages.size(staves);
         let margin = 14.0;
         let tall = self.engraver.layout(&self.doc, &self.view, Flow::Continuous).size().y + 14.0;
-        self.space_mm = ((h - 2.0 * margin) / tall).clamp(0.6, 1.75);
+        let fits = (h - 2.0 * margin) / tall;
+        // A staff is four spaces tall. Never so large that a system runs off the page.
+        self.space_mm = pages.staff.map_or(fits.clamp(0.6, 1.75), |s| (s / 4.0).min(fits.max(0.6)));
         let k = 1.0 / self.space_mm;
         self.engraver.layout(&self.doc, &self.view, Flow::Pages { width: w * k, height: h * k, margin: margin * k })
     }

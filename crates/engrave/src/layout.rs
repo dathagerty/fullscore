@@ -27,6 +27,10 @@ impl View {
     pub fn full(score: &Score, concert: bool) -> Self {
         View { parts: (0..score.parts.len()).collect(), concert }
     }
+    /// The part, if only one is shown.
+    pub fn part(&self) -> Option<usize> {
+        if let [part] = self.parts[..] { Some(part) } else { None }
+    }
     pub fn staves(&self, score: &Score) -> Vec<StaffId> {
         let staves = |part: usize| (0..score.parts[part].staves.len()).map(move |staff| StaffId { part, staff });
         self.parts.iter().copied().filter(|p| *p < score.parts.len()).flat_map(staves).collect()
@@ -66,6 +70,8 @@ pub struct System {
     pub top: f32,
     pub bottom: f32,
     pub marks: Marks,
+    /// On pages, a new line or page that was asked for after this one.
+    pub turn: Option<Turn>,
 }
 
 impl System {
@@ -146,6 +152,7 @@ fn condense(score: &Score, staves: &[StaffId], condense: bool) -> Vec<Range<usiz
                 && a.key == b.key
                 && a.len() == b.len()
                 && b.tempo.is_none()
+                && score.turn(Some(staves[0].part), m - 1).is_none()
                 && a.tempos.is_empty()
                 && b.tempos.is_empty()
                 && b.rehearsal.is_none()
@@ -206,6 +213,11 @@ impl Engraver {
         self.cache = pass.new;
         layout
     }
+}
+
+/// What must come after the last measure of a unit.
+fn turn_after(score: &Score, part: Option<usize>, u: &Unit) -> Option<Turn> {
+    score.turn(part, u.measure + u.eng.span - 1)
 }
 
 /// The rows with anything to play or read in these measures. An instrument on more than one staff
@@ -307,6 +319,7 @@ impl Layout {
             top,
             bottom: y0 + below,
             marks,
+            turn: None,
         });
     }
 
@@ -323,6 +336,8 @@ impl Layout {
         let mut i = 0;
         let mut y = margin + TITLE_HEIGHT;
         let mut page = 0;
+        let part = self.view.part();
+        let turn = |u: &Unit| turn_after(pass.score, part, u).filter(|_| paged);
         let page_top = |p: usize| if paged { p as f32 * (height + PAGE_GAP) } else { 0.0 };
         while i < runs.len() {
             let left = margin + self.names_width(pass.score, i == 0);
@@ -331,7 +346,7 @@ impl Layout {
             let mut units = vec![pass.unit(&runs[i], true)];
             let mut used = units[0].eng.width(1.0);
             i += 1;
-            while i < runs.len() {
+            while i < runs.len() && units.last().and_then(turn).is_none() {
                 let next = pass.unit(&runs[i], false);
                 let w = next.eng.width(1.0);
                 if used + w > room {
@@ -378,9 +393,11 @@ impl Layout {
             }
 
             let y0 = y - above;
+            let turn = units.last().and_then(turn);
             self.systems.push(System {
                 staves,
                 units,
+                turn,
                 right: x[x.len() - 1] + after,
                 x,
                 stretch,
@@ -392,6 +409,10 @@ impl Layout {
                 marks,
             });
             y = y0 + below + 3.0;
+            if turn == Some(Turn::Page) && i < runs.len() {
+                page += 1;
+                y = page_top(page) + margin;
+            }
         }
         if paged {
             for p in 0..=page {
@@ -424,6 +445,11 @@ impl Layout {
             s.bottom += down - extra;
             down += extra;
         }
+    }
+
+    /// The ends of lines where a new line or page was asked for, just above the staff lines.
+    pub fn turns(&self) -> impl Iterator<Item = (Pt, Turn)> {
+        self.systems.iter().filter_map(|s| Some((pt(s.right, *s.staff_y.first()?), s.turn?)))
     }
 
     /// The staff place nearest a point.

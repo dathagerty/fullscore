@@ -1,10 +1,10 @@
-use crate::{Clef, Dur, Frac, Harmony, Instrument, Interval, Key, Pace, Pitch, Step, TempoChange};
+use crate::{Clef, Dur, Frac, Harmony, Instrument, Interval, Key, Pace, Pages, Pitch, Step, TempoChange, Turn};
 use serde::{Deserialize, Serialize};
 
 /// Independent rhythmic layers per staff. Where several are used, stems of the first and third go up.
 pub const VOICES: usize = 4;
 
-fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+pub(crate) fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
 
@@ -18,11 +18,14 @@ pub struct Header {
 }
 
 /// How the score is to look.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Style {
     /// On pages, leave out instruments that rest for a whole system, but for the first.
     #[serde(default, skip_serializing_if = "is_default")]
     pub hide_empty: bool,
+    /// Paper for the full score. Parts have their own.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub pages: Pages,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -107,6 +110,9 @@ pub struct MeasureInfo {
     /// After this measure, the first time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<Jump>,
+    /// A new line or page after this measure in the full score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Turn>,
 }
 
 /// An instruction to go back, such as "D.S. al Coda".
@@ -175,6 +181,7 @@ impl MeasureInfo {
             to_coda: false,
             fine: false,
             jump: None,
+            turn: None,
         }
     }
     /// Without anything that says where to play next, or that may be aimed at.
@@ -202,6 +209,8 @@ pub struct Part {
     pub changes: Vec<InstrumentChange>,
     #[serde(default, skip_serializing_if = "Mix::is_plain")]
     pub mix: Mix,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub pages: Pages,
     pub staves: Vec<Staff>,
 }
 
@@ -245,7 +254,7 @@ impl Part {
             .iter()
             .map(|_| Staff { measures: vec![StaffMeasure::default(); measures] })
             .collect();
-        Part { instrument, changes: vec![], mix: Mix::default(), staves }
+        Part { instrument, changes: vec![], mix: Mix::default(), pages: Pages::default(), staves }
     }
     fn change_before(&self, measure: usize) -> Option<&InstrumentChange> {
         self.changes[..self.changes.partition_point(|c| c.measure <= measure)].last()
@@ -294,6 +303,9 @@ pub struct StaffMeasure {
     /// Marks that belong to the staff at a moment, whatever is played then. In time order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub directions: Vec<Direction>,
+    /// On the first staff of a part: a new line or page after this measure where it is printed alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Turn>,
 }
 
 /// A new clef for what starts at `at` or later.

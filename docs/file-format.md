@@ -40,11 +40,15 @@ events, and note values below `1/64`. Version 9 added `changes` to a part. Versi
 staff's `directions`, and `n`, `pppp`, `ffff`, `sfp`, `sffz`, `fz`, `rf` and `rfz`, `phrase_start` and `phrase_end`,
 and `mix` to a part. Version 11 allows more than two `voices`; it leaves out empty ones at the end, where older files always
 have two. Version 12 added
-`chord` to `directions`. Version 13 added `tempos` to `measures`. Older files are valid version 13 files.
+`chord` to `directions`. Version 13 added `tempos` and
+`turn` to `measures`, `turn` to a staff's measures, and `pages`. Older files are valid version 13 files.
 
-`style`, beside `header`, says how the score looks. Its only field is `hide_empty`: when true, printed pages leave out
-instruments that rest for a whole system, but for the first system. It changes no music, so it needed no new version:
-readers that don't know it may ignore it.
+`style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
+whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
+these optional fields: `paper`, one of `a4`, `a3`, `b4`, `letter`, `tabloid`, `nine-by-twelve` and `ten-by-thirteen` (inches);
+`landscape`; and `staff`, the height of a staff in millimetres, from 2 to 12. What isn't given is up to the program.
+
+A measure of a part's first staff can have a `turn`, as `measures` do, for where that part is printed alone.
 
 ## Rules
 
@@ -70,6 +74,7 @@ readers that don't know it may ignore it.
 | `ending` | The times through a repeat that this measure is played, such as `[1]` or `[1, 2]`, in order. Set on every measure under the bracket; neighbours with the same list share one. |
 | `segno`, `coda` | The sign stands at the start of this measure. |
 | `to_coda`, `fine` | The words stand at the end of this measure. |
+| `turn` | What comes after this measure in the printed full score, whatever room there is: a new `line` or `page`. |
 | `jump` | At the end of this measure, go back `to` the `start` or the `segno`, and play `until` the `end`, `fine` or `coda`. |
 
 A `gradual` change of speed has its `text`, such as `"rit."`, whether it is `faster`, its `len`, which can go past the end of the

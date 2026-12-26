@@ -243,6 +243,11 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
     let units = |f: Frac| f.num() * whole / f.den();
     let implicit = if info.actual.is_some() { " implicit=\"yes\"" } else { "" };
     x.open(&format!("measure number=\"{}\"{implicit}", m + 1));
+    match m.checked_sub(1).and_then(|m| s.measures[m].turn) {
+        Some(Turn::Line) => x.line("<print new-system=\"yes\"/>"),
+        Some(Turn::Page) => x.line("<print new-page=\"yes\"/>"),
+        None => {}
+    }
     let ending = info.ending.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
     let bracket = s.ending_at(m);
     let begins = !info.ending.is_empty() && bracket.start == m;

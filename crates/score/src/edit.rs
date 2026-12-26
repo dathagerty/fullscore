@@ -1112,6 +1112,7 @@ impl Tx<'_> {
             i.to_coda |= old.to_coda;
             i.fine |= old.fine;
             i.jump = i.jump.or(old.jump);
+            i.turn = i.turn.or(old.turn);
             for i in &mut infos[first.min(count - 1)..=last.min(count - 1)] {
                 i.key = old.key;
                 if i.ending.is_empty() {
@@ -1138,6 +1139,12 @@ impl Tx<'_> {
                     ((start / time.len()).num() as usize, now - start)
                 };
                 let old = self.score.staff_measure(id, m);
+                if old.turn.is_some() {
+                    // As the barline before the end of this one.
+                    let bars = (before + self.score.measures[m].len()) / time.len();
+                    let last = ((bars.num() - 1) / bars.den()) as usize;
+                    columns[last].staves[id.part][id.staff].turn = old.turn;
+                }
                 for d in &old.directions {
                     let (i, at) = place(d.at);
                     columns[i].staves[id.part][id.staff].directions.push(Direction { at, kind: d.kind.clone() });

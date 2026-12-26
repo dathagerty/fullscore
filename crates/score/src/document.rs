@@ -1,4 +1,4 @@
-use crate::{
+use crate::{Pages, Turn, 
     Clef, ClefChange, Direction, Event, Header, Instrument, InstrumentChange, MeasureInfo, Mix, Part, Score, StaffId,
     StaffMeasure, Style,
 };
@@ -13,6 +13,9 @@ pub enum Op {
     Clefs { staff: StaffId, measure: usize, clef: Option<Clef>, clefs: Vec<ClefChange> },
     Directions { staff: StaffId, measure: usize, directions: Vec<Direction> },
     Info { measure: usize, info: MeasureInfo },
+    /// Where the first staff of a part turns to a new line or page.
+    Turn { part: usize, measure: usize, turn: Option<Turn> },
+    Pages { part: usize, pages: Pages },
     InsertMeasures { at: usize, columns: Vec<Column> },
     RemoveMeasures { at: usize, count: usize },
     InsertPart { at: usize, part: Box<Part> },
@@ -189,6 +192,20 @@ impl Tx<'_> {
                 let info = std::mem::replace(&mut self.score.measures[measure], info);
                 self.touch(measure..measure + 1);
                 Op::Info { measure, info }
+            }
+            Op::Turn { part, measure, turn } => {
+                let slot = &mut self.score.parts[part].staves[0].measures[measure].turn;
+                if *slot == turn {
+                    return;
+                }
+                Op::Turn { part, measure, turn: std::mem::replace(slot, turn) }
+            }
+            Op::Pages { part, pages } => {
+                let slot = &mut self.score.parts[part].pages;
+                if *slot == pages {
+                    return;
+                }
+                Op::Pages { part, pages: std::mem::replace(slot, pages) }
             }
             Op::InsertMeasures { at, columns } => {
                 let count = columns.len();

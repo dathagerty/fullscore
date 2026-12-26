@@ -40,13 +40,14 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - PDF export of the score or any part, and MusicXML import and export, including players who change instrument. Import lists whatever it had to leave out.
 - MIDI export, with the score's barlines kept and its tempo marks, fermatas and dynamics as played.
 - Players who change instrument, as from flute to piccolo, with key, clef, sound and the words that tell them.
+- Line and page breaks where you want them, with paper and staff size, separately for the score and each part.
 - Undo for everything. Scores are saved by themselves and stay in the app, under *My scores*.
 
 ## What doesn't, yet
 
 - Recording from a MIDI keyboard in time: notes from one are written one after another
 - Muted sounds for strings, horns and trombones: they play unmuted. A real tam-tam: a slowed cymbal stands in for it
-- Manual layout adjustment
+- Moving single marks and staves by hand
 - An iPhone and iPad app in the App Store: you have to build it yourself, on a Mac
 
 ## Getting it

@@ -1219,3 +1219,28 @@ fn words_about_the_speed_are_understood() {
         assert_eq!(pace_words(text), means, "{text}");
     }
 }
+
+#[test]
+fn page_breaks_stay_with_their_measures() {
+    let mut doc = with_kit("snare-drum");
+    doc.edit(|t| t.append_measures(6));
+    let at = |d: &Document, part| (0..d.score().measures.len()).filter(|m| d.score().turn(part, *m).is_some()).collect::<Vec<_>>();
+    let before = doc.score().clone();
+    doc.edit(|t| {
+        t.set_turn(None, 3, Some(Turn::Page));
+        t.set_turn(Some(0), 5, Some(Turn::Line));
+        t.set_pages(Some(0), Pages { paper: Some(PaperSize::NineByTwelve), staff: Some(7.0), landscape: false });
+        t.set_pages(None, Pages { landscape: true, ..Pages::default() });
+    });
+    assert_eq!((at(&doc, None), at(&doc, Some(0))), (vec![3], vec![5]));
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+    doc.edit(|t| t.insert_measures(1, 2));
+    assert_eq!((at(&doc, None), at(&doc, Some(0))), (vec![5], vec![7]));
+    // Twice as many barlines: after the second half of each.
+    doc.edit(|t| assert!(t.set_time(0, TimeSig::new(2, 4))));
+    assert_eq!((at(&doc, None), at(&doc, Some(0))), (vec![11], vec![15]));
+    for _ in 0..3 {
+        doc.undo();
+    }
+    assert_eq!(*doc.score(), before);
+}

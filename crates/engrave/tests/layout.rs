@@ -642,7 +642,7 @@ fn pages_leave_out_who_rests_for_a_whole_system_after_the_first() {
         t.enter(note(oboe, 200), Dur::new(Base::Quarter), &["A4".parse().unwrap()]);
         // Only the left hand of the piano.
         t.enter(note(left, last), Dur::new(Base::Quarter), &["A2".parse().unwrap()]);
-        t.set_style(Style { hide_empty: true });
+        t.set_style(Style { hide_empty: true, ..Style::default() });
     });
     let mut e = Engraver::default();
     let layout = e.layout(&doc, &full(&doc), PAPER);
@@ -671,7 +671,7 @@ fn words_and_hairpins_keep_an_empty_staff() {
     let all = doc.score().staff_ids().collect::<Vec<_>>();
     let hairpin = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(30, 1) };
     doc.edit(|t| {
-        t.set_style(Style { hide_empty: true });
+        t.set_style(Style { hide_empty: true, ..Style::default() });
         t.enter(Loc { staff: all[4], measure: 40, voice: 0, at: Frac::ZERO }, Dur::new(Base::Quarter), &["A2".parse().unwrap()]);
         t.add_direction(all[0], 30, Direction { at: Frac::ZERO, kind: hairpin });
         t.add_direction(all[1], 40, Direction { at: Frac::ZERO, kind: DirectionKind::Technique("tacet".into()) });
@@ -685,7 +685,7 @@ fn words_and_hairpins_keep_an_empty_staff() {
 #[test]
 fn a_score_without_its_empty_staves_still_places_everything() {
     let mut doc = Document::new(demo());
-    doc.edit(|t| t.set_style(Style { hide_empty: true }));
+    doc.edit(|t| t.set_style(Style { hide_empty: true, ..Style::default() }));
     let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Pages { width: 200.0, height: 380.0, margin: 12.0 });
     for e in sounding_events(doc.score(), layout.staves()) {
         let at = layout.position(e).unwrap_or_else(|| panic!("{e:?} is not drawn"));
@@ -702,7 +702,7 @@ fn systems_that_share_a_page_fill_it_evenly() {
         for i in 0..15 {
             t.paste(&clip, StaffId { part: 0, staff: 0 }, 12 + i * 4);
         }
-        t.set_style(Style { hide_empty: true });
+        t.set_style(Style { hide_empty: true, ..Style::default() });
     });
     let flow = Flow::Pages { width: 233.0, height: 330.0, margin: 13.0 };
     let layout = Engraver::default().layout(&doc, &full(&doc), flow);
@@ -742,7 +742,7 @@ fn a_new_key_or_time_is_announced_at_the_end_of_the_line_before() {
     });
     let (mut told, mut quiet) = (0, 0);
     for (parts, hide) in [(vec![5], false), (vec![5, 8, 17], false), (vec![5, 8, 17], true)] {
-        doc.edit(|t| t.set_style(Style { hide_empty: hide }));
+        doc.edit(|t| t.set_style(Style { hide_empty: hide, ..Style::default() }));
         let s = doc.score();
         for width in (60..200).step_by(9) {
             let width = width as f32;
@@ -1135,4 +1135,39 @@ fn dashes_after_a_change_of_tempo_go_on_to_where_it_ends() {
     let mut lines: Vec<i32> = wrapped.iter().map(|d| (d.0.y * 10.0) as i32).collect();
     lines.dedup();
     assert!(lines.len() > 1, "on each line of music");
+}
+
+#[test]
+fn lines_and_pages_end_where_they_are_told_to() {
+    let mut doc = Document::new(Score::new("", ["flute", "piano"].map(|i| instrument(i).unwrap()).to_vec(), 40, TimeSig::new(4, 4), Key::new(0)));
+    doc.edit(|t| {
+        t.set_turn(None, 2, Some(Turn::Line));
+        t.set_turn(None, 4, Some(Turn::Page));
+        // In the middle of a long rest.
+        t.set_turn(Some(1), 24, Some(Turn::Page));
+    });
+    let pages = Flow::Pages { width: 120.0, height: 170.0, margin: 8.0 };
+    let place = |view: &View, flow: Flow| {
+        let l = Engraver::default().layout(&doc, view, flow);
+        let staff = l.staves()[0];
+        let sheets = l.pages();
+        // The page and the height of each measure.
+        let tops: Vec<Option<(usize, f32)>> = (0..40).map(|m| {
+            let r = l.measure_rect(staff, m)?;
+            Some((sheets.iter().position(|p| p.min.y <= r.min.y && r.max.y <= p.max.y).unwrap_or(0), r.min.y))
+        }).collect();
+        (tops.into_iter().map(|t| t.unwrap_or((99, 0.0))).collect::<Vec<_>>(), l.turns().count())
+    };
+    let (score, turns) = place(&full(&doc), pages);
+    assert_eq!(turns, 2);
+    assert_eq!((score[0], score[2].0), (score[2], 0));
+    assert!(score[3].1 > score[2].1 && score[3].0 == 0 && score[4] == score[3]);
+    assert_eq!(score[5].0, 1);
+    let one = |part| View { parts: vec![part], concert: false };
+    let (piano, turns) = place(&one(1), pages);
+    assert_eq!((piano[24].0, piano[25].0, turns), (0, 1, 1));
+    assert_eq!(place(&one(0), pages).1, 0);
+    // Only on paper.
+    assert_eq!(place(&full(&doc), Flow::Continuous).1, 0);
+    assert_eq!(place(&one(1), Flow::Wrapped { width: 60.0 }).1, 0);
 }
