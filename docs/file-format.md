@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 18,
+  "version": 19,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -47,7 +47,8 @@ to `directions`, and `pages`. Version 14 added `pedal` to `directions`, and
 `directions`. Version 16 added `moved` to
 `directions`, `dynamic_moved` to events, and `look` and `groups` to `time`. Version 17 added `reminder` to
 notes, `leaps` to events, the last seven `artics`, and `remind` to `style`.
-Version 18 added `set` to events and `way` to `leaps`. Older files are valid version 18 files.
+Version 18 added `set` to events and `way` to `leaps`. Version 19 added `slur_bend` and `phrase_bend` to `set`, and `bend` to `leaps`.
+Older files are valid version 19 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -60,7 +61,9 @@ in the measure before, or in another octave, have an accidental too.
 
 An event can have `set`, for what was chosen by hand rather than left to the rules: `stem`, which is `up` or `down`; `beam`, which
 is `apart` or `together` for how it goes with the note before; and `slur` and `phrase`, `up` or `down` for the side of the one that starts
-there. A slur in `leaps` has its own `way` for that.
+there. A slur in `leaps` has its own `way` for that. `slur_bend` and `phrase_bend` there, and `bend` in `leaps`, say how far the slur was pulled from
+where it would be, in the full `score` and in the `part` by itself: its `start` and `end`, each to the right and up, and its `middle` up, in
+tenths of a staff space and at most 500.
 
 A `time` can have `groups`, the numbers of beats that go together, such as `[3, 2]`: they add up to `beats`, and there are at most
 eight. Its `look` is `numbers` as a rule, `symbol` for a C in 4/4 or one with a stroke in 2/2, or `sum` to write the groups out,

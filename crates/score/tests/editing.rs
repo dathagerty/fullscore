@@ -353,7 +353,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":18"#, r#""version":19"#),
+        (r#""version":19"#, r#""version":20"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -494,7 +494,7 @@ fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
     for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#, r#""version":8"#, r#""version":9"#] {
-        let old = new.replacen(r#""version":18"#, version, 1);
+        let old = new.replacen(r#""version":19"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -738,7 +738,7 @@ fn files_from_when_there_were_two_voices_open() {
     assert_eq!(text.matches(one).count(), 1);
     // They always held both.
     let end = text.find("]]").expect("the end of the voices");
-    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":18"#, r#""version":9"#);
+    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":19"#, r#""version":9"#);
     assert_eq!(from_json(&old).unwrap(), *doc.score());
 }
 
@@ -1605,4 +1605,26 @@ fn notes_out_of_range_are_told_from_those_that_are_hard() {
             }
         }
     }
+}
+
+#[test]
+fn a_slur_pulled_into_shape_is_kept_until_it_changes_sides() {
+    let mut doc = doc(1, (4, 4));
+    for q in 0..2 {
+        doc.edit(|t| t.enter(at(0, q, 4), d("1/4"), &[p("C5")]));
+    }
+    let id = SlurId::Slur(at(0, 0, 1));
+    doc.edit(|t| t.toggle_slur(at(0, 0, 1), at(0, 1, 4)));
+    doc.edit(|t| t.bend_slur(id, false, Bend { start: [3, -4], end: [0, 9999], middle: 12 }));
+    let kept = Bend { start: [3, -4], end: [0, 500], middle: 12 };
+    assert_eq!(doc.score().slur_shape(id).bends, Bends { score: kept, part: Bend::default() });
+    let text = to_json(doc.score());
+    assert_eq!(from_json(&text).unwrap(), *doc.score());
+    assert!(from_json(&text.replace("500", "501")).is_err());
+    // As it was written before slurs could be pulled.
+    doc.edit(|t| t.set_slur_way(id, Some(Way::Up)));
+    let plain = to_json(doc.score());
+    assert!(plain.contains(r#""set":{"slur":"up"}"#), "{plain}");
+    doc.edit(|t| t.remove_slur(id));
+    assert_eq!((doc.score().slur_ends(id), doc.score().slur_shape(id)), (None, SlurShape::default()));
 }

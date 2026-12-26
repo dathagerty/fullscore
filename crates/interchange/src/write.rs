@@ -429,7 +429,7 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
                     stop: groups.iter().any(|(r, _)| r.end == i + 1),
                     leaps: leaps.iter().enumerate().flat_map(|(n, l)| {
                         let number = LEAPS + n % 4;
-                        [(l.1 == loc).then_some((number, false, None)), (l.0 == loc).then(|| (number, true, s.slur_way(SlurId::Leap(l.0, l.1))))]
+                        [(l.1 == loc).then_some((number, false, None)), (l.0 == loc).then(|| (number, true, s.slur_shape(SlurId::Leap(l.0, l.1)).way))]
                     }).flatten().collect(),
                 };
                 clefs.extract_if(.., |c| c.at == loc.at).for_each(|c| change(c, x));

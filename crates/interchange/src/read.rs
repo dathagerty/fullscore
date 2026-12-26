@@ -1574,7 +1574,7 @@ impl<'a> Reader<'a> {
                 here == from.at && !e.is_rest() && e.leaps.len() < MOST_LEAPS
             });
             match first.filter(|_| len > Frac::ZERO) {
-                Some(e) => e.leaps.push(Leap { staff: to.staff.staff, voice: to.voice, len, way: None }),
+                Some(e) => e.leaps.push(Leap { staff: to.staff.staff, voice: to.voice, len, way: None, bend: Bends::default() }),
                 None => self.lose("slurs from one voice to another"),
             }
         }

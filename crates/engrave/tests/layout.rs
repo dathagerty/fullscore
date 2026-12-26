@@ -205,7 +205,7 @@ fn hairpins_and_words_touch_neither_notes_nor_each_other() {
     let doc = Document::new(demo());
     for flow in FLOWS {
         let scene = Engraver::default().layout(&doc, &full(&doc), flow).draw(doc.score(), Rect::EVERYTHING);
-        let (marks, rest): (Vec<&Item>, Vec<&Item>) = scene.items.iter().partition(|i| i.mark.is_some());
+        let (marks, rest): (Vec<&Item>, Vec<&Item>) = scene.items.iter().partition(|i| i.mark.is_some_and(|m| !matches!(m, MarkId::Slur(_))));
         let notes: Vec<_> = rest.into_iter().filter(|i: &&Item| i.elem.is_some()).collect();
         assert!(marks.len() > 40);
         for m in &marks {
@@ -1340,7 +1340,7 @@ fn a_mark_moved_by_hand_leaves_the_rest_alone() {
     let ids: Vec<MarkId> = {
         let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
         let scene = layout.draw(doc.score(), Rect::EVERYTHING);
-        let mut all: Vec<MarkId> = scene.items.iter().filter_map(|i| i.mark).collect();
+        let mut all: Vec<MarkId> = scene.items.iter().filter_map(|i| i.mark).filter(|m| !matches!(m, MarkId::Slur(_))).collect();
         all.dedup();
         all
     };
@@ -1355,6 +1355,7 @@ fn a_mark_moved_by_hand_leaves_the_rest_alone() {
         let part = match id {
             MarkId::Dynamic(l) => l.staff.part,
             MarkId::Direction(d) => d.staff.part,
+            MarkId::Slur(_) => unreachable!(),
         };
         let alone = View { parts: vec![part], concert: false };
         let (before, before_alone) = (rects(&doc, &full(&doc)), rects(&doc, &alone));
@@ -1422,6 +1423,13 @@ fn stems_beams_and_slurs_go_where_they_are_put() {
     doc.edit(|t| t.set_slur_way(SlurId::Slur(on(0)), Some(Way::Down)));
     let below = slur(&doc);
     assert!(below[1].y > below[0].y && below[0].y > under[0].y, "beyond the stems");
+    let pulled = Bend { start: [0, 5], end: [-10, 0], middle: -15 };
+    doc.edit(|t| t.bend_slur(SlurId::Slur(on(0)), true, pulled));
+    let after = slur(&doc);
+    let by: Vec<(f32, f32)> = below.iter().zip(&after).map(|(a, b)| (b.x - a.x, a.y - b.y)).collect();
+    for ((x, up), want) in by.into_iter().zip([(0.0, 0.5), (0.0, -1.5), (-1.0, -2.0), (-1.0, 0.0)]) {
+        assert!((x - want.0).abs() + (up - want.1).abs() < 1e-3, "{x} {up}");
+    }
 
     doc.edit(|t| t.set_beaming(on(2), Beaming::Apart));
     assert_eq!([0, 2, 3].map(|n| stem(&doc, n)), [(false, 2), (true, 2), (true, 2)]);

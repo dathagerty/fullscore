@@ -129,11 +129,28 @@ impl Mark {
 pub struct Slur {
     pub row: usize,
     pub curve: [Pt; 4],
+    /// None for those of grace notes.
+    pub id: Option<SlurId>,
+    /// Whether it starts here and whether it ends here, or else goes on from line to line.
+    pub ends: [bool; 2],
+}
+
+/// Pulls a curve into shape.
+fn bend(p: &mut [Pt; 4], b: Bend, ends: [bool; 2]) {
+    let far = |by: [i16; 2], on: bool| if on { by.map(|x| f32::from(x) / 10.0) } else { [0.0; 2] };
+    let (start, end) = (far(b.start, ends[0]), far(b.end, ends[1]));
+    // The middle of a curve moves three quarters as far as the points that shape it.
+    let up = f32::from(b.middle) / 7.5;
+    for (p, (by, up)) in p.iter_mut().zip([(start, 0.0), (start, up), (end, up), (end, 0.0)]) {
+        *p = pt(p.x + by[0], p.y - by[1] - up);
+    }
 }
 
 /// A slur from one staff to another. Its curve waits until they have their places.
 pub struct Crossing {
     pub rows: [usize; 2],
+    pub id: SlurId,
+    bend: Bend,
     ends: [Pt; 2],
     over: bool,
     /// What it has to clear, by row.
@@ -164,7 +181,9 @@ impl Crossing {
         while h < 12.0 && hits(&curve(h)) {
             h += 0.4;
         }
-        curve(h)
+        let mut c = curve(h);
+        bend(&mut c, self.bend, [true; 2]);
+        c
     }
 }
 
@@ -366,7 +385,7 @@ struct Arc {
     staff: StaffId,
     voice: usize,
     phrase: bool,
-    way: Option<Way>,
+    id: SlurId,
     from: (usize, Frac),
     to: (usize, Frac),
 }
@@ -426,8 +445,8 @@ impl Spans {
                 let slurs = score.slurs(staff, voice, phrase).into_iter();
                 arcs.extend(slurs.map(|(from, to)| {
                     let loc = Loc { staff, voice, measure: from.0, at: from.1 };
-                    let way = score.slur_way(if phrase { SlurId::Phrase(loc) } else { SlurId::Slur(loc) });
-                    Arc { staff, voice, phrase, way, from, to }
+                    let id = if phrase { SlurId::Phrase(loc) } else { SlurId::Slur(loc) };
+                    Arc { staff, voice, phrase, id, from, to }
                 }));
             }
         }
@@ -518,6 +537,12 @@ impl Line<'_> {
             }
         }
         self.over(&xs, &mut out);
+        for s in &mut out.slurs {
+            let Some(b) = s.id.map(|id| self.score.slur_shape(id).bends.of(self.part)).filter(|b| *b != Bend::default()) else { continue };
+            let before = s.curve;
+            bend(&mut s.curve, b, s.ends);
+            out.strayed = before.iter().zip(&s.curve).map(|(a, b)| (a.y - b.y).abs()).fold(out.strayed, f32::max);
+        }
         // All of this went as if nothing had been moved by hand, so that moving one mark leaves the
         // others alone, and the staves too.
         for m in &mut out.marks {
@@ -1154,7 +1179,7 @@ impl Line<'_> {
             let ends = [a.from, a.to].map(|m| if (first..end).contains(&m.0) { find(m).map(Some) } else { Some(None) });
             let [Some(from), Some(to)] = ends else { continue };
             let inner = if a.phrase { &out[drawn..] } else { &[] };
-            let s = self.slur(row, [voice; 2], [from, to], a.way, xs, inner);
+            let s = self.slur(row, [voice; 2], [from, to], a.id, xs, inner);
             out.extend(s);
         }
     }
@@ -1167,7 +1192,7 @@ impl Line<'_> {
         let row_of = |l: &Loc| self.staves.iter().position(|s| *s == l.staff);
         for (from, to) in leaps.iter().filter(|(a, b)| a.measure < here.end && b.measure >= here.start) {
             let (Some(a), Some(b)) = (row_of(from), row_of(to)) else { continue };
-            let way = self.score.slur_way(SlurId::Leap(*from, *to));
+            let id = SlurId::Leap(*from, *to);
             let chord = |row: usize, l: &Loc| {
                 let u = self.unit_of(l.measure)?;
                 self.units[u].eng.staves[row].chords.iter().find(|c| (c.voice, c.at) == (l.voice, l.at)).map(|c| (u, c))
@@ -1176,7 +1201,7 @@ impl Line<'_> {
                 (true, true) if a == b => {
                     let (Some(f), Some(t)) = (chord(a, from), chord(a, to)) else { continue };
                     if a == row {
-                        let s = self.slur(row, [from.voice, to.voice], [Some((f.0, from.at)), Some((t.0, to.at))], way, xs, &[]);
+                        let s = self.slur(row, [from.voice, to.voice], [Some((f.0, from.at)), Some((t.0, to.at))], id, xs, &[]);
                         out.slurs.extend(s);
                     }
                 }
@@ -1185,7 +1210,7 @@ impl Line<'_> {
                     let Some(t) = t.sides().last() else { continue };
                     let x = |u: usize, c: &Chord| self.x[u] + xs[u][c.col] + c.dx + HEAD * c.scale / 2.0;
                     // Over, unless all stems point up and leave the room under them free.
-                    let over = way.map_or(!(f.up && t.up), |w| w == Way::Up);
+                    let over = self.score.slur_shape(id).way.map_or(!(f.up && t.up), |w| w == Way::Up);
                     let edge = |c: &Chord| if over { c.top() - 0.4 } else { c.bottom() + 0.4 };
                     let ends = [pt(x(u, f), edge(f)), pt(x(v, t), edge(t))];
                     let mut under = Vec::new();
@@ -1196,17 +1221,17 @@ impl Line<'_> {
                             under.extend(places.filter(|p| p.x > ends[0].x && p.x < ends[1].x).map(|p| (row, p)));
                         }
                     }
-                    out.crossings.push(Crossing { rows: [a, b], ends, over, under });
+                    out.crossings.push(Crossing { rows: [a, b], id, bend: self.score.slur_shape(id).bends.of(self.part), ends, over, under });
                 }
                 (true, false) if a == row => {
                     let start = chord(a, from).map(|c| (c.0, from.at));
-                    out.slurs.extend(start.and_then(|s| self.slur(row, [from.voice; 2], [Some(s), None], way, xs, &[])));
+                    out.slurs.extend(start.and_then(|s| self.slur(row, [from.voice; 2], [Some(s), None], id, xs, &[])));
                 }
                 (false, true) if b == row => {
                     let end = chord(b, to).map(|c| (c.0, to.at));
-                    out.slurs.extend(end.and_then(|e| self.slur(row, [to.voice; 2], [None, Some(e)], way, xs, &[])));
+                    out.slurs.extend(end.and_then(|e| self.slur(row, [to.voice; 2], [None, Some(e)], id, xs, &[])));
                 }
-                (false, false) if a == row => out.slurs.extend(self.slur(row, [from.voice; 2], [None; 2], way, xs, &[])),
+                (false, false) if a == row => out.slurs.extend(self.slur(row, [from.voice; 2], [None; 2], id, xs, &[])),
                 _ => {}
             }
         }
@@ -1241,10 +1266,10 @@ impl Line<'_> {
                 let d = end.y - start.y;
                 [start, pt(start.x + (end.x - start.x) * 0.6, start.y + sign * 0.3), pt(end.x, start.y + d * 0.4), end]
             };
-            return Some(Slur { row, curve });
+            return Some(Slur { row, curve, id: None, ends: [true; 2] });
         }
         let h = sign * (0.5 + w * 0.08).min(2.5);
-        Some(Slur { row, curve: [start, pt(start.x + w * 0.25, start.y + h), pt(end.x - w * 0.25, end.y + h), end] })
+        Some(Slur { row, curve: [start, pt(start.x + w * 0.25, start.y + h), pt(end.x - w * 0.25, end.y + h), end], id: None, ends: [true; 2] })
     }
 
     fn slur(
@@ -1252,7 +1277,7 @@ impl Line<'_> {
         row: usize,
         voices: [usize; 2],
         [from, to]: [Option<(usize, Frac)>; 2],
-        way: Option<Way>,
+        id: SlurId,
         xs: &[Vec<f32>],
         inner: &[Slur],
     ) -> Option<Slur> {
@@ -1279,7 +1304,7 @@ impl Line<'_> {
         }
         let (f, l) = (f?, l?);
         let both = self.units[a.0].eng.staves[row].chords.iter().any(|c| c.voice != voices[0]);
-        let over = if let Some(w) = way { w == Way::Up } else if both { voices.into_iter().any(goes_up) } else { under.iter().any(|(_, c)| !c.up) };
+        let over = if let Some(w) = self.score.slur_shape(id).way { w == Way::Up } else if both { voices.into_iter().any(goes_up) } else { under.iter().any(|(_, c)| !c.up) };
         let edge = |c: &Chord| if over { c.top() - 0.4 } else { c.bottom() + 0.4 };
         let sign = if over { -1.0 } else { 1.0 };
         let start = if from.is_some() { pt(f.0, edge(f.1)) } else { pt(self.x[0] + self.units[0].eng.lead - 1.5, edge(f.1)) };
@@ -1301,7 +1326,7 @@ impl Line<'_> {
                 (bezier(p, (q.x - start.x) / w).y - q.y) * sign < 0.6
             })
         });
-        Some(Slur { row, curve })
+        Some(Slur { row, curve, id: Some(id), ends: [from.is_some(), to.is_some()] })
     }
 }
 

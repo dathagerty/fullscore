@@ -6,7 +6,7 @@ use crate::playback::Playhead;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Ui, pos2, vec2};
 use engrave::{Layout, Pt, Scene};
-use score::{Base, Dur, Frac, Head, Loc, MarkId, Pitch, Playable, Score, Tuplet, Turn};
+use score::{Base, Bend, Dur, Frac, Head, Loc, MarkId, Pitch, Playable, Score, Tuplet, Turn};
 use std::sync::Arc;
 
 /// Width of the frozen instrument names, in points.
@@ -23,6 +23,8 @@ enum Gesture {
     Pitch { start: Pos2, moved: i32 },
     /// Dragging the selected mark: how far it was moved before, and whether it has been since.
     Mark { start: Pos2, from: [i16; 2], begun: bool },
+    /// Pulling the selected slur by its start, middle or end: how it was before.
+    Bend { start: Pos2, from: Bend, by: usize, begun: bool },
     /// Two fingers, until all are lifted.
     Pinch,
 }
@@ -218,6 +220,10 @@ impl Canvas {
             }
         }
 
+        for (_, p) in handles(ed, width) {
+            painter.circle(cam.to_screen(p), if self.touch { 6.0 } else { 4.0 }, theme::PAPER, (1.5, theme::ACCENT));
+        }
+
         if ed.writing {
             self.cursor(&painter, ed, width, cam);
         }
@@ -342,6 +348,23 @@ impl Canvas {
                 }
                 None
             }
+            Gesture::Bend { start, from, by, begun } => {
+                let d = (at - start) / self.zoom * 10.0;
+                let near = |x: f32| x.round().clamp(-9999.0, 9999.0) as i16;
+                let add = |p: [i16; 2]| [near(f32::from(p[0]) + d.x), near(f32::from(p[1]) - d.y)];
+                let to = match by {
+                    0 => Bend { start: add(from.start), ..from },
+                    1 => Bend { middle: near(f32::from(from.middle) - d.y), ..from },
+                    _ => Bend { end: add(from.end), ..from },
+                };
+                let begun = ed.bend_slur_to(to, begun) || begun;
+                self.gesture = Gesture::Bend { start, from, by, begun };
+                if released {
+                    self.gesture = Gesture::Idle;
+                    self.tap = None;
+                }
+                None
+            }
             Gesture::Idle | Gesture::Pan => {
                 let start = self.tap.or((self.gesture == Gesture::Pan).then_some(at))?;
                 if released {
@@ -359,7 +382,9 @@ impl Canvas {
                     let hit = ed.layout(width).pick(p, reach);
                     let own = matches!((hit, ed.selection), (Some(h), Selection::Note(s)) if h == s && s.pitch.is_some());
                     let mark = ed.mark().filter(|m| ed.layout(width).pick_mark(p, reach) == Some(*m)).and_then(|_| ed.mark_moved());
+                    let pulled = ed.slur_bend().and_then(|from| Some((from, handle(ed, width, p, reach.max(8.0 / self.zoom))?)));
                     self.gesture = match mark {
+                        _ if let Some((from, by)) = pulled => Gesture::Bend { start, from, by, begun: false },
                         Some(from) => Gesture::Mark { start, from, begun: false },
                         None if own => Gesture::Pitch { start, moved: 0 },
                         None => Gesture::Pan,
@@ -400,6 +425,7 @@ impl Canvas {
             ed.selection = match id {
                 MarkId::Direction(id) => Selection::Direction(id),
                 MarkId::Dynamic(l) => Selection::Dynamic(l),
+                MarkId::Slur(id) => Selection::Slur(id),
             };
         } else if let (None, Some((loc, verse))) = (hit, words) {
             // The first tap selects the note, and the next opens its words.
@@ -621,6 +647,25 @@ fn target(ed: &mut Editor, width: f32, p: Pt) -> Option<Target> {
     Some(Target { loc, written, at: engrave::pt(x, top + pos as f32 / 2.0), pos, grace: None })
 }
 
+/// Where the selected slur can be pulled: its start (0), middle (1) and end (2). One that goes on
+/// from line to line has a middle on each.
+fn handles(ed: &mut Editor, width: f32) -> Vec<(usize, Pt)> {
+    let Selection::Slur(id) = ed.selection else { return vec![] };
+    let mut out = Vec::new();
+    for (_, c, ends) in ed.layout(width).slurs().filter(|s| s.0 == id) {
+        out.push((1, engrave::bezier(&c, 0.5)));
+        out.extend(ends[0].then_some((0, c[0])));
+        out.extend(ends[1].then_some((2, c[3])));
+    }
+    out
+}
+
+/// The one of them under a point.
+fn handle(ed: &mut Editor, width: f32, p: Pt, reach: f32) -> Option<usize> {
+    let all = handles(ed, width).into_iter().map(|(i, h)| (i, (h.x - p.x).hypot(h.y - p.y)));
+    all.filter(|h| h.1 <= reach).min_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
+}
+
 /// Percussion has only some places to be, so what is under a finger may not be where it points.
 fn shown_at(ed: &Editor, loc: Loc, pos: i32, step: i32, written: Pitch) -> i32 {
     if ed.instrument(loc).is_kit() { pos + step - written.diatonic() } else { pos }
@@ -632,6 +677,7 @@ fn ink(item: &engrave::Item, selected: Selection, ranges: Option<&Score>) -> Col
         let on = match selected {
             Selection::Direction(id) => m == id.into(),
             Selection::Dynamic(l) => m == MarkId::Dynamic(l),
+            Selection::Slur(id) => m == MarkId::Slur(id),
             _ => false,
         };
         return if on { theme::ACCENT } else { theme::INK };

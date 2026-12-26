@@ -2,6 +2,7 @@
 
 use engrave::{Elem, Engraver, Flow, Layout, Sheets, View, slots};
 use crate::sing::Singing;
+use engrave::across;
 use score::*;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -18,6 +19,7 @@ pub enum Selection {
     Direction(DirectionId),
     /// The dynamic of a note or rest.
     Dynamic(Loc),
+    Slur(SlurId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -203,6 +205,7 @@ impl Editor {
             }
             Selection::Direction(id) => staff_ok(id.staff) && s.direction(id).is_some(),
             Selection::Dynamic(l) => loc_ok(l) && s.moved(MarkId::Dynamic(l)).is_some(),
+            Selection::Slur(id) => s.slur_ends(id).is_some_and(|(a, b)| loc_ok(a) && loc_ok(b)),
         };
         if !keep {
             self.selection = Selection::None;
@@ -626,6 +629,8 @@ impl Editor {
         } else if let Selection::Measures { from, to } = self.selection {
             let staff = from.0.min(to.0);
             self.cursor = Loc { staff, measure: from.1.min(to.1), at: Frac::ZERO, voice: self.cursor.voice };
+        } else if let Selection::Slur(SlurId::Slur(loc) | SlurId::Phrase(loc) | SlurId::Leap(loc, _)) = self.selection {
+            self.cursor = loc;
         } else if let Selection::Direction(id) = self.selection {
             self.cursor = Loc { staff: id.staff, measure: id.measure, at: Frac::ZERO, voice: self.cursor.voice };
         }
@@ -849,6 +854,7 @@ impl Editor {
             Selection::Measures { from, to } => (from, to),
             Selection::Direction(id) => ((id.staff, id.measure), (id.staff, id.measure)),
             Selection::Dynamic(l) => ((l.staff, l.measure), (l.staff, l.measure)),
+            Selection::Slur(id) => self.score().slur_ends(id).map(|(a, b)| ((a.staff, a.measure), (b.staff, b.measure)))?,
         };
         let (a, b) = (from.0.min(to.0), from.0.max(to.0));
         let staves = self.view.staves(self.score()).into_iter().filter(|s| (a..=b).contains(s)).collect();
@@ -880,7 +886,7 @@ impl Editor {
     pub(crate) fn events(&self) -> Vec<Loc> {
         let s = self.score();
         match self.selection {
-            Selection::None | Selection::Direction(_) | Selection::Dynamic(_) => vec![],
+            Selection::None | Selection::Direction(_) | Selection::Dynamic(_) | Selection::Slur(_) => vec![],
             Selection::Note(e) => vec![e.loc],
             Selection::Span { from, to } => {
                 let mut out = vec![from];
@@ -962,6 +968,10 @@ impl Editor {
                 self.edit(|t| t.set_dynamic(l, None));
                 self.selection = Selection::None;
             }
+            Selection::Slur(id) => {
+                self.edit(|t| t.remove_slur(id));
+                self.selection = Selection::None;
+            }
             _ => {
                 let locs = self.events();
                 self.edit(|t| locs.iter().for_each(|l| { t.delete(*l); }));
@@ -1015,6 +1025,7 @@ impl Editor {
         match self.selection {
             Selection::Direction(id) => Some(MarkId::Direction(id)),
             Selection::Dynamic(l) => Some(MarkId::Dynamic(l)),
+            Selection::Slur(id) => Some(MarkId::Slur(id)),
             _ => None,
         }
     }
@@ -1034,9 +1045,40 @@ impl Editor {
         self.mark_moved() != Some(old)
     }
 
+    /// How the selected slur was pulled into shape, where it is shown now.
+    pub fn slur_bend(&self) -> Option<Bend> {
+        let Selection::Slur(id) = self.selection else { return None };
+        Some(self.score().slur_shape(id).bends.of(self.view.part().is_some()))
+    }
+
+    /// Pulls the selected slur into shape. As for [`Editor::move_mark_to`].
+    pub fn bend_slur_to(&mut self, to: Bend, on: bool) -> bool {
+        let (Selection::Slur(id), Some(old)) = (self.selection, self.slur_bend()) else { return false };
+        let part = self.view.part().is_some();
+        let f = |t: &mut Tx| t.bend_slur(id, part, to);
+        if on { self.doc.edit_on(f) } else { self.doc.edit(f) }
+        self.slur_bend() != Some(old)
+    }
+
+    /// Whether what is selected was moved by hand.
+    pub fn is_moved(&self) -> bool {
+        self.mark_moved().is_some_and(|m| m != [0, 0]) || self.slur_bend().is_some_and(|b| b != Bend::default())
+    }
+
+    pub fn put_back(&mut self) {
+        if !self.bend_slur_to(Bend::default(), false) {
+            self.move_mark_to([0, 0], false);
+        }
+    }
+
     /// Moves the selected mark a little, in tenths of a space to the right and up. Returns whether
     /// there is one.
     pub fn nudge(&mut self, right: i32, up: i32) -> bool {
+        if let Some(b) = self.slur_bend() {
+            let by = |[x, y]: [i16; 2]| [x + right as i16, y + up as i16];
+            self.bend_slur_to(Bend { start: by(b.start), end: by(b.end), ..b }, false);
+            return true;
+        }
         let Some([x, y]) = self.mark_moved() else { return false };
         self.move_mark_to([x + right as i16, y + up as i16], false);
         true
@@ -1308,6 +1350,9 @@ impl Editor {
     }
 
     pub fn slur(&mut self) {
+        if matches!(self.selection, Selection::Slur(_)) {
+            return self.delete();
+        }
         if matches!(self.selection, Selection::Note(Elem { grace: Some(_), .. })) {
             return self.change_graces(|g| g.slur = !g.slur);
         }
@@ -1337,6 +1382,16 @@ impl Editor {
     /// turned by hand before go back to where the rules have them.
     pub fn flip(&mut self) {
         let width = self.layout.as_ref().map_or(0.0, |(k, _)| k.width);
+        if let Selection::Slur(id) = self.selection {
+            let now = self.layout(width).slurs().find(|s| s.0 == id).map(|(_, c, _)| {
+                // Which side of the straight way between its ends.
+                let down = across(c[0], c[3]);
+                c[1..3].iter().map(|p| (p.x - c[0].x) * down.x + (p.y - c[0].y) * down.y).sum::<f32>() < 0.0
+            });
+            let Some(up) = now else { return };
+            let chosen = self.score().slur_shape(id).way.is_some();
+            return self.edit(|t| t.set_slur_way(id, (!chosen).then_some(Way::of(!up))));
+        }
         let events = self.events();
         let layout = self.layout(width);
         let mut all: Vec<(Loc, bool)> = Vec::new();
@@ -1368,6 +1423,9 @@ impl Editor {
 
     /// The slurs that start or end on selected notes, or else those that go over them.
     pub fn slurs_here(&self) -> Vec<SlurId> {
+        if let Selection::Slur(id) = self.selection {
+            return vec![id];
+        }
         let events = self.events();
         let (Some(first), Some(last)) = (events.first(), events.last()) else { return vec![] };
         let s = self.score();
@@ -2155,7 +2213,27 @@ mod tests {
         e.selection = Selection::Note(Elem::new(at(2), None));
         assert_eq!(e.slurs_here(), [SlurId::Slur(at(1))]);
         e.slur_side(Some(Way::Up));
-        assert_eq!(e.score().slur_way(SlurId::Slur(at(1))), Some(Way::Up));
+        assert_eq!(e.score().slur_shape(SlurId::Slur(at(1))).way, Some(Way::Up));
+
+        // Or by itself.
+        e.selection = Selection::Slur(SlurId::Slur(at(1)));
+        let over = |e: &mut Editor| {
+            let (_, c, _) = e.layout(0.0).slurs().next().unwrap();
+            c[1].y < c[0].y
+        };
+        assert!(over(&mut e));
+        e.flip();
+        assert!(!over(&mut e), "back under the stems, which are up");
+        e.flip();
+        assert!(over(&mut e));
+        let height = |e: &mut Editor| e.layout(0.0).slurs().next().unwrap().1.map(|p| p.y);
+        let before = height(&mut e);
+        assert!(e.nudge(0, 10) && e.is_moved());
+        assert!(before.iter().zip(height(&mut e)).all(|(a, b)| (a - b - 1.0).abs() < 1e-3));
+        e.put_back();
+        assert!(!e.is_moved() && height(&mut e) == before);
+        e.delete();
+        assert_eq!((e.layout(0.0).slurs().count(), e.selection), (0, Selection::None));
     }
 
     #[test]

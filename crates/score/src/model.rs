@@ -353,6 +353,8 @@ pub enum MarkId {
     Direction(DirectionId),
     /// The dynamic of the note or rest there.
     Dynamic(Loc),
+    /// This is pulled into shape rather than moved.
+    Slur(SlurId),
 }
 
 impl From<DirectionId> for MarkId {
@@ -825,10 +827,68 @@ pub struct ByHand {
     pub slur: Option<Way>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub phrase: Option<Way>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub slur_bend: Bends,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub phrase_bend: Bends,
+}
+
+/// How far a slur was pulled from where it would be, in tenths of a staff space: its ends to the
+/// right and up, and its middle up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Bend {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub start: [i16; 2],
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub end: [i16; 2],
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub middle: i16,
+}
+
+impl Bend {
+    fn each(&self) -> [i16; 5] {
+        [self.start[0], self.start[1], self.end[0], self.end[1], self.middle]
+    }
+    pub fn is_near(&self) -> bool {
+        self.each().iter().all(|x| (-FURTHEST..=FURTHEST).contains(x))
+    }
+    pub fn clamped(self) -> Bend {
+        let near = |x: i16| x.clamp(-FURTHEST, FURTHEST);
+        Bend { start: self.start.map(near), end: self.end.map(near), middle: near(self.middle) }
+    }
+}
+
+/// The score and the parts are laid out differently, so each has its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Bends {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub score: Bend,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub part: Bend,
+}
+
+impl Bends {
+    pub fn of(&self, part: bool) -> Bend {
+        if part { self.part } else { self.score }
+    }
+    pub fn of_mut(&mut self, part: bool) -> &mut Bend {
+        if part { &mut self.part } else { &mut self.score }
+    }
+    pub fn is_near(&self) -> bool {
+        self.score.is_near() && self.part.is_near()
+    }
+}
+
+/// What was chosen by hand about a slur.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct SlurShape {
+    /// Its side.
+    pub way: Option<Way>,
+    pub bends: Bends,
 }
 
 /// One slur, by the note it starts on.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SlurId {
     Slur(Loc),
     Phrase(Loc),
@@ -929,9 +989,10 @@ pub struct Leap {
     pub voice: usize,
     /// How long after the start of the first note the last one starts, or is held.
     pub len: Frac,
-    /// Its side, if chosen by hand.
     #[serde(default, skip_serializing_if = "is_default")]
     pub way: Option<Way>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub bend: Bends,
 }
 
 /// Most of those that can start on one note.
@@ -1054,13 +1115,29 @@ impl Score {
         }
         out
     }
-    /// On which side a slur was put by hand.
-    pub fn slur_way(&self, id: SlurId) -> Option<Way> {
-        match id {
-            SlurId::Slur(l) => self.event(l)?.set.slur,
-            SlurId::Phrase(l) => self.event(l)?.set.phrase,
-            SlurId::Leap(l, to) => self.event(l)?.leaps.iter().find(|x| self.leaps_to(l, **x) == Some(to))?.way,
+    /// What was chosen by hand about a slur.
+    pub fn slur_shape(&self, id: SlurId) -> SlurShape {
+        let shape = |l: Loc| self.event(l).map(|e| match id {
+            SlurId::Slur(_) => SlurShape { way: e.set.slur, bends: e.set.slur_bend },
+            SlurId::Phrase(_) => SlurShape { way: e.set.phrase, bends: e.set.phrase_bend },
+            SlurId::Leap(_, to) => e.leaps.iter().find(|x| self.leaps_to(l, **x) == Some(to)).map(|l| SlurShape { way: l.way, bends: l.bend }).unwrap_or_default(),
+        });
+        let (SlurId::Slur(l) | SlurId::Phrase(l) | SlurId::Leap(l, _)) = id;
+        shape(l).unwrap_or_default()
+    }
+    /// The notes at both ends of a slur, if there is one.
+    pub fn slur_ends(&self, id: SlurId) -> Option<(Loc, Loc)> {
+        let (from, phrase) = match id {
+            SlurId::Slur(l) => (l, false),
+            SlurId::Phrase(l) => (l, true),
+            SlurId::Leap(l, to) => return self.event(l)?.leaps.iter().any(|x| self.leaps_to(l, *x) == Some(to)).then_some((l, to)),
+        };
+        if from.staff.part >= self.parts.len() || from.staff.staff >= self.parts[from.staff.part].staves.len() {
+            return None;
         }
+        let all = self.slurs(from.staff, from.voice, phrase);
+        let (_, (measure, at)) = *all.iter().find(|s| s.0 == (from.measure, from.at))?;
+        Some((from, Loc { measure, at, ..from }))
     }
     /// The slurs of a part from one voice to another, by the notes at both ends.
     pub fn leaps(&self, part: usize) -> Vec<(Loc, Loc)> {
@@ -1218,6 +1295,7 @@ impl Score {
         match id {
             MarkId::Direction(id) => self.direction(id).map(|d| d.moved),
             MarkId::Dynamic(loc) => self.event(loc).filter(|e| e.dynamic.is_some()).map(|e| e.dynamic_moved),
+            MarkId::Slur(_) => None,
         }
     }
     /// The moment `len` after another, staying before a barline rather than after it. Stops at the

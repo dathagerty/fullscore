@@ -122,6 +122,7 @@ fn start_of(ed: &Editor) -> Option<(usize, Frac)> {
             Some((id.measure, d.at))
         }
         Selection::Dynamic(l) => Some((l.measure, l.at)),
+        Selection::Slur(SlurId::Slur(l) | SlurId::Phrase(l) | SlurId::Leap(l, _)) => Some((l.measure, l.at)),
         Selection::None => None,
     }
 }

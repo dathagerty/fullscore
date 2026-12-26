@@ -833,10 +833,10 @@ impl App {
                     ui.close();
                 }
             });
-            if self.ed.mark_moved().is_some_and(|m| m != [0, 0])
+            if self.ed.is_moved()
                 && tool(ui, "Put back", false, true).on_hover_text("Where it would be if it had not been moved by hand").clicked()
             {
-                self.ed.move_mark_to([0, 0], false);
+                self.ed.put_back();
             }
             ui.separator();
             if tool(ui, "Tie", false, any).on_hover_text("Tie to the next note (T)").clicked() {
@@ -864,7 +864,7 @@ impl App {
                 }
                 ui.separator();
                 let slurs = self.ed.slurs_here();
-                let now = slurs.first().map(|s| self.ed.score().slur_way(*s));
+                let now = slurs.first().map(|s| self.ed.score().slur_shape(*s).way);
                 for (way, name) in [(Some(Way::Up), "Slur over the notes"), (Some(Way::Down), "Slur under the notes"), (None, "Slur where it fits")] {
                     if ui.add_enabled(now.is_some(), Button::new(name).selected(now == Some(way))).clicked() {
                         self.ed.slur_side(way);

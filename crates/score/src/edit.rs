@@ -603,10 +603,10 @@ impl Tx<'_> {
             // A smaller one goes beneath the one that is there.
             [low, _] if low.len() == 1 && low[0].0 <= new.0 && new.1 <= low[0].1 => {
                 let old = (place(low[0].0), place(low[0].1));
-                let way = self.score.slur_way(SlurId::Slur(old.0));
+                let shape = self.score.slur_shape(SlurId::Slur(old.0));
                 self.set_slur(old, false, false);
                 self.set_slur(old, true, true);
-                self.set_slur_way(SlurId::Phrase(old.0), way);
+                self.shape_slur(SlurId::Phrase(old.0), shape);
                 self.set_slur((from, to), false, true);
             }
             _ => self.set_slur((from, to), true, true),
@@ -632,7 +632,7 @@ impl Tx<'_> {
         }
         self.modify(from, |e| {
             e.leaps = kept;
-            e.leaps.extend(new.then_some(Leap { staff: to.staff.staff, voice: to.voice, len, way: None }));
+            e.leaps.extend(new.then_some(Leap { staff: to.staff.staff, voice: to.voice, len, way: None, bend: Bends::default() }));
         })
     }
 
@@ -640,7 +640,7 @@ impl Tx<'_> {
     /// would become its own.
     fn set_slur(&mut self, (from, to): (Loc, Loc), phrase: bool, on: bool) {
         self.modify(from, |e| *e.slur_ends_mut(phrase).0 = on);
-        self.set_slur_way(if phrase { SlurId::Phrase(from) } else { SlurId::Slur(from) }, None);
+        self.shape_slur(if phrase { SlurId::Phrase(from) } else { SlurId::Slur(from) }, SlurShape::default());
         self.modify(to, |e| *e.slur_ends_mut(phrase).1 = on);
         let mut at = from;
         while let Some((next, e)) = self.score.next_event(at).filter(|n| (n.0.measure, n.0.at) < (to.measure, to.at)) {
@@ -651,17 +651,42 @@ impl Tx<'_> {
         }
     }
 
-    /// Puts a slur over or under its notes, or with `None` where the rules have it.
+    /// Puts a slur over or under its notes, or with `None` where the rules have it. It is then as
+    /// if it had never been pulled.
     pub fn set_slur_way(&mut self, id: SlurId, way: Option<Way>) {
-        if self.score.slur_way(id) == way {
+        if self.score.slur_shape(id).way != way {
+            self.shape_slur(id, SlurShape { way, ..SlurShape::default() });
+        }
+    }
+
+    /// Pulls a slur into shape, in the score or in its part.
+    pub fn bend_slur(&mut self, id: SlurId, part: bool, to: Bend) {
+        let mut shape = self.score.slur_shape(id);
+        *shape.bends.of_mut(part) = to.clamped();
+        self.shape_slur(id, shape);
+    }
+
+    pub fn remove_slur(&mut self, id: SlurId) {
+        let Some((from, to)) = self.score.slur_ends(id) else { return };
+        match id {
+            SlurId::Slur(_) => self.set_slur((from, to), false, false),
+            SlurId::Phrase(_) => self.set_slur((from, to), true, false),
+            SlurId::Leap(..) => {
+                self.toggle_leap(from, to);
+            }
+        }
+    }
+
+    fn shape_slur(&mut self, id: SlurId, shape: SlurShape) {
+        if self.score.slur_shape(id) == shape {
             return;
         }
         match id {
-            SlurId::Slur(l) => self.modify(l, |e| e.set.slur = way),
-            SlurId::Phrase(l) => self.modify(l, |e| e.set.phrase = way),
+            SlurId::Slur(l) => self.modify(l, |e| (e.set.slur, e.set.slur_bend) = (shape.way, shape.bends)),
+            SlurId::Phrase(l) => self.modify(l, |e| (e.set.phrase, e.set.phrase_bend) = (shape.way, shape.bends)),
             SlurId::Leap(l, to) => {
                 let i = self.score.event(l).and_then(|e| e.leaps.iter().position(|x| self.score.leaps_to(l, *x) == Some(to)));
-                self.modify(l, |e| i.into_iter().for_each(|i| e.leaps[i].way = way))
+                self.modify(l, |e| i.into_iter().for_each(|i| (e.leaps[i].way, e.leaps[i].bend) = (shape.way, shape.bends)))
             }
         };
     }
@@ -796,6 +821,7 @@ impl Tx<'_> {
             MarkId::Dynamic(loc) => {
                 self.modify(loc, |e| *e.dynamic_moved.of_mut(part) = to);
             }
+            MarkId::Slur(_) => {}
         }
     }
 

@@ -4,7 +4,7 @@ use crate::font::{Face, music_bounds, text_width};
 use crate::layout::{Flow, Layout, NAME_SIZE, System, Unit};
 use crate::marks::{DASH, NOTCH, PEDAL, PedalEnd, PedalStart, SPEED, Above, HOOK, Mark, Ornate, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height, octave_height};
 use crate::measure::{Beam, CHORD, CLEF_CHANGE, Chord, SUNG, Spread, StaffEng, self};
-use crate::scene::{Elem, MUSIC, Pt, Rect, Scene, Shape, pt};
+use crate::scene::{Elem, Item, MUSIC, Pt, Rect, Scene, Shape, pt};
 use crate::smufl::*;
 use score::*;
 
@@ -131,13 +131,13 @@ impl Layout {
         };
         for l in s.marks.slurs.iter().filter(|l| seen(l.row, l.curve[0].x, l.curve[3].x)) {
             let p = l.curve.map(|p| pt(p.x, p.y + s.staff_y[l.row]));
-            out.push(Shape::Curve { p, thickness: 0.22 }, None);
+            out.items.push(Item { shape: Shape::Curve { p, thickness: 0.22 }, elem: None, mark: l.id.map(MarkId::Slur) });
         }
         for c in s.marks.crossings.iter() {
             let p = c.curve(|row| s.staff_y[row]);
             let (y0, y1) = p.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
             if p[3].x >= clip.min.x && p[0].x <= clip.max.x && y1 >= clip.min.y && y0 <= clip.max.y {
-                out.push(Shape::Curve { p, thickness: 0.22 }, None);
+                out.items.push(Item { shape: Shape::Curve { p, thickness: 0.22 }, elem: None, mark: Some(MarkId::Slur(c.id)) });
             }
         }
         for b in s.marks.brackets.iter().filter(|b| seen(0, b.x0, b.x1)) {

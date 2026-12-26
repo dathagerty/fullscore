@@ -1,7 +1,7 @@
 //! Flows measures into systems and pages, and answers questions about places.
 
 use crate::font::{Face, text_width};
-use crate::marks::{Line, Marks, Pin, Sign, Spans};
+use crate::marks::{bezier, Line, Marks, Pin, Sign, Spans};
 use crate::measure::{Chord, Fixed, MeasureEng, engrave, engrave_rests, warning};
 use crate::scene::{Elem, Pt, Rect, pt};
 use crate::smufl::{HEAD, barline};
@@ -581,7 +581,22 @@ impl Layout {
                 }
             }
         }
+        for (id, c, _) in self.slurs() {
+            let on = (0..=32).map(|i| bezier(&c, i as f32 / 32.0));
+            let d = on.map(|q| (q.x - p.x).hypot(q.y - p.y)).fold(f32::MAX, f32::min);
+            if d <= radius && best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, MarkId::Slur(id)));
+            }
+        }
         best.map(|b| b.1)
+    }
+
+    /// Each slur, or each piece of one, and whether it starts and ends there.
+    pub fn slurs(&self) -> impl Iterator<Item = (SlurId, [Pt; 4], [bool; 2])> {
+        self.systems.iter().flat_map(|s| {
+            let level = s.marks.slurs.iter().filter_map(|l| Some((l.id?, l.curve.map(|p| pt(p.x, p.y + s.staff_y[l.row])), l.ends)));
+            level.chain(s.marks.crossings.iter().map(|c| (c.id, c.curve(|row| s.staff_y[row]), [true; 2])))
+        })
     }
 
     /// The syllable under a point, or nearly: its note and its verse.
