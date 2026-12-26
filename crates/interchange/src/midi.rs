@@ -96,7 +96,7 @@ fn channels(score: &Score) -> Vec<(u8, Option<u8>)> {
         }
     };
     // Groups of parts, each kept in order and known by its first.
-    let mut groups: Vec<Vec<usize>> = (0..parts.len()).filter(|p| !parts[*p].instrument.is_kit()).map(|p| vec![p]).collect();
+    let mut groups: Vec<Vec<usize>> = (0..parts.len()).filter(|p| !parts[*p].instruments().iter().all(|i| i.is_kit())).map(|p| vec![p]).collect();
     let many = groups.len() > CHANNELS.len();
     while groups.len() > CHANNELS.len() {
         let pairs = (0..groups.len()).flat_map(|a| (a + 1..groups.len()).map(move |b| (a, b)));
@@ -169,30 +169,34 @@ fn play(what: &Performance, part: usize, (channel, kit): (u8, u8), ticks: impl F
     let notes: Vec<&Note> = what.notes.iter().filter(|n| track(n).staff.part == part).collect();
     let tick = |seconds: f64| ticks(what.clock.whole(seconds));
     let sound_of = |t: &Track, manner| if t.kit { kit } else { t.sound(manner) };
-    let (mut sound, mut turned) = (None, None);
-    let mut turn = |lane: &mut Lane, at: u32, to: u8| {
-        if turned.replace(to) != Some(to) {
+    // Pitched instruments of a player who has both go to the part's channel, and kits to the drums'.
+    let on = |t: &Track| if t.kit { DRUMS } else { channel };
+    let (mut sound, mut turned) = ([None; 16], [None; 16]);
+    let mut turn = |lane: &mut Lane, channel: u8, at: u32, to: u8| {
+        if turned[usize::from(channel)].replace(to) != Some(to) {
             lane.add(at, Rank::Setting, vec![0xB0 | channel, 11, to]);
         }
     };
-    if let Some(t) = what.tracks.iter().find(|t| t.staff.part == part) {
+    if let Some(t) = notes.first().map(|n| track(n)).or(what.tracks.iter().find(|t| t.staff.part == part)) {
         let first = notes.first().map_or(sound_of(t, Manner::Solo), |n| sound_of(t, n.manner));
-        lane.add(0, Rank::Setting, vec![0xC0 | channel, first]);
-        sound = Some(first);
-        turn(lane, 0, 127);
+        lane.add(0, Rank::Setting, vec![0xC0 | on(t), first]);
+        sound[usize::from(on(t))] = Some(first);
+        turn(lane, on(t), 0, 127);
     }
     // When each key now down will be let go.
-    let mut down: BTreeMap<u8, (u32, u32)> = BTreeMap::new();
-    let mut spans: Vec<(u8, u32, u32, u8)> = Vec::new();
+    let mut down: BTreeMap<(u8, u8), (u32, u32)> = BTreeMap::new();
+    let mut spans: Vec<((u8, u8), u32, u32, u8)> = Vec::new();
     let mut i = 0;
     while i < notes.len() {
         // Notes that sound together swell together.
         let first = notes[i];
         let held = track(first).sustains(first.manner);
+        let (channel, program) = (on(track(first)), sound_of(track(first), first.manner));
         let mut until = first.end;
         let mut j = i + 1;
         while let Some(n) = notes.get(j)
             && n.manner == first.manner
+            && (on(track(n)), sound_of(track(n), n.manner)) == (channel, program)
             && (n.start == first.start || held && n.start < until - SLUR)
         {
             until = until.max(n.end);
@@ -202,8 +206,7 @@ fn play(what: &Performance, part: usize, (channel, kit): (u8, u8), ticks: impl F
         i = j;
         let level = &track(first).level;
         let (from, to) = (tick(first.start), tick(until));
-        let program = sound_of(track(first), first.manner);
-        if sound.replace(program) != Some(program) {
+        if sound[usize::from(channel)].replace(program) != Some(program) {
             lane.add(from, Rank::Setting, vec![0xC0 | channel, program]);
         }
         let mut loudest = None;
@@ -216,37 +219,37 @@ fn play(what: &Performance, part: usize, (channel, kit): (u8, u8), ticks: impl F
                 .collect();
             let peak = curve.iter().map(|c| c.1).fold(1.0, f32::max);
             for (at, l) in curve {
-                turn(lane, at, (l / peak * 127.0).round().clamp(1.0, 127.0) as u8);
+                turn(lane, channel, at, (l / peak * 127.0).round().clamp(1.0, 127.0) as u8);
             }
             loudest = Some(peak);
         } else {
-            turn(lane, from, 127);
+            turn(lane, channel, from, 127);
         }
         for n in group {
             let l = loudest.unwrap_or_else(|| track(n).level.at(n.start)) + n.accent;
             let velocity = l.round().clamp(1.0, 127.0) as u8;
             let (start, mut end) = (tick(n.start), tick(n.end).max(tick(n.start) + 1));
             // A key can't be pressed twice: it is let go first, or already sounds.
-            if let Some(&(began, ends)) = down.get(&n.key)
+            if let Some(&(began, ends)) = down.get(&(channel, n.key))
                 && ends > start
             {
-                let before = spans.iter_mut().rev().find(|s| s.0 == n.key && s.1 == began);
+                let before = spans.iter_mut().rev().find(|s| s.0 == (channel, n.key) && s.1 == began);
                 if let Some(s) = before {
                     if began == start {
                         s.2 = ends.max(end);
                         s.3 = s.3.max(velocity);
-                        down.insert(n.key, (start, s.2));
+                        down.insert((channel, n.key), (start, s.2));
                         continue;
                     }
                     s.2 = start;
                 }
                 end = end.max(ends);
             }
-            down.insert(n.key, (start, end));
-            spans.push((n.key, start, end, velocity));
+            down.insert((channel, n.key), (start, end));
+            spans.push(((channel, n.key), start, end, velocity));
         }
     }
-    for (key, start, end, velocity) in spans {
+    for ((channel, key), start, end, velocity) in spans {
         lane.add(start, Rank::Strike, vec![0x90 | channel, key, velocity]);
         lane.add(end, Rank::Release, vec![0x80 | channel, key, 64]);
     }

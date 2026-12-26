@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 8,
+  "version": 9,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -36,7 +36,7 @@ Version 2 added `directions`, `tremolo` and `alternate`. Version 3 added repeats
 `measures`. Version 4 added `before` and `after` to events. Version 5 added `kit` and `lines` to
 instruments, and the `percussion` clef. Version 6 added `ornament`, `arpeggio` and `gliss` to
 events, and the last four `artics`. Version 7 added `clefs` to a staff's measures. Version 8 added `lyrics` to
-events, and note values below `1/64`. Older files are valid version 8 files without them.
+events, and note values below `1/64`. Version 9 added `changes` to a part. Older files are valid version 9 files without them.
 
 `style`, beside `header`, says how the score looks. Its only field is `hide_empty`: when true, printed pages leave out
 instruments that rest for a whole system, but for the first system. It changes no music, so it needed no new version:
@@ -75,6 +75,10 @@ taken again and only the last ending is played. Each jump is made once. `until: 
 `instrument.transposition` is the interval from written to sounding pitch: `diatonic` counts staff steps and `chromatic`
 semitones. `program` is a General MIDI program counted from zero. `family` is one of `woodwind`, `brass`, `percussion`,
 `keyboard`, `voice`, `strings`.
+
+Where the player takes up another instrument, or goes back to one, the part has it in `changes`, a list in order such as
+`[{ "measure": 12, "instrument": { … } }]`. It is played from the start of that measure, counted from zero and never the first.
+It has as many clefs as the first instrument, and they apply from there until the staves have others.
 
 An instrument without pitch has a `kit`, a list of its sounds, at most 128. Each has:
 

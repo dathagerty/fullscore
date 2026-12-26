@@ -190,8 +190,19 @@ impl MeasureInfo {
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Part {
+    /// What it is for at the start, and known by.
     pub instrument: Instrument,
+    /// Where the player takes up another, or the first again. In order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<InstrumentChange>,
     pub staves: Vec<Staff>,
+}
+
+/// Another instrument from the start of a measure on, never the first one. It has as many staves.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct InstrumentChange {
+    pub measure: usize,
+    pub instrument: Instrument,
 }
 
 impl Part {
@@ -201,7 +212,32 @@ impl Part {
             .iter()
             .map(|_| Staff { measures: vec![StaffMeasure::default(); measures] })
             .collect();
-        Part { instrument, staves }
+        Part { instrument, changes: vec![], staves }
+    }
+    fn change_before(&self, measure: usize) -> Option<&InstrumentChange> {
+        self.changes[..self.changes.partition_point(|c| c.measure <= measure)].last()
+    }
+    /// The instrument being played in a measure.
+    pub fn at(&self, measure: usize) -> &Instrument {
+        self.change_before(measure).map_or(&self.instrument, |c| &c.instrument)
+    }
+    /// The change that starts a measure.
+    pub fn change_at(&self, measure: usize) -> Option<&Instrument> {
+        self.change_before(measure).filter(|c| c.measure == measure).map(|c| &c.instrument)
+    }
+    /// How many lines its staves have at most.
+    pub fn most_lines(&self) -> u8 {
+        self.changes.iter().map(|c| c.instrument.lines).fold(self.instrument.lines, u8::max)
+    }
+    /// Every instrument once, the first one first.
+    pub fn instruments(&self) -> Vec<&Instrument> {
+        let mut all = vec![&self.instrument];
+        for c in &self.changes {
+            if !all.contains(&&c.instrument) {
+                all.push(&c.instrument);
+            }
+        }
+        all
     }
 }
 
@@ -776,13 +812,13 @@ impl Score {
     /// The clef in force at a moment, by the offset from a measure's start.
     pub fn clef_on(&self, staff: StaffId, measure: usize, at: Frac) -> Clef {
         let later = self.staff_measure(staff, measure).clefs.iter().rev().find(|c| c.at <= at);
-        let later = later.filter(|_| !self.parts[staff.part].instrument.is_kit());
+        let later = later.filter(|_| !self.parts[staff.part].at(measure).is_kit());
         later.map_or_else(|| self.clef_at(staff, measure), |c| c.clef)
     }
     /// The clefs that differ from the one before within a measure, after its start.
     pub fn clef_changes(&self, staff: StaffId, measure: usize) -> Vec<ClefChange> {
         let mut changes = self.staff_measure(staff, measure).clefs.clone();
-        if self.parts[staff.part].instrument.is_kit() {
+        if self.parts[staff.part].at(measure).is_kit() {
             changes.clear();
         }
         if !changes.is_empty() {
@@ -794,23 +830,28 @@ impl Score {
     /// The clef in force at the start of a measure.
     pub fn clef_at(&self, staff: StaffId, measure: usize) -> Clef {
         let part = &self.parts[staff.part];
-        if part.instrument.is_kit() {
+        let instrument = part.at(measure);
+        if instrument.is_kit() {
             return Clef::Percussion;
         }
-        let measures = &part.staves[staff.staff].measures;
+        // Another instrument starts with its own clef.
+        let from = part.change_before(measure).map_or(0, |c| c.measure);
+        let measure = measure - from;
+        let measures = &part.staves[staff.staff].measures[from..];
         let before = || measures[..measure].iter().rev().find_map(|m| m.clefs.last().map(|c| c.clef).or(m.clef));
         measures[measure]
             .clef
             .or_else(before)
-            .unwrap_or(part.instrument.clefs[staff.staff])
+            .unwrap_or(instrument.clefs[staff.staff])
     }
     /// The key a player reads, and the interval from sounding to written pitch.
     pub fn written_key(&self, part: usize, measure: usize, concert: bool) -> (Key, Interval) {
         let key = self.measures[measure].key;
-        if self.parts[part].instrument.is_kit() {
+        let instrument = self.parts[part].at(measure);
+        if instrument.is_kit() {
             return (Key::default(), Interval::UNISON);
         }
-        let t = self.parts[part].instrument.transposition;
+        let t = instrument.transposition;
         if !concert {
             return key.transpose(t.inverse());
         }

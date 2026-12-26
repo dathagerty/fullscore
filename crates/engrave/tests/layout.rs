@@ -921,3 +921,43 @@ fn letters_of_many_languages_can_be_printed() {
         }
     }
 }
+
+#[test]
+fn a_change_of_instrument_is_announced_and_brings_its_key() {
+    let get = |id: &str| instrument(id).unwrap();
+    let mut doc = Document::new(Score::new("", vec![get("oboe"), get("clarinet-bb")], 8, TimeSig::new(4, 4), Key::new(0)));
+    let id = StaffId { part: 1, staff: 0 };
+    for m in [0, 1, 4, 5] {
+        let loc = Loc { staff: id, measure: m, voice: 0, at: Frac::ZERO };
+        doc.edit(|t| t.enter(loc, Dur::new(Base::Whole), &["C5".parse().unwrap()]));
+    }
+    doc.edit(|t| t.set_instrument(1, 4, get("clarinet-a")));
+    let shown = |doc: &Document, view: &View| {
+        let layout = Engraver::default().layout(doc, view, Flow::Continuous);
+        let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+        let x = |m: usize| layout.measure_rect(id, m).unwrap().min.x;
+        let flats = scene.items.iter().filter_map(|i| match i.shape {
+            Shape::Glyph { ch: '\u{E260}' | '\u{E262}', at, .. } => Some(at),
+            _ => None,
+        });
+        let letters = scene.items.iter().filter_map(|i| match i.shape {
+            Shape::Glyph { face: Face::Roman, ch, .. } if ch != ' ' => Some(ch),
+            _ => None,
+        });
+        (letters.collect::<String>(), flats.filter(|p| p.x > x(4)).map(|p| p.y > layout.staff_tops()[layout.staff_tops().len() - 1] - 2.0).collect::<Vec<_>>())
+    };
+    // Written in D major in two sharps before, and in E flat in three flats from there.
+    let (words, signs) = shown(&doc, &full(&doc));
+    assert_eq!((words.matches("ClarinetinA").count(), words.matches("toClarinetinA").count()), (2, 1), "{words}");
+    assert_eq!(signs, [true; 3], "only on its own staff");
+    let part = View { parts: vec![1], concert: false };
+    assert_eq!(shown(&doc, &part).1, [true; 3]);
+    // A drum has one line, and barlines as tall as it.
+    let lines = |doc: &Document| {
+        let layout = Engraver::default().layout(doc, &part, Flow::Continuous);
+        layout.draw(doc.score(), Rect::EVERYTHING).items.len()
+    };
+    let before = lines(&doc);
+    doc.edit(|t| t.set_instrument(1, 4, get("triangle")));
+    assert_ne!(lines(&doc), before);
+}

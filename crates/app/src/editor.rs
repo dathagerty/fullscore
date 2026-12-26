@@ -237,7 +237,7 @@ impl Editor {
     }
 
     pub fn instrument(&self, loc: Loc) -> &Instrument {
-        &self.score().parts[loc.staff.part].instrument
+        self.score().parts[loc.staff.part].at(loc.measure)
     }
 
     pub fn last_written(&self) -> Option<Pitch> {

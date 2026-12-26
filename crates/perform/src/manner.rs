@@ -33,7 +33,6 @@ struct State {
 
 /// What a staff has been told, in order of time.
 pub struct Manners {
-    family: Family,
     sections: bool,
     states: Vec<(Frac, State)>,
 }
@@ -45,7 +44,6 @@ impl Manners {
 
     /// `back_to` says where a measure was played before, if there was just a jump back to it.
     pub fn read(score: &Score, staff: StaffId, sections: bool, back_to: impl Fn(usize) -> Option<usize>) -> Manners {
-        let family = score.parts[staff.part].instrument.family;
         let mut state = State::default();
         let mut states = vec![(Frac::ZERO, state)];
         let mut start = Frac::ZERO;
@@ -65,16 +63,17 @@ impl Manners {
             }
             start += info.len();
         }
-        Manners { family, sections, states }
+        Manners { sections, states }
     }
 
     fn state(&self, at: Frac) -> State {
         self.states[self.states.partition_point(|s| s.0 <= at).max(1) - 1].1
     }
 
-    pub fn at(&self, at: Frac) -> Manner {
+    /// How a member of a family plays then.
+    pub fn at(&self, at: Frac, family: Family) -> Manner {
         let s = self.state(at);
-        match self.family {
+        match family {
             Family::Strings if s.plucked => Manner::Pizzicato,
             Family::Strings if self.sections && !s.solo => Manner::Section,
             Family::Brass if s.muted => Manner::Muted,

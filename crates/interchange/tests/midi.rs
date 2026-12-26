@@ -233,3 +233,22 @@ fn each_time_through_a_repeat_has_its_own_verse() {
     let expected = [(0, "A-"), (3840, "men "), (7680, "O "), (11520, "men ")];
     assert_eq!(words, expected.map(|(at, t)| (at, t.to_string())));
 }
+
+#[test]
+fn a_change_of_instrument_changes_the_program() {
+    let mut doc = blank(&["flute"], 4);
+    for m in 0..4 {
+        write(&mut doc, loc(m, 0), &[("C5", "1/1")]);
+    }
+    doc.edit(|t| {
+        t.set_instrument(0, 1, instrument("piccolo").unwrap());
+        t.set_instrument(0, 3, instrument("snare-drum").unwrap());
+    });
+    let file = read(&to_midi(doc.score()));
+    let bar = notes(&file[1])[1].0;
+    let programs = settings(&file[1], 0xC);
+    assert_eq!(programs[..2], [(0, 73), (bar, 72)]);
+    assert_eq!(programs[2].0, bar * 3, "the kit, on the channel for drums");
+    let struck: Vec<(u8, u8)> = file[1].iter().filter(|e| e.1[0] & 0xF0 == 0x90).map(|e| (e.1[0], e.1[1])).collect();
+    assert_eq!(struck, [(0x90, 72), (0x90, 72), (0x90, 72), (0x99, 38)]);
+}

@@ -1,4 +1,4 @@
-use crate::{Clef, ClefChange, Direction, Event, Header, MeasureInfo, Part, Score, StaffId, StaffMeasure, Style};
+use crate::{Clef, ClefChange, Direction, Event, Header, Instrument, InstrumentChange, MeasureInfo, Part, Score, StaffId, StaffMeasure, Style};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The primitive changes. Applying one yields the one that undoes it, so undo needs no
@@ -24,11 +24,14 @@ pub struct Column {
     pub info: MeasureInfo,
     /// By part, then staff.
     pub staves: Vec<Vec<StaffMeasure>>,
+    /// The parts that change instrument here.
+    pub changes: Vec<(usize, Instrument)>,
 }
 
 impl Column {
-    fn changes_clef(&self) -> bool {
-        self.staves.iter().flatten().any(StaffMeasure::changes_clef)
+    /// Whether what follows is read differently for it.
+    fn governs(&self) -> bool {
+        !self.changes.is_empty() || self.staves.iter().flatten().any(StaffMeasure::changes_clef)
     }
 }
 
@@ -132,7 +135,7 @@ impl Tx<'_> {
                 if events.iter().all(|e| e.is_rest() && e.dynamic.is_none()) {
                     events.clear();
                 }
-                let instrument = &self.score.parts[staff.part].instrument;
+                let instrument = self.score.parts[staff.part].at(measure);
                 if instrument.is_kit() {
                     instrument.fit(&mut events);
                 }
@@ -173,25 +176,41 @@ impl Tx<'_> {
             }
             Op::InsertMeasures { at, columns } => {
                 let count = columns.len();
-                let clefs = columns.iter().any(Column::changes_clef);
+                let governs = columns.iter().any(Column::governs);
+                for p in &mut self.score.parts {
+                    p.changes.iter_mut().filter(|c| c.measure >= at).for_each(|c| c.measure += count);
+                }
                 for (i, col) in columns.into_iter().enumerate() {
                     self.score.measures.insert(at + i, col.info);
                     self.revs.insert(at + i, fresh());
+                    for (part, instrument) in col.changes {
+                        let all = &mut self.score.parts[part].changes;
+                        let place = all.partition_point(|c| c.measure < at + i);
+                        all.insert(place, InstrumentChange { measure: at + i, instrument });
+                    }
                     for (part, staves) in self.score.parts.iter_mut().zip(col.staves) {
                         for (staff, m) in part.staves.iter_mut().zip(staves) {
                             staff.measures.insert(at + i, m);
                         }
                     }
                 }
-                // A clef change governs everything after it.
-                if clefs {
+                // A change of clef or instrument governs everything after it.
+                if governs {
                     self.touch(at..n + count);
                 }
                 Op::RemoveMeasures { at, count }
             }
             Op::RemoveMeasures { at, count } => {
-                let columns: Vec<Column> = (0..count)
-                    .map(|_| {
+                let mut changes: Vec<Vec<(usize, Instrument)>> = vec![vec![]; count];
+                for (part, p) in self.score.parts.iter_mut().enumerate() {
+                    for c in p.changes.extract_if(.., |c| (at..at + count).contains(&c.measure)) {
+                        changes[c.measure - at].push((part, c.instrument));
+                    }
+                    p.changes.iter_mut().filter(|c| c.measure >= at).for_each(|c| c.measure -= count);
+                }
+                let columns: Vec<Column> = changes
+                    .into_iter()
+                    .map(|changes| {
                         self.revs.remove(at);
                         Column {
                             info: self.score.measures.remove(at),
@@ -201,10 +220,11 @@ impl Tx<'_> {
                                 .iter_mut()
                                 .map(|p| p.staves.iter_mut().map(|s| s.measures.remove(at)).collect())
                                 .collect(),
+                            changes,
                         }
                     })
                     .collect();
-                if columns.iter().any(Column::changes_clef) {
+                if columns.iter().any(Column::governs) {
                     self.touch(at..n);
                 }
                 Op::InsertMeasures { at, columns }

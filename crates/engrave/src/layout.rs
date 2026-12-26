@@ -152,6 +152,7 @@ fn condense(score: &Score, staves: &[StaffId], condense: bool) -> Vec<Range<usiz
                 && !(b.repeat_start || b.segno || b.coda)
                 && a.ending == b.ending
                 && staves.iter().all(|s| score.staff_measure(*s, m).clef.is_none() && score.staff_measure(*s, m - 1).clefs.is_empty())
+                && staves.iter().all(|s| score.parts[s.part].change_at(m).is_none())
         };
         match out.last_mut() {
             Some(r) if joins => r.end = m + 1,
@@ -249,17 +250,19 @@ impl Layout {
         if self.view.parts.len() < 2 {
             return 0.0;
         }
-        let width = |p: &usize| {
-            let i = &score.parts[*p].instrument;
-            text_width(Face::Roman, if full { &i.name } else { &i.short }, NAME_SIZE)
+        let width = |s: &str| text_width(Face::Roman, s, NAME_SIZE);
+        let widest = |p: &usize| {
+            let p = &score.parts[*p];
+            let later = p.changes.iter().map(|c| width(&c.instrument.short));
+            if full { width(&p.instrument.name) } else { later.fold(width(&p.instrument.short), f32::max) }
         };
-        self.view.parts.iter().map(width).fold(0.0, f32::max) + 3.5
+        self.view.parts.iter().map(widest).fold(0.0, f32::max) + 3.5
     }
 
     /// Heights of the staves from the first one's top line, wide enough apart for their music.
     fn stack(score: &Score, staves: &[StaffId], Marks { top, bottom, top_most, .. }: &Marks) -> (f32, Vec<f32>, f32) {
         let n = staves.len();
-        let edges = |i: usize| barline(score.parts[staves[i].part].instrument.lines);
+        let edges = |i: usize| barline(score.parts[staves[i].part].most_lines());
         let mut y = 0.0;
         let mut out = vec![0.0];
         for i in 1..n {

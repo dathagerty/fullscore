@@ -268,7 +268,11 @@ impl<'a> Reader<'a> {
         let mut score = Score { header: self.header(), style: Style::default(), measures: self.measures(count), parts: Vec::new() };
         for i in 0..self.parts.len() {
             let ins = self.instrument(i);
-            score.parts.push(Part::empty(ins, count));
+            let mut p = Part::empty(ins, count);
+            if self.kits[i].is_none() {
+                p.changes = self.changes(i, &p);
+            }
+            score.parts.push(p);
         }
         for i in 0..self.parts.len() {
             self.part(i, &mut score)?;
@@ -406,6 +410,70 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Where a player takes up another instrument: where notes are for another of the part's sounds
+    /// with a name we know, or are written for another transposition.
+    fn changes(&self, part: usize, p: &Part) -> Vec<InstrumentChange> {
+        let mut out: Vec<InstrumentChange> = Vec::new();
+        let id = all(self.root, "part").nth(part).and_then(|p| p.attribute("id"));
+        let entry = child(self.root, "part-list").and_then(|l| all(l, "score-part").find(|s| s.attribute("id") == id));
+        let first = entry.and_then(|e| child(e, "score-instrument")).and_then(|i| i.attribute("id"));
+        let mut st = PartState { divisions: 1, ..Default::default() };
+        let mut sound = first;
+        for (m, node) in self.parts[part].iter().enumerate() {
+            // What the measure starts with, and what sounds the first note is for.
+            let mut started = false;
+            let mut now = None;
+            let mut ahead = PartState { divisions: 1, transposition: st.transposition, clefs: st.clefs.clone(), ..Default::default() };
+            for n in node.children() {
+                match n.tag_name().name() {
+                    "attributes" => {
+                        attributes(n, &mut st);
+                        if !started {
+                            attributes(n, &mut ahead);
+                        }
+                    }
+                    "note" => {
+                        started = true;
+                        now = now.or_else(|| child(n, "instrument").and_then(|i| i.attribute("id")));
+                    }
+                    "direction" => now = now.or_else(|| child(child(n, "sound")?, "instrument-change")?.attribute("id")),
+                    "sound" => now = now.or_else(|| child(n, "instrument-change")?.attribute("id")),
+                    _ => {}
+                }
+            }
+            let before = out.last().map_or(&p.instrument, |c| &c.instrument);
+            let other = now.filter(|n| Some(*n) != sound);
+            sound = now.or(sound);
+            if m == 0 || other.is_none() && ahead.transposition == before.transposition {
+                continue;
+            }
+            let find = |tag, id| entry.and_then(|e| all(e, tag).find(|i| i.attribute("id") == id));
+            let name = other.and_then(|_| find("score-instrument", sound)).and_then(|i| text(i, "instrument-name"));
+            let program = find("midi-instrument", sound).and_then(|i| number(i, "midi-program")).map(|p| (p as i64 - 1).clamp(0, 127) as u8);
+            let known = name.as_ref().map(|n| recognise(n, program, ahead.transposition, false)).filter(|k| k.exact);
+            let clefs = (1..=p.staves.len()).map(|s| ahead.clefs.get(&s).copied().unwrap_or(p.instrument.clefs[s - 1])).collect();
+            let mut next = if sound == first && ahead.transposition == p.instrument.transposition {
+                p.instrument.clone()
+            } else if let (Some(name), Some(k)) = (name, known) {
+                // The same by another name, as for pizzicato, is no change.
+                if k.id == before.id && ahead.transposition == before.transposition {
+                    continue;
+                }
+                let program = program.unwrap_or(k.program);
+                Instrument { id: k.id, short: k.short, name, family: k.family, transposition: ahead.transposition, program, ..before.clone() }
+            } else if ahead.transposition != before.transposition {
+                Instrument { transposition: ahead.transposition, ..before.clone() }
+            } else {
+                continue;
+            };
+            if next != *before {
+                next.clefs = if next == p.instrument { next.clefs } else { clefs };
+                out.push(InstrumentChange { measure: m, instrument: next });
+            }
+        }
+        out
+    }
+
     fn part(&mut self, part: usize, score: &mut Score) -> Result<(), ImportError> {
         let nodes = self.parts[part].clone();
         let staves = score.parts[part].staves.len();
@@ -424,13 +492,20 @@ impl<'a> Reader<'a> {
             st.clock = Clock::default();
             let mut last = Frac::ZERO;
             let mut changes = std::mem::take(&mut ahead);
+            if let Some(i) = score.parts[part].change_at(m) {
+                // Its clef comes with it, unless the file goes on with the one before.
+                for (i, c) in i.clefs.iter().enumerate() {
+                    let old = std::mem::replace(&mut clefs[i], *c);
+                    changes.entry((i + 1, Frac::ZERO)).or_insert(old);
+                }
+            }
             for n in node.children() {
                 let at = st.clock.at;
                 match n.tag_name().name() {
                     "attributes" => {
                         let before = st.transposition;
                         attributes(n, &mut st);
-                        if m > 0 && st.transposition != before {
+                        if m > 0 && st.transposition != before && st.transposition != score.parts[part].at(m).transposition {
                             self.lose("changes of transposition (the notes still sound right)");
                         }
                         all(n, "clef").filter(|c| !is_kit && !plain_clef(*c)).for_each(|_| self.lose("unusual clefs, replaced by the nearest"));
@@ -470,6 +545,16 @@ impl<'a> Reader<'a> {
         self.keep_slurs(slurs, &mut bars);
         marks.wedges.iter().for_each(|_| self.lose("hairpins without an end"));
         self.voices(part, bars, marks.dynamics, score);
+        // Words that only say what is shown for every change of instrument.
+        let Part { changes, staves, .. } = &mut score.parts[part];
+        let names: Vec<(usize, String)> = changes.iter().map(|c| (c.measure, c.instrument.name.to_lowercase())).collect();
+        for (m, here) in staves.iter_mut().flat_map(|s| s.measures.iter_mut().enumerate()).filter(|_| !names.is_empty()) {
+            here.directions.retain(|d| {
+                let DirectionKind::Technique(t) = &d.kind else { return true };
+                let t = t.trim_end_matches('.').to_lowercase();
+                !names.iter().any(|(at, name)| t == *name && *at == m || m < *at && t.strip_prefix("to ").is_some_and(|t| t == name))
+            });
+        }
         Ok(())
     }
 
@@ -836,7 +921,7 @@ impl<'a> Reader<'a> {
             let written = Pitch::new(step(text(p, "step"))?, alter.round().clamp(-2.0, 2.0) as i8, octave(number(p, "octave")));
             // Remote keys are respelled for transposing instruments; undo that the same way.
             let (key, to_written) = score.written_key(part, m, false);
-            let usual = key.fifths == st.fifths && st.transposition == score.parts[part].instrument.transposition;
+            let usual = key.fifths == st.fifths && st.transposition == score.parts[part].at(m).transposition;
             return Some(written.transpose(if usual { to_written.inverse() } else { st.transposition }));
         }
         let u = child(n, "unpitched")?;

@@ -517,6 +517,11 @@ impl Canvas {
         if cam.to_screen(engrave::pt(names_end, 0.0)).x > rect.left() + GUTTER * 0.5 {
             return;
         }
+        // The names of what is played where the strip ends.
+        let edge = |r: engrave::Rect| cam.to_screen(engrave::pt(r.max.x, 0.0)).x > rect.left() + GUTTER;
+        let layout = ed.layout(width);
+        let first = (0..).map_while(|m| layout.measure_rect(staves[0], m)).take_while(|r| !edge(*r)).count();
+        let first = first.min(ed.score().measures.len() - 1);
         let strip = Rect::from_min_size(rect.min, vec2(GUTTER, rect.height()));
         painter.rect_filled(strip, 0.0, theme::PAPER);
         painter.vline(strip.right(), strip.y_range(), (1.0, theme::RULE));
@@ -528,7 +533,7 @@ impl Canvas {
             let last = staves[i..].iter().take_while(|s| s.part == id.part).count() - 1;
             let mid = (y + tops[i + last]) / 2.0 + 2.0;
             let at = pos2(strip.right() - 7.0, cam.to_screen(engrave::pt(0.0, mid)).y);
-            let name = &ed.score().parts[id.part].instrument.short;
+            let name = &ed.score().parts[id.part].at(first).short;
             painter.text(at, Align2::RIGHT_CENTER, name, FontId::proportional(size), theme::INK);
         }
     }

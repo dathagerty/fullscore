@@ -68,7 +68,7 @@ impl Player {
         Player {
             seats: what.tracks.iter().map(seat).collect(),
             heard: vec![true; what.tracks.len()],
-            master: master(what.tracks.len()),
+            master: master(what.tracks.iter().map(|t| t.staff).collect::<std::collections::HashSet<_>>().len()),
             patches,
             rate,
             now: 0.0,

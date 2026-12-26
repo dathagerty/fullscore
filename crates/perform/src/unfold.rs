@@ -30,7 +30,17 @@ impl Unfolded {
         });
         let measures = measures.collect();
         let staff = |s: &Staff| Staff { measures: order.iter().map(|m| s.measures[*m].clone()).collect() };
-        let part = |p: &Part| Part { instrument: p.instrument.clone(), staves: p.staves.iter().map(staff).collect() };
+        let part = |p: &Part| {
+            let changed = |i: &usize| *i > 0 && p.at(order[*i]) != p.at(order[*i - 1]);
+            let change = |i| InstrumentChange { measure: i, instrument: p.at(order[i]).clone() };
+            // It can come to a later instrument first only by a mark that skips, but it is allowed.
+            let first = order.first().map_or(&p.instrument, |m| p.at(*m));
+            Part {
+                instrument: first.clone(),
+                changes: (0..order.len()).filter(changed).map(change).collect(),
+                staves: p.staves.iter().map(staff).collect(),
+            }
+        };
         let parts = score.parts.iter().map(part).collect();
         Unfolded { score: Score { header: score.header.clone(), style: score.style, measures, parts }, order }
     }

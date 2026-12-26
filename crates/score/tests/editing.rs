@@ -243,7 +243,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":8"#, r#""version":9"#),
+        (r#""version":9"#, r#""version":10"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -379,8 +379,8 @@ fn a_tremolo_goes_on_over_the_barline_and_ends_with_the_note() {
 fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
-    for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#] {
-        let old = new.replacen(r#""version":8"#, version, 1);
+    for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#, r#""version":8"#] {
+        let old = new.replacen(r#""version":9"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -891,4 +891,89 @@ fn renaming_the_only_part_keeps_its_music() {
     doc.edit(|t| t.rename_part(0, "Klavier", "Klav."));
     assert_eq!(names(doc.score()), ["Klavier"]);
     assert_eq!(doc.score().parts[0].staves, music);
+}
+
+#[test]
+fn a_player_can_change_instrument() {
+    let get = |id: &str| instrument(id).unwrap();
+    let mut d1 = Document::new(Score::new("Test", vec![get("flute"), get("snare-drum")], 8, TimeSig::new(4, 4), Key::new(1)));
+    for m in 0..8 {
+        d1.edit(|t| t.enter(at(m, 0, 1), d("1/1"), &[p("C5")]));
+    }
+    let plain = d1.score().clone();
+    let has = |doc: &Document| -> Vec<(usize, String)> {
+        doc.score().check().unwrap();
+        assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+        doc.score().parts[0].changes.iter().map(|c| (c.measure, c.instrument.id.clone())).collect()
+    };
+    let is = |list: &[(usize, &str)]| list.iter().map(|(m, i)| (*m, i.to_string())).collect::<Vec<_>>();
+    d1.edit(|t| t.set_instrument(0, 2, get("alto-flute")));
+    let own = d1.score().parts[0].instrument.clone();
+    d1.edit(|t| t.set_instrument(0, 6, own.clone()));
+    assert_eq!(has(&d1), is(&[(2, "alto-flute"), (6, "flute")]));
+    // Notes sound the same and are read higher.
+    assert_eq!(show(&d1, V1, 0), show(&Document::new(plain.clone()), V1, 0));
+    let keys: Vec<i8> = (0..8).map(|m| d1.score().written_key(0, m, false).0.fifths).collect();
+    assert_eq!(keys, [1, 1, 0, 0, 0, 0, 1, 1]);
+    // Its own clef goes with the instrument, and a clef set for another doesn't.
+    d1.edit(|t| t.set_clef(V1, 1, Some(Clef::Bass)));
+    assert_eq!([1, 2, 6].map(|m| d1.score().clef_at(V1, m)), [Clef::Bass, Clef::Treble, Clef::Treble]);
+    d1.undo();
+
+    let before = d1.score().clone();
+    d1.edit(|t| t.insert_measures(2, 1));
+    assert_eq!(has(&d1), is(&[(3, "alto-flute"), (7, "flute")]), "measures put before leave it with its music");
+    d1.undo();
+    d1.edit(|t| t.remove_measures(1..4));
+    assert_eq!(has(&d1), is(&[(1, "alto-flute"), (3, "flute")]), "what is left is still for the same instruments");
+    d1.undo();
+    d1.edit(|t| t.remove_measures(0..3));
+    assert_eq!((has(&d1), &d1.score().parts[0].instrument.id[..]), (is(&[(3, "flute")]), "alto-flute"));
+    d1.undo();
+    d1.edit(|t| t.remove_measures(1..7));
+    assert_eq!(has(&d1), []);
+    d1.undo();
+    assert!(d1.edit(|t| t.set_time(0, TimeSig::new(3, 4))));
+    assert_eq!(has(&d1), is(&[(2, "alto-flute"), (8, "flute")]), "from the measure where it falls");
+    d1.undo();
+    assert!(d1.edit(|t| t.set_time(0, TimeSig::new(12, 4))));
+    assert_eq!(has(&d1), is(&[(1, "alto-flute"), (2, "flute")]));
+    d1.undo();
+    assert_eq!(*d1.score(), before);
+
+    // A new name goes with every return to it.
+    d1.edit(|t| t.rename_part(0, "Flute 2", "Fl. 2"));
+    assert_eq!(d1.score().parts[0].at(7).name, "Flute 2");
+    d1.undo();
+    // To go on with the one before is no change, and a needless one after it goes too.
+    d1.edit(|t| t.set_instrument(0, 2, own));
+    assert_eq!(*d1.score(), plain);
+    d1.undo();
+
+    // From pitches to a kit, and back.
+    d1.edit(|t| t.set_instrument(0, 2, get("snare-drum")));
+    let drum = get("snare-drum").kit[0].at;
+    assert_eq!(d1.score().voice(V1, 2, 0)[0].notes[0].pitch, drum);
+    assert_eq!(d1.score().voice(V1, 6, 0)[0].notes[0].pitch, p("C5"));
+    assert_eq!([1, 2, 6].map(|m| d1.score().clef_at(V1, m)), [Clef::Treble, Clef::Percussion, Clef::Treble]);
+    d1.edit(|t| t.enter(at(3, 0, 1), d("1/1"), &[p("G5")]));
+    assert_eq!(d1.score().voice(V1, 3, 0)[0].notes[0].pitch, drum);
+    assert!(d1.edit(|t| t.set_time(0, TimeSig::new(3, 4))));
+    has(&d1);
+    while d1.undo() {}
+    has(&d1);
+    d1.edit(|t| t.set_instrument(0, 2, get("piano")));
+    assert_eq!(has(&d1), [], "one with more staves doesn't fit");
+}
+
+#[test]
+fn impossible_changes_of_instrument_are_refused() {
+    let mut doc = doc(4, (4, 4));
+    doc.edit(|t| t.set_instrument(0, 2, instrument("viola").unwrap()));
+    let good = to_json(doc.score());
+    assert!(from_json(&good).is_ok());
+    for bad in ["\"measure\":0", "\"measure\":4"] {
+        assert!(from_json(&good.replace("\"measure\":2", bad)).is_err(), "{bad}");
+    }
+    assert!(from_json(&good.replace("[\"alto\"]", "[\"alto\",\"bass\"]")).is_err());
 }

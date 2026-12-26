@@ -73,30 +73,9 @@ impl Players {
             }
             Players::Adding(wanted) => {
                 field(ui, "Search", wanted);
-                let wanted = &*wanted;
-                let fits = |i: &Instrument| is_like(&i.name, wanted);
-                // As tall whatever is found, or the search box would move while typing.
-                list("catalog").auto_shrink(false).show(ui, |ui| {
-                    let mut any = false;
-                    for f in Family::ALL {
-                        let found: Vec<Instrument> = catalog().filter(|i| i.family == f && fits(i)).collect();
-                        if !found.is_empty() {
-                            ui.label(RichText::new(f.name()).small().color(theme::FAINT));
-                            any = true;
-                        }
-                        for i in found {
-                            let have = players.iter().filter(|p| p.id == i.id).count();
-                            let count = if have == 0 { String::new() } else { have.to_string() };
-                            let add = Button::new(&i.name).right_text(RichText::new(count).color(theme::ACCENT)).min_size(vec2(ui.available_width(), 0.0));
-                            if ui.add_enabled(players.len() < MAX_PARTS, add).clicked() {
-                                out.change = Some(Change::Add(i));
-                            }
-                        }
-                    }
-                    if !any {
-                        ui.label("No instrument has that name. Add one like it, and rename it.");
-                    }
-                });
+                let have = |i: &Instrument| players.iter().filter(|p| p.id == i.id).count();
+                let found = ui.add_enabled_ui(players.len() < MAX_PARTS, |ui| choose(ui, height, wanted, |_| true, have)).inner;
+                out.change = found.map(Change::Add);
                 ui.add_space(8.0);
                 if ui.button("Back").clicked() {
                     next = Some(Players::List);
@@ -126,6 +105,74 @@ impl Players {
         }
         if let Some(n) = next {
             *self = n;
+        }
+        out
+    }
+}
+
+/// The instruments there are, but for those that don't fit, among which one may be chosen.
+fn choose(ui: &mut Ui, height: f32, wanted: &str, fits: impl Fn(&Instrument) -> bool, have: impl Fn(&Instrument) -> usize) -> Option<Instrument> {
+    let mut out = None;
+    // As tall whatever is found, or the search box would move while typing.
+    ScrollArea::vertical().id_salt("catalog").max_height(height).auto_shrink(false).show(ui, |ui| {
+        let mut any = false;
+        for f in Family::ALL {
+            let found: Vec<Instrument> = catalog().filter(|i| i.family == f && fits(i) && is_like(&i.name, wanted)).collect();
+            if !found.is_empty() {
+                ui.label(RichText::new(f.name()).small().color(theme::FAINT));
+                any = true;
+            }
+            for i in found {
+                let count = have(&i);
+                let count = if count == 0 { String::new() } else { count.to_string() };
+                let add = Button::new(&i.name).right_text(RichText::new(count).color(theme::ACCENT)).min_size(vec2(ui.available_width(), 0.0));
+                if ui.add(add).clicked() {
+                    out = Some(i);
+                }
+            }
+        }
+        if !any {
+            ui.label("No instrument has that name. Add one like it, and rename it.");
+        }
+    });
+    out
+}
+
+/// Choosing what a player takes up from a measure on.
+pub struct Takes {
+    pub part: usize,
+    pub measure: usize,
+    wanted: String,
+}
+
+impl Takes {
+    pub fn new(part: usize, measure: usize) -> Takes {
+        Takes { part, measure, wanted: String::new() }
+    }
+
+    /// Returns the instrument chosen, or none if it is to stay as it is.
+    pub fn show(&mut self, ui: &mut Ui, part: &Part) -> Option<Option<Instrument>> {
+        ui.label(RichText::new(format!("{}, from measure {}", part.instrument.name, self.measure + 1)).color(theme::FAINT));
+        let mut out = None;
+        // Those the player has already had.
+        ui.horizontal_wrapped(|ui| {
+            for i in part.instruments() {
+                if ui.selectable_label(part.at(self.measure) == i, &i.name).clicked() {
+                    out = Some(Some(i.clone()));
+                }
+            }
+        });
+        field(ui, "Search", &mut self.wanted);
+        let height = ui.ctx().content_rect().height() * 0.4;
+        let fits = |i: &Instrument| i.clefs.len() == part.staves.len();
+        if let Some(i) = choose(ui, height, &self.wanted, fits, |_| 0) {
+            // The same one with its own name and number, if the player has it.
+            let own = part.instruments().into_iter().find(|o| o.id == i.id).cloned();
+            out = Some(Some(own.unwrap_or(i)));
+        }
+        ui.add_space(8.0);
+        if ui.button("Cancel").clicked() {
+            out = Some(None);
         }
         out
     }

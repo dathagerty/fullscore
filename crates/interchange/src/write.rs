@@ -144,6 +144,11 @@ fn staff_marks(s: &Score, id: StaffId, m: usize, hairpins: &[Hair]) -> Vec<(Frac
     out
 }
 
+/// The id of a sound: that of an instrument among those of its part, or one of its kit.
+fn sound(part: usize, which: usize, n: usize) -> String {
+    if which == 0 { format!("P{}-I{}", part + 1, n + 1) } else { format!("P{}-{}-I{}", part + 1, which + 1, n + 1) }
+}
+
 fn part_list(s: &Score, x: &mut Xml) {
     x.open("part-list");
     let family = |i: usize| s.parts.get(i).map(|p| p.instrument.family);
@@ -159,28 +164,35 @@ fn part_list(s: &Score, x: &mut Xml) {
             x.close("part-group");
         }
         let ins = &p.instrument;
+        let all = p.instruments();
         x.open(&format!("score-part id=\"P{}\"", i + 1));
         x.text("part-name", &ins.name);
         x.text("part-abbreviation", &ins.short);
-        for (n, d) in ins.kit.iter().enumerate() {
-            x.open(&format!("score-instrument id=\"P{}-I{}\"", i + 1, n + 1));
-            x.text("instrument-name", &d.name);
-            x.close("score-instrument");
+        for (which, ins) in all.iter().enumerate() {
+            for (n, d) in ins.kit.iter().enumerate() {
+                x.open(&format!("score-instrument id=\"{}\"", sound(i, which, n)));
+                x.text("instrument-name", &d.name);
+                x.close("score-instrument");
+            }
+            if !ins.is_kit() {
+                x.open(&format!("score-instrument id=\"{}\"", sound(i, which, 0)));
+                x.text("instrument-name", &ins.name);
+                x.close("score-instrument");
+            }
         }
-        for (n, d) in ins.kit.iter().enumerate() {
-            x.open(&format!("midi-instrument id=\"P{}-I{}\"", i + 1, n + 1));
-            x.text("midi-channel", 10);
-            x.text("midi-program", ins.program as u32 + 1);
-            x.text("midi-unpitched", d.key as u32 + 1);
-            x.close("midi-instrument");
-        }
-        if !ins.is_kit() {
-            x.open(&format!("score-instrument id=\"P{}-I1\"", i + 1));
-            x.text("instrument-name", &ins.name);
-            x.close("score-instrument");
-            x.open(&format!("midi-instrument id=\"P{}-I1\"", i + 1));
-            x.text("midi-program", ins.program as u32 + 1);
-            x.close("midi-instrument");
+        for (which, ins) in all.iter().enumerate() {
+            for (n, d) in ins.kit.iter().enumerate() {
+                x.open(&format!("midi-instrument id=\"{}\"", sound(i, which, n)));
+                x.text("midi-channel", 10);
+                x.text("midi-program", ins.program as u32 + 1);
+                x.text("midi-unpitched", d.key as u32 + 1);
+                x.close("midi-instrument");
+            }
+            if !ins.is_kit() {
+                x.open(&format!("midi-instrument id=\"{}\"", sound(i, which, 0)));
+                x.text("midi-program", ins.program as u32 + 1);
+                x.close("midi-instrument");
+            }
         }
         x.close("score-part");
         if before && !after {
@@ -233,8 +245,13 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
     }
 
     let prev = m.checked_sub(1).map(|i| &s.measures[i]);
-    let (key, to_written) = s.written_key(part, m, false);
-    let new_key = prev.is_none_or(|p| p.key != info.key);
+    let (_, to_written) = s.written_key(part, m, false);
+    let ins = p.at(m);
+    let change = p.change_at(m).filter(|_| m > 0);
+    let before = m.checked_sub(1).filter(|_| change.is_some()).map(|i| p.at(i));
+    // Percussion has none to show, but may be all there is to say it.
+    let fifths = |m: usize| if p.at(m).is_kit() { s.measures[m].key.fifths } else { s.written_key(part, m, false).0.fifths };
+    let new_key = prev.is_none_or(|p| p.key != info.key) || before.is_some() && fifths(m - 1) != fifths(m);
     let new_time = prev.is_none_or(|p| p.time != info.time);
     let ids: Vec<StaffId> = (0..p.staves.len()).map(|staff| StaffId { part, staff }).collect();
     let several = ids.len() > 1;
@@ -243,15 +260,17 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
         .map(|id| (id.staff, s.clef_at(*id, m)))
         .filter(|(i, c)| m == 0 || s.clef_on(ids[*i], m - 1, s.measures[m - 1].len()) != *c)
         .collect();
-    if new_key || new_time || !clefs.is_empty() {
+    let new_lines = before.map_or(5, |b| b.lines) != ins.lines;
+    let new_transposition = before.map_or(Interval::UNISON, |b| b.transposition) != ins.transposition;
+    let (new_lines, new_transposition) = if m == 0 || change.is_some() { (new_lines, new_transposition) } else { (false, false) };
+    if new_key || new_time || new_lines || new_transposition || !clefs.is_empty() {
         x.open("attributes");
         if m == 0 {
             x.text("divisions", whole / 4);
         }
         if new_key {
             x.open("key");
-            // Percussion has none to show, but may be all there is to say it.
-            x.text("fifths", if p.instrument.is_kit() { info.key.fifths } else { key.fifths });
+            x.text("fifths", fifths(m));
             x.close("key");
         }
         if new_time {
@@ -266,16 +285,16 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
         for (i, c) in clefs {
             clef(c, several.then_some(i), x);
         }
-        if m == 0 && p.instrument.lines != 5 {
+        if new_lines {
             for id in &ids {
                 let number = if several { format!(" number=\"{}\"", id.staff + 1) } else { String::new() };
                 x.open(&format!("staff-details{number}"));
-                x.text("staff-lines", p.instrument.lines);
+                x.text("staff-lines", ins.lines);
                 x.close("staff-details");
             }
         }
-        let t = p.instrument.transposition;
-        if m == 0 && t != Interval::UNISON {
+        let t = ins.transposition;
+        if new_transposition {
             // Whole octaves are stated separately from the rest.
             let octaves = t.chromatic / 12;
             x.open("transpose");
@@ -290,6 +309,15 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
     }
     if part == 0 {
         directions(info, x);
+    }
+    if let Some(i) = change {
+        let which = p.instruments().iter().position(|o| *o == i).unwrap_or(0);
+        x.open("direction placement=\"above\"");
+        x.line(&format!("<direction-type><words>{}</words></direction-type>", escape(&i.name)));
+        x.open("sound");
+        x.line(&format!("<instrument-change id=\"{}\"/>", sound(part, which, 0)));
+        x.close("sound");
+        x.close("direction");
     }
 
     let mut first = true;
@@ -453,7 +481,7 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         staff.iter().for_each(|n| x.text("staff", n));
         x.close("direction");
     }
-    let pen = Pen { part: loc.staff.part, instrument: &s.parts[loc.staff.part].instrument, to_written };
+    let pen = Pen::new(s, loc, to_written);
     graces(e, false, &pen, voice, staff, x);
     let kind = kind(e.dur.base);
     let before = if loc.at > Frac::ZERO {
@@ -662,10 +690,18 @@ fn kind(b: Base) -> &'static str {
 struct Pen<'a> {
     part: usize,
     instrument: &'a Instrument,
+    /// Which it is of the instruments of a player who has several.
+    which: Option<usize>,
     to_written: Interval,
 }
 
-impl Pen<'_> {
+impl<'a> Pen<'a> {
+    fn new(s: &'a Score, loc: Loc, to_written: Interval) -> Self {
+        let p = &s.parts[loc.staff.part];
+        let instrument = p.at(loc.measure);
+        let which = if p.changes.is_empty() { None } else { p.instruments().iter().position(|i| *i == instrument) };
+        Pen { part: loc.staff.part, instrument, which, to_written }
+    }
     fn pitch(&self, p: Pitch, x: &mut Xml) {
         if self.instrument.is_kit() {
             // The one line of a staff is the lowest of five to the format.
@@ -687,8 +723,11 @@ impl Pen<'_> {
     }
     /// Which sound of a kit it is.
     fn sound(&self, p: Pitch, x: &mut Xml) {
+        let which = self.which.unwrap_or(0);
         if let Some(n) = self.instrument.kit.iter().position(|d| d.at == p) {
-            x.line(&format!("<instrument id=\"P{}-I{}\"/>", self.part + 1, n + 1));
+            x.line(&format!("<instrument id=\"{}\"/>", sound(self.part, which, n)));
+        } else if self.which.is_some() {
+            x.line(&format!("<instrument id=\"{}\"/>", sound(self.part, which, 0)));
         }
     }
     fn head(&self, p: Pitch, x: &mut Xml) {

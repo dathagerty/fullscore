@@ -8,8 +8,8 @@ const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
 /// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing;
 /// 7 added clef changes inside a measure; 8 added lyrics, and notes
-/// shorter than a 64th.
-const VERSION: u32 = 8;
+/// shorter than a 64th; 9 added changes of instrument.
+const VERSION: u32 = 9;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -83,6 +83,29 @@ pub fn glance(text: &str) -> Option<Glance> {
     (s.format == FORMAT).then_some(Glance { title: s.header.title, composer: s.header.composer, parts: s.parts.len() })
 }
 
+impl Instrument {
+    fn check(&self, staves: usize) -> Result<(), String> {
+        let Instrument { name, transposition: t, kit, lines, .. } = self;
+        if t.diatonic.abs() > 28 || t.chromatic.abs() > 48 {
+            return Err(format!("{name} has an impossible transposition"));
+        }
+        if staves != self.clefs.len() {
+            return Err(format!("{name} has {staves} staves"));
+        }
+        let twice = |i: usize| kit[..i].iter().any(|d| d.at == kit[i].at);
+        if kit.len() > MOST_DRUMS || (0..kit.len()).any(|i| !kit[i].at.is_valid() || kit[i].key > 127 || twice(i)) {
+            return Err(format!("{name} has an impossible set of sounds"));
+        }
+        if !(*lines == 5 || *lines == 1 && !kit.is_empty()) {
+            return Err(format!("{name} has a staff of {lines} lines"));
+        }
+        if !kit.is_empty() && *t != Interval::UNISON {
+            return Err(format!("{name} has no pitch to transpose"));
+        }
+        Ok(())
+    }
+}
+
 impl Score {
     /// Verifies the invariants: aligned measures everywhere, and voices that fill them.
     pub fn check(&self) -> Result<(), String> {
@@ -113,29 +136,21 @@ impl Score {
         }
         for p in &self.parts {
             let name = &p.instrument.name;
-            let t = p.instrument.transposition;
-            if t.diatonic.abs() > 28 || t.chromatic.abs() > 48 {
-                return Err(format!("{name} has an impossible transposition"));
+            if p.staves.is_empty() {
+                return Err(format!("{name} has no staves"));
             }
-            if p.staves.is_empty() || p.staves.len() != p.instrument.clefs.len() {
-                return Err(format!("{name} has {} staves", p.staves.len()));
+            for i in std::iter::once(&p.instrument).chain(p.changes.iter().map(|c| &c.instrument)) {
+                i.check(p.staves.len())?;
             }
-            let kit = &p.instrument.kit;
-            let twice = |i: usize| kit[..i].iter().any(|d| d.at == kit[i].at);
-            if kit.len() > MOST_DRUMS || (0..kit.len()).any(|i| !kit[i].at.is_valid() || kit[i].key > 127 || twice(i)) {
-                return Err(format!("{name} has an impossible set of sounds"));
-            }
-            if !(p.instrument.lines == 5 || p.instrument.lines == 1 && !kit.is_empty()) {
-                return Err(format!("{name} has a staff of {} lines", p.instrument.lines));
-            }
-            if !kit.is_empty() && t != Interval::UNISON {
-                return Err(format!("{name} has no pitch to transpose"));
+            if !p.changes.is_sorted_by(|a, b| a.measure < b.measure) || p.changes.iter().any(|c| c.measure == 0 || c.measure >= n) {
+                return Err(format!("{name} changes instrument at an impossible place"));
             }
             for s in &p.staves {
                 if s.measures.len() != n {
                     return Err(format!("{name} has {} measures, not {n}", s.measures.len()));
                 }
                 for (i, m) in s.measures.iter().enumerate() {
+                    let kit = &p.at(i).kit;
                     let bounded = |f: Frac| f.num() <= 1 << 24 && f.den() <= 1 << 20;
                     for d in &m.directions {
                         let fine = match &d.kind {

@@ -681,3 +681,51 @@ fn every_instrument_is_known_again_by_its_name_and_sound() {
         assert_eq!((back.id, back.name, back.clefs, back.transposition), (i.id, i.name, i.clefs, i.transposition));
     }
 }
+
+#[test]
+fn changes_of_instrument_survive() {
+    let get = |id: &str| instrument(id).unwrap();
+    let mut doc = Document::new(Score::new("Doubling", vec![get("flute"), get("clarinet-bb"), get("violin")], 9, TimeSig::new(4, 4), Key::new(2)));
+    for part in 0..3 {
+        for m in [0, 3, 4, 6, 7, 8] {
+            let loc = Loc { staff: StaffId { part, staff: 0 }, measure: m, voice: 0, at: Frac::ZERO };
+            doc.edit(|t| t.enter(loc, Dur::new(Base::Half), &[Pitch::new(Step::A, 0, 4)]));
+        }
+    }
+    let first: Vec<Instrument> = doc.score().parts.iter().map(|p| p.instrument.clone()).collect();
+    doc.edit(|t| {
+        t.set_instrument(0, 3, get("piccolo"));
+        t.set_instrument(0, 6, first[0].clone());
+        t.set_instrument(1, 3, get("bass-clarinet"));
+        t.set_instrument(1, 4, get("clarinet-a"));
+        t.set_instrument(1, 7, first[1].clone());
+        t.set_instrument(2, 7, get("viola"));
+        t.set_clef(StaffId { part: 2, staff: 0 }, 8, Some(Clef::Treble));
+    });
+    let i = back(doc.score());
+    assert_eq!(i.lost, Vec::<String>::new());
+    for (a, b) in i.score.parts.iter().zip(&doc.score().parts) {
+        assert_eq!(a, b);
+    }
+    // Each is written in its own key.
+    let x = to_musicxml(doc.score());
+    let clarinet = x.split("<part id=\"P2\">").nth(1).unwrap().split("</part>").next().unwrap();
+    let fifths: Vec<&str> = clarinet.split("<fifths>").skip(1).map(|t| t.split('<').next().unwrap()).collect();
+    assert_eq!(fifths, ["4", "-1", "4"]);
+    assert!(x.contains("<instrument-change id=\"P1-2-I1\"/>") && x.contains("<words>Piccolo</words>"));
+}
+
+#[test]
+fn a_changed_transposition_is_a_change_of_instrument() {
+    let att = |s: &str| format!("<attributes>{s}</attributes>");
+    let t = |d: i32, c: i32| format!("<transpose><diatonic>{d}</diatonic><chromatic>{c}</chromatic></transpose>");
+    let bar = |n: u32, before: &str| format!("<measure number=\"{n}\">{before}{}</measure>", note("C", 8, "whole", ""));
+    let start = START.replace("</attributes>", &format!("{}</attributes>", t(-1, -2)));
+    let text = doc(&(bar(1, &start) + &bar(2, &att(&t(-2, -3))) + &bar(3, "") + &bar(4, &att(&t(-1, -2)))));
+    let i = from_musicxml(text.as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let p = &i.score.parts[0];
+    assert_eq!(p.changes.iter().map(|c| c.measure).collect::<Vec<_>>(), [1, 3]);
+    let sounds: Vec<String> = (0..4).map(|m| p.staves[0].measures[m].voices[0][0].notes[0].pitch.to_string()).collect();
+    assert_eq!(sounds, ["Bb4", "A4", "A4", "Bb4"]);
+}

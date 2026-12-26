@@ -6,7 +6,7 @@ use crate::files::{self, Reply};
 use crate::keyboards::{self, Keyboards};
 use crate::paint::icon;
 use crate::playback::Playback;
-use crate::players::{Change, Players};
+use crate::players::{Change, Players, Takes};
 use crate::shelf::{self, Shelf};
 use crate::theme::{self, TOUCH};
 use eframe::egui::{
@@ -62,6 +62,8 @@ enum Dialog {
     None,
     New(NewScore),
     Instruments(Players),
+    /// What a player takes up in the middle of the score.
+    Takes(Takes),
     /// The scores on the shelf, once they are known, and which is about to be deleted.
     Shelf { all: Option<Vec<shelf::Entry>>, deleting: Option<usize> },
     Header(Header),
@@ -990,7 +992,7 @@ impl App {
         }));
         let (staff, from, at) = self.ed.clef_place();
         let clef = self.ed.score().clef_on(staff, from, at);
-        let pitched = !self.ed.score().parts[staff.part].instrument.is_kit();
+        let pitched = !self.ed.score().parts[staff.part].at(from).is_kit();
         ui.add_enabled_ui(pitched, |ui| ui.menu_button("Clef", |ui| {
             let place = match (at.is_zero(), self.ed.writing) {
                 (true, _) => format!("From measure {}", from + 1),
@@ -1005,6 +1007,9 @@ impl App {
                 }
             }
         }));
+        if ui.button("Change instrument…").on_hover_text("As when a flute player takes up the piccolo").clicked() {
+            self.dialog = Dialog::Takes(Takes::new(staff.part, from));
+        }
         if ui.button("Tempo…").clicked() {
             let t = info.tempo.clone().unwrap_or(Tempo { text: String::new(), quarters: 100.0 });
             self.dialog = Dialog::Tempo { measure: m, text: t.text, quarters: t.quarters };
@@ -1194,6 +1199,7 @@ impl App {
             Dialog::New(NewScore { players: Some(p), .. }) | Dialog::Instruments(p) => p.title(),
             Dialog::New(_) => "New score",
             Dialog::Shelf { .. } => "My scores",
+            Dialog::Takes(_) => "Change instrument",
             Dialog::Header(_) => "Title and composer",
             Dialog::Tempo { .. } => "Tempo",
             Dialog::Words { .. } => "Text",
@@ -1236,6 +1242,14 @@ impl App {
                     }
                 }
                 Dialog::Shelf { all, deleting } => open = self.my_scores(ui, all.as_mut(), deleting),
+                Dialog::Takes(t) => {
+                    if let Some(chosen) = t.show(ui, &self.ed.score().parts[t.part]) {
+                        open = false;
+                        if let Some(i) = chosen {
+                            self.ed.edit(|x| x.set_instrument(t.part, t.measure, i));
+                        }
+                    }
+                }
                 Dialog::Instruments(players) => {
                     let now: Vec<Instrument> = self.ed.score().parts.iter().map(|p| p.instrument.clone()).collect();
                     let out = players.show(ui, &now);

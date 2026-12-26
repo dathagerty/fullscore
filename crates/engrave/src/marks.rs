@@ -427,7 +427,7 @@ impl Line<'_> {
 
     /// The highest and lowest points of what is drawn on a staff between two places.
     fn reach(&self, row: usize, (x0, x1): (f32, f32), xs: &[Vec<f32>], around: Around) -> (f32, f32) {
-        let (mut top, mut bottom) = barline(self.score.parts[self.staves[row].part].instrument.lines);
+        let (mut top, mut bottom) = barline(self.score.parts[self.staves[row].part].most_lines());
         let bottom_line = bottom;
         let mut cover = |a: f32, b: f32, t: f32, l: f32| {
             if a <= x1 && b >= x0 {
@@ -526,17 +526,44 @@ impl Line<'_> {
         }
     }
 
+    /// What a player is told of changing instruments: which to take, where the rests before it start,
+    /// and its name where it is played. With each, whether it is that.
+    fn instruments(&self, staff: StaffId, unit: &Unit) -> impl Iterator<Item = (String, bool)> + use<> {
+        let part = &self.score.parts[staff.part];
+        let here = unit.measure..unit.measure + unit.eng.span;
+        let silent = |m: &usize| part.staves.iter().all(|s| s.measures[*m].is_silent());
+        let mut out = vec![];
+        let mut before = 0;
+        for c in part.changes.iter().filter(|_| staff.staff == 0) {
+            if here.contains(&c.measure) {
+                out.push((c.instrument.name.clone(), true));
+            }
+            let rests = c.measure - (before..c.measure).rev().take_while(silent).count();
+            if rests < c.measure && (rests > before || before == 0) && here.contains(&rests) {
+                out.push((format!("to {}", c.instrument.name), false));
+            }
+            before = c.measure;
+        }
+        out.into_iter()
+    }
+
     /// Words over the staff, each above whatever it would touch.
     fn above(&self, row: usize, xs: &[Vec<f32>], around: Around, louds: &[Mark], out: &mut Vec<Mark>) {
         let staff = self.staves[row];
         let mut done: Vec<Mark> = Vec::new();
         for (u, unit) in self.units.iter().enumerate() {
+            let at = |at| self.x[u] + unit.eng.x_at(at, &xs[u]);
+            let mut all: Vec<(f32, String, Option<DirectionId>)> = Vec::new();
+            // What comes next is told as soon as the player is free.
+            all.extend(self.instruments(staff, unit).map(|(t, now)| (if now { at(Frac::ZERO) } else { self.x[u] + 0.8 }, t, None)));
             for (index, d) in self.score.staff_measure(staff, unit.measure).directions.iter().enumerate() {
-                let DirectionKind::Technique(text) = &d.kind else { continue };
-                let x0 = self.x[u] + unit.eng.x_at(d.at, &xs[u]);
-                let x1 = x0 + text_width(Face::Roman, text, WORDS);
-                let id = DirectionId { staff, measure: unit.measure, index };
-                let mut m = Mark { row, x0, x1, y: 0.0, sign: Sign::Words(Face::Roman, text.clone()), id: Some(id) };
+                if let DirectionKind::Technique(text) = &d.kind {
+                    all.push((at(d.at), text.clone(), Some(DirectionId { staff, measure: unit.measure, index })));
+                }
+            }
+            for (x0, text, id) in all {
+                let x1 = x0 + text_width(Face::Roman, &text, WORDS);
+                let mut m = Mark { row, x0, x1, y: 0.0, sign: Sign::Words(Face::Roman, text), id };
                 let mut roof = self.reach(row, (x0, x1), xs, around).0;
                 if self.numbered && row == 0 {
                     roof = roof.min(self.over_numbers((self.unit_at(x0), self.unit_at(x1)), (x0, x1)));

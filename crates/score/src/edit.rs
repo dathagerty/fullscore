@@ -517,7 +517,7 @@ impl Tx<'_> {
     /// Slides from a note to the next, or no longer. Refuses where there is none.
     pub fn set_gliss(&mut self, loc: Loc, on: bool) -> bool {
         let sounding = |e: Option<&Event>| e.is_some_and(|e| !e.is_rest());
-        let from = sounding(self.score.event(loc)) && !self.score.parts[loc.staff.part].instrument.is_kit();
+        let from = sounding(self.score.event(loc)) && !self.score.parts[loc.staff.part].at(loc.measure).is_kit();
         let to = sounding(self.score.next_event(loc).map(|n| n.1));
         from && (to || !on) && self.modify(loc, |e| e.gliss = on)
     }
@@ -700,10 +700,10 @@ impl Tx<'_> {
     /// Transposes everything on the staves by an interval, but for unpitched percussion.
     pub fn transpose(&mut self, staves: &[StaffId], measures: std::ops::Range<usize>, by: Interval) {
         for &s in staves {
-            if self.score.parts[s.part].instrument.is_kit() {
-                continue;
-            }
             for m in measures.clone() {
+                if self.score.parts[s.part].at(m).is_kit() {
+                    continue;
+                }
                 for v in 0..VOICES {
                     let mut events = self.score.voice(s, m, v).to_vec();
                     for e in &mut events {
@@ -824,6 +824,7 @@ impl Tx<'_> {
                 .iter()
                 .map(|p| vec![StaffMeasure::default(); p.staves.len()])
                 .collect(),
+            changes: vec![],
         }
     }
 
@@ -863,7 +864,9 @@ impl Tx<'_> {
         let barline = self.score.measures[total - 1].barline;
         let gone = self.score.between((measures.start, Frac::ZERO), (measures.start + count, Frac::ZERO));
         self.resize_hairpins_across(measures.start, |after| Frac::ZERO - after.min(gone));
+        let next = self.playing(measures.start + count);
         self.apply(Op::RemoveMeasures { at: measures.start, count });
+        self.go_on_playing(measures.start, next);
         if measures.end == total {
             self.set_info(self.score.measures.len() - 1, |i| i.barline = barline);
         }
@@ -903,7 +906,9 @@ impl Tx<'_> {
     /// Changes what an instrument is called.
     pub fn rename_part(&mut self, at: usize, name: &str, short: &str) {
         let mut part = self.score.parts[at].clone();
-        (part.instrument.name, part.instrument.short) = (name.into(), short.into());
+        let old = std::mem::replace(&mut part.instrument.name, name.into());
+        part.instrument.short = short.into();
+        part.rename_later(&old);
         self.replace_part(at, part);
     }
 
@@ -927,8 +932,55 @@ impl Tx<'_> {
         number(all.iter_mut().filter(mine));
         for (at, instrument) in all.into_iter().enumerate() {
             if self.score.parts[at].instrument != instrument {
-                let part = Part { instrument, ..self.score.parts[at].clone() };
+                let mut part = self.score.parts[at].clone();
+                let old = std::mem::replace(&mut part.instrument, instrument);
+                part.rename_later(&old.name);
                 self.replace_part(at, part);
+            }
+        }
+    }
+
+    /// Has a player take up another instrument from a measure on, up to the next change. Taking up
+    /// the one played before that removes a change. Notes keep their pitch, or go to the nearest
+    /// sound of a kit.
+    pub fn set_instrument(&mut self, at: usize, measure: usize, instrument: Instrument) {
+        let mut part = self.score.parts[at].clone();
+        if instrument.clefs.len() != part.staves.len() {
+            return;
+        }
+        let end = part.changes.iter().map(|c| c.measure).find(|m| *m > measure).unwrap_or(self.score.measures.len());
+        part.changes.retain(|c| c.measure != measure);
+        if measure == 0 {
+            part.instrument = instrument;
+        } else if *part.at(measure) != instrument {
+            let i = part.changes.partition_point(|c| c.measure < measure);
+            part.changes.insert(i, InstrumentChange { measure, instrument });
+        }
+        // What is now the same as before is no change.
+        let mut now = part.instrument.clone();
+        part.changes.retain(|c| std::mem::replace(&mut now, c.instrument.clone()) != c.instrument);
+        let new = part.at(measure).clone();
+        if new.is_kit() {
+            for m in part.staves.iter_mut().flat_map(|s| &mut s.measures[measure..end]) {
+                m.voices.iter_mut().for_each(|v| new.fit(v));
+            }
+        }
+        if part != self.score.parts[at] {
+            self.replace_part(at, part);
+        }
+    }
+
+    /// What each part plays in a measure, if there is such a measure.
+    fn playing(&self, measure: usize) -> Vec<Instrument> {
+        let all = self.score.parts.iter().filter(|_| measure < self.score.measures.len());
+        all.map(|p| p.at(measure).clone()).collect()
+    }
+
+    /// Changes instruments where measures before have gone and their changes with them.
+    fn go_on_playing(&mut self, measure: usize, instruments: Vec<Instrument>) {
+        for (at, instrument) in instruments.into_iter().enumerate() {
+            if *self.score.parts[at].at(measure) != instrument || measure == 0 && self.score.parts[at].change_at(0).is_some() {
+                self.set_instrument(at, measure, instrument);
             }
         }
     }
@@ -1042,9 +1094,38 @@ impl Tx<'_> {
                 }
             }
         }
+        // Players change at the barline before, or as soon as they can.
+        for (part, p) in self.score.parts.iter().enumerate() {
+            for c in p.changes.iter().filter(|c| (from..end).contains(&c.measure)) {
+                let at = self.score.between((from, Frac::ZERO), (c.measure, Frac::ZERO)) / time.len();
+                let i = ((at.num() / at.den()) as usize).max(usize::from(from == 0));
+                if let Some(column) = columns.get_mut(i) {
+                    column.changes.retain(|c| c.0 != part);
+                    column.changes.push((part, c.instrument.clone()));
+                }
+            }
+            let mut now = p.at(from);
+            for column in &mut columns {
+                now = column.changes.iter().find(|c| c.0 == part).map_or(now, |c| &c.1);
+                if now.is_kit() {
+                    column.staves[part].iter_mut().flat_map(|s| &mut s.voices).for_each(|v| now.fit(v));
+                }
+            }
+        }
+        let next = self.playing(end);
         self.apply(Op::InsertMeasures { at: end, columns });
         self.apply(Op::RemoveMeasures { at: from, count: end - from });
+        self.go_on_playing(from + count, next);
         true
+    }
+}
+
+impl Part {
+    /// Gives a new name to the first instrument where it is taken up again.
+    fn rename_later(&mut self, old: &str) {
+        for c in self.changes.iter_mut().filter(|c| c.instrument.id == self.instrument.id && c.instrument.name == old) {
+            c.instrument = self.instrument.clone();
+        }
     }
 }
 

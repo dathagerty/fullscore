@@ -15,7 +15,7 @@ use manner::Manners;
 use score::*;
 pub use score::{Family, ORCHESTRAL};
 
-/// One staff's worth of playing.
+/// One staff's worth of playing on one instrument.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Track {
     pub staff: StaffId,
@@ -32,8 +32,7 @@ pub struct Track {
 }
 
 impl Track {
-    fn new(score: &Score, staff: StaffId, level: Curve) -> Track {
-        let i = &score.parts[staff.part].instrument;
+    fn new(score: &Score, staff: StaffId, i: &Instrument, level: Curve) -> Track {
         let desk = score.parts[..staff.part].iter().filter(|p| p.instrument.id == i.id).count();
         Track { staff, instrument: i.id.clone(), program: i.program, kit: i.is_kit(), family: i.family, desk, level }
     }
@@ -133,13 +132,20 @@ impl Performance {
         let mut tracks: Vec<Track> = Vec::new();
         let mut notes: Vec<Note> = Vec::new();
         for staff in score.staff_ids() {
-            let track = tracks.len();
+            let part = &score.parts[staff.part];
+            let instruments = part.instruments();
+            let first = tracks.len();
+            let who = |m: usize| {
+                let instrument = part.at(m);
+                let i = instruments.iter().position(|i| *i == instrument).unwrap_or(0);
+                (first + i, instrument)
+            };
             let manners = Manners::new(unfolded, staff, sections);
             let level = Curve::new(unfolded, staff, &clock);
             for voice in 0..VOICES {
-                play(score, &clock, staff, voice, track, &manners, &level, &mut notes);
+                play(score, &clock, staff, voice, &who, &manners, &level, &mut notes);
             }
-            tracks.push(Track::new(score, staff, level));
+            tracks.extend(instruments.iter().map(|i| Track::new(score, staff, i, level.clone())));
         }
         notes.sort_by(|a, b| a.start.total_cmp(&b.start));
         Performance { tracks, notes, clock, order: unfolded.order.clone() }
@@ -149,11 +155,11 @@ impl Performance {
     /// always about as loud.
     pub fn glimpse(score: &Score, at: Loc, pitches: &[Pitch]) -> Performance {
         let start = score.measures[..at.measure].iter().map(MeasureInfo::len).fold(Frac::ZERO, |a, b| a + b);
-        let manner = Manners::read(score, at.staff, manner::has_sections(score), |_| None).at(start + at.at);
-        let instrument = &score.parts[at.staff.part].instrument;
+        let instrument = score.parts[at.staff.part].at(at.measure);
+        let manner = Manners::read(score, at.staff, manner::has_sections(score), |_| None).at(start + at.at, instrument.family);
         let note = |p: &Pitch| Note { track: 0, key: key(instrument, *p), start: 0.0, end: GLIMPSE, accent: 0.0, manner };
         Performance {
-            tracks: vec![Track::new(score, at.staff, Curve::steady(Dynamic::Mf))],
+            tracks: vec![Track::new(score, at.staff, instrument, Curve::steady(Dynamic::Mf))],
             notes: pitches.iter().map(note).collect(),
             clock: Clock::new(score),
             order: (0..score.measures.len()).collect(),
@@ -254,14 +260,14 @@ fn grace_times<'a>(clock: &Clock, line: &[Placed<'a>]) -> (Vec<(f64, f64)>, Vec<
     (times, out)
 }
 
-/// Plays one voice of one staff.
+/// Plays one voice of one staff. `who` says which track and instrument it is in a measure.
 #[allow(clippy::too_many_arguments)]
-fn play(
+fn play<'a>(
     score: &Score,
     clock: &Clock,
     staff: StaffId,
     voice: usize,
-    track: usize,
+    who: &impl Fn(usize) -> (usize, &'a Instrument),
     manners: &Manners,
     level: &Curve,
     out: &mut Vec<Note>,
@@ -273,25 +279,26 @@ fn play(
         line.extend(with_onsets(score.voice(staff, m, voice)).map(|(at, e)| Placed { at: start + at, place: place(at), e }));
         start += info.len();
     }
-    let instrument = &score.parts[staff.part].instrument;
-    let key = |p: Pitch| key(instrument, p);
     let ends = |p: &Placed| p.at + p.e.dur.len();
     let slurred = slurred(&line);
     let (times, graces) = grace_times(clock, &line);
     for q in graces {
         let p = &line[q.of];
+        let (track, instrument) = who(p.place.measure);
         // As loud as the note it belongs to, though that may be a moment later.
         let accent = level.at(seconds_of(clock, p.at)) - level.at(q.start) - if instrument.is_kit() { FLAM } else { 0.0 };
         let end = q.end + if q.slurred || slurred[q.of] { SLUR } else { 0.0 };
-        let manner = manners.at(p.at);
-        out.extend(q.grace.pitches.iter().map(|x| Note { track, key: key(*x), start: q.start, end, accent, manner }));
+        let manner = manners.at(p.at, instrument.family);
+        out.extend(q.grace.pitches.iter().map(|x| Note { track, key: key(instrument, *x), start: q.start, end, accent, manner }));
     }
     for (i, p) in line.iter().enumerate() {
         let e = p.e;
         if e.is_rest() {
             continue;
         }
-        let manner = manners.at(p.at);
+        let (track, instrument) = who(p.place.measure);
+        let key = |p: Pitch| key(instrument, p);
+        let manner = manners.at(p.at, instrument.family);
         let accent = accent(e);
         if e.tremolo > 0
             && let Some(strokes) = strokes(e, manner, times[i].0, times[i].1)

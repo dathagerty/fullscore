@@ -449,3 +449,24 @@ fn a_note_by_itself_is_played_as_it_would_be_there() {
     let struck = Performance::glimpse(doc.score(), loc(3, 0, f(0, 1)), &[drum.at]);
     assert_eq!(struck.notes[0].key, drum.key);
 }
+
+#[test]
+fn a_change_of_instrument_changes_the_sound() {
+    let mut doc = blank(&["flute", "timpani"], 4);
+    write(&mut doc, 0, &[("C5", "1/1"), ("C5", "1/1"), ("C5", "1/1"), ("C5", "1/1")]);
+    doc.edit(|t| {
+        t.set_instrument(0, 1, instrument("piccolo").unwrap());
+        t.set_instrument(0, 2, instrument("snare-drum").unwrap());
+        let own = t.score().parts[0].instrument.clone();
+        t.set_instrument(0, 3, own);
+        t.set_info(2, |i| i.repeat_end = Some(2));
+    });
+    let p = Performance::new(doc.score());
+    let heard: Vec<(&str, bool)> = p.notes.iter().map(|n| (&p.tracks[n.track].instrument[..], p.tracks[n.track].kit)).collect();
+    let once = [("flute", false), ("piccolo", false), ("snare-drum", true)];
+    assert_eq!(heard, [&once[..], &once[..], &[("flute", false)]].concat());
+    assert_eq!(keys(&p)[..3], [72, 72, 38]);
+    assert!(p.tracks.iter().all(|t| t.staff == staff(0) || t.instrument == "timpani"));
+    let one = Performance::glimpse(doc.score(), loc(0, 1, f(0, 1)), &["C5".parse().unwrap()]);
+    assert_eq!(one.tracks[0].instrument, "piccolo");
+}

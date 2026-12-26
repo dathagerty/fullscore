@@ -325,7 +325,7 @@ struct Reading<'a> {
 
 fn reading(s: &Score, id: StaffId, m: usize, concert: bool) -> Reading<'_> {
     let (key, to_written) = s.written_key(id.part, m, concert);
-    Reading { of: &s.parts[id.part].instrument, clef: s.clef_at(id, m), key, to_written }
+    Reading { of: s.parts[id.part].at(m), clef: s.clef_at(id, m), key, to_written }
 }
 
 pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool) -> MeasureEng {
@@ -445,7 +445,7 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
 /// A rest standing for several silent measures.
 pub fn engrave_rests(s: &Score, staves: &[StaffId], concert: bool, ms: Range<usize>, header: bool) -> MeasureEng {
     let mut out: Vec<StaffEng> =
-        staves.iter().map(|id| StaffEng { top: -2.6, ..StaffEng::new(s.parts[id.part].instrument.lines) }).collect();
+        staves.iter().map(|id| StaffEng { top: -2.6, ..StaffEng::new(s.parts[id.part].at(ms.start).lines) }).collect();
     let (lead, repeat) = lead_in(s, staves, concert, ms.start, header, &mut out);
     let tail = tail(s, staves, ms.end - 1, &mut out);
     let cols = vec![Column { at: Frac::ZERO, rod: 8.0, ideal: 11.0 }];
@@ -471,7 +471,7 @@ fn number(n: usize, x: f32, width: f32, y: f32) -> Vec<Fixed> {
 fn lead_in(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool, out: &mut [StaffEng]) -> (f32, Option<f32>) {
     let info = &s.measures[m];
     let prev = m.checked_sub(1).map(|p| &s.measures[p]);
-    let show_key = header || prev.is_some_and(|p| p.key != info.key);
+    let show_key = header || staves.iter().any(|id| new_key(s, *id, m, concert));
     let show_time = prev.is_none_or(|p| p.time != info.time);
     let mut x = if header { 0.7 } else { 0.0 };
     if header {
@@ -492,6 +492,12 @@ fn lead_in(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool,
     (x + LEAD_PAD, repeat)
 }
 
+/// Whether a staff is read in another key than before, because the key or the instrument changes.
+fn new_key(s: &Score, id: StaffId, m: usize, concert: bool) -> bool {
+    let Some(before) = m.checked_sub(1) else { return false };
+    s.written_key(id.part, before, concert).0 != s.written_key(id.part, m, concert).0
+}
+
 /// Places a measure's key and time signature from `x` on, and returns where they end.
 #[expect(clippy::too_many_arguments)]
 fn signatures(
@@ -501,7 +507,7 @@ fn signatures(
     let info = &s.measures[m];
     if show_key {
         let mut widest: f32 = 0.0;
-        for (row, id) in staves.iter().enumerate() {
+        for (row, id) in staves.iter().enumerate().filter(|(_, id)| header || new_key(s, **id, m, concert)) {
             let r = reading(s, *id, m, concert);
             let mut fifths = r.key.fifths;
             let mut glyph = smufl::accidental(fifths.signum());
@@ -538,7 +544,7 @@ fn signatures(
 /// signs on each staff, measured from the barline, and their width. Another movement needs none.
 pub fn warning(s: &Score, staves: &[StaffId], concert: bool, m: usize) -> Option<(Vec<Vec<Fixed>>, f32)> {
     let (last, next) = (s.measures.get(m.checked_sub(1)?)?, s.measures.get(m)?);
-    let new = (last.key != next.key, last.time != next.time);
+    let new = (staves.iter().any(|id| new_key(s, *id, m, concert)), last.time != next.time);
     if new == (false, false) || last.barline == Barline::Final {
         return None;
     }
