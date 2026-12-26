@@ -166,6 +166,14 @@ pub fn strokes(n: u8) -> char {
 
 pub fn dynamic(d: Dynamic) -> char {
     match d {
+        Dynamic::N => '\u{E526}',
+        Dynamic::Pppp => '\u{E529}',
+        Dynamic::Ffff => '\u{E531}',
+        Dynamic::Sfp => '\u{E537}',
+        Dynamic::Sffz => '\u{E53B}',
+        Dynamic::Fz => '\u{E535}',
+        Dynamic::Rf => '\u{E53C}',
+        Dynamic::Rfz => '\u{E53D}',
         Dynamic::Ppp => '\u{E52A}',
         Dynamic::Pp => '\u{E52B}',
         Dynamic::P => '\u{E520}',

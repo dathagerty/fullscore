@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 9,
+  "version": 10,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -36,7 +36,8 @@ Version 2 added `directions`, `tremolo` and `alternate`. Version 3 added repeats
 `measures`. Version 4 added `before` and `after` to events. Version 5 added `kit` and `lines` to
 instruments, and the `percussion` clef. Version 6 added `ornament`, `arpeggio` and `gliss` to
 events, and the last four `artics`. Version 7 added `clefs` to a staff's measures. Version 8 added `lyrics` to
-events, and note values below `1/64`. Version 9 added `changes` to a part. Older files are valid version 9 files without them.
+events, and note values below `1/64`. Version 9 added `changes` to a part. Version 10 added dynamics among a
+staff's `directions`, and `n`, `pppp`, `ffff`, `sfp`, `sffz`, `fz`, `rf` and `rfz`. Older files are valid version 10 files without them.
 
 `style`, beside `header`, says how the score looks. Its only field is `hide_empty`: when true, printed pages leave out
 instruments that rest for a whole system, but for the first system. It changes no music, so it needed no new version:
@@ -104,7 +105,7 @@ and lasts until the next. Changes inside the measure are in `clefs`, a list in t
 | `dur` | Note value as a fraction of a whole note, `2/1` to `1/256`; then a `.` per dot (at most 3); then `:3/2` for three in the time of two. For example `"1/8."` or `"1/8:3/2"`. |
 | `notes` | Its pitches, lowest first. None means a rest. |
 | `artics` | Any of `staccato`, `tenuto`, `accent`, `marcato`, `fermata`, `harmonic`, `up-bow`, `down-bow`, `breath`. A breath follows the note. |
-| `dynamic` | `ppp` to `fff`, `fp`, `sf` or `sfz`, taking effect here. |
+| `dynamic` | `n` (nothing), `pppp` to `ffff`, `fp`, `sfp`, `sf`, `sfz`, `sffz`, `fz`, `rf` or `rfz`, taking effect here. |
 | `slur_start`, `slur_end` | A slur starts or ends here. |
 | `tremolo` | Strokes through the stem, 1 to 5. |
 | `alternate` | Pitches that `notes` alternates with, in a tremolo between two notes. `dur` is then the length of the whole tremolo, and both sides are written with that value. Needs a `tremolo`. |

@@ -660,12 +660,18 @@ impl Line<'_> {
                 points.push(((unit.measure, c.at), m));
             }
             for (index, d) in self.score.staff_measure(staff, unit.measure).directions.iter().enumerate() {
-                let DirectionKind::Expression(text) = &d.kind else { continue };
                 let moment = (unit.measure, d.at);
+                let id = DirectionId { staff, measure: unit.measure, index };
+                if let DirectionKind::Dynamic(d) = d.kind {
+                    let g = smufl::dynamic(d);
+                    let b = music_bounds(g);
+                    let x0 = self.x[u] + unit.eng.x_at(moment.1, &xs[u]) + HEAD / 2.0 - (b.max.x - b.min.x) / 2.0;
+                    points.push((moment, Mark { row, x0, x1: x0 + b.max.x - b.min.x, y: 0.0, sign: Sign::Dynamic(g), id: Some(id) }));
+                }
+                let DirectionKind::Expression(text) = &d.kind else { continue };
                 let after = points[start..].iter().filter(|p| p.0 == moment).map(|p| p.1.x1 + GAP + 0.1);
                 let x0 = after.fold(self.x[u] + unit.eng.x_at(d.at, &xs[u]), f32::max);
                 let x1 = x0 + text_width(Face::Italic, text, WORDS);
-                let id = DirectionId { staff, measure: unit.measure, index };
                 points.push((moment, Mark { row, x0, x1, y: 0.0, sign: Sign::Words(Face::Italic, text.clone()), id: Some(id) }));
             }
         }

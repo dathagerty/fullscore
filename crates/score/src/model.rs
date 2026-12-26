@@ -284,6 +284,8 @@ pub struct Direction {
 pub enum DirectionKind {
     /// How to play, such as `pizz.` or `a2`: upright, above the staff.
     Technique(String),
+    /// Loudness from a moment on when no note starts there, or on a rest.
+    Dynamic(Dynamic),
     /// Character, such as `dolce`: italic, beside the dynamics.
     Expression(String),
     /// Lasts for `len`, which may run over barlines.
@@ -291,12 +293,13 @@ pub enum DirectionKind {
 }
 
 impl Direction {
-    /// The order marks are kept in: by time, then words before hairpins.
+    /// The order marks are kept in: by time, then hairpins last.
     pub fn order(&self) -> (Frac, u8) {
         let kind = match self.kind {
             DirectionKind::Technique(_) => 0,
-            DirectionKind::Expression(_) => 1,
-            DirectionKind::Hairpin { .. } => 2,
+            DirectionKind::Dynamic(_) => 1,
+            DirectionKind::Expression(_) => 2,
+            DirectionKind::Hairpin { .. } => 3,
         };
         (self.at, kind)
     }
@@ -431,6 +434,9 @@ pub enum Arpeggio {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Dynamic {
+    /// To or from nothing.
+    N,
+    Pppp,
     Ppp,
     Pp,
     P,
@@ -439,18 +445,35 @@ pub enum Dynamic {
     F,
     Ff,
     Fff,
+    Ffff,
     Fp,
+    Sfp,
     Sf,
     Sfz,
+    Sffz,
+    Fz,
+    Rf,
+    Rfz,
 }
 
 impl Dynamic {
-    pub const ALL: [Dynamic; 11] = [
-        Dynamic::Ppp, Dynamic::Pp, Dynamic::P, Dynamic::Mp, Dynamic::Mf, Dynamic::F, Dynamic::Ff,
-        Dynamic::Fff, Dynamic::Fp, Dynamic::Sf, Dynamic::Sfz,
+    pub const ALL: [Dynamic; 19] = [
+        Dynamic::N, Dynamic::Pppp, Dynamic::Ppp, Dynamic::Pp, Dynamic::P, Dynamic::Mp, Dynamic::Mf, Dynamic::F,
+        Dynamic::Ff, Dynamic::Fff, Dynamic::Ffff, Dynamic::Fp, Dynamic::Sfp, Dynamic::Sf, Dynamic::Sfz, Dynamic::Sffz,
+        Dynamic::Fz, Dynamic::Rf, Dynamic::Rfz,
     ];
     pub fn name(self) -> &'static str {
-        ["ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "fp", "sf", "sfz"][self as usize]
+        [
+            "n", "pppp", "ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "ffff", "fp", "sfp", "sf", "sfz", "sffz", "fz", "rf", "rfz",
+        ][self as usize]
+    }
+    /// Whether it is only for the note it is on, and leaves the loudness as it was.
+    pub fn passes(self) -> bool {
+        matches!(self, Dynamic::Sf | Dynamic::Sfz | Dynamic::Sffz | Dynamic::Fz | Dynamic::Rf | Dynamic::Rfz)
+    }
+    /// Whether it is loud for a moment and then soft.
+    pub fn drops(self) -> bool {
+        matches!(self, Dynamic::Fp | Dynamic::Sfp)
     }
 }
 

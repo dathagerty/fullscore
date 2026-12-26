@@ -243,7 +243,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":9"#, r#""version":10"#),
+        (r#""version":10"#, r#""version":11"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -269,6 +269,7 @@ fn marks(doc: &Document) -> Vec<String> {
     let s = doc.score();
     s.check().unwrap();
     let show = |m: usize, d: &Direction| match &d.kind {
+        DirectionKind::Dynamic(k) => format!("{m}:{} {}", d.at, k.name()),
         DirectionKind::Hairpin { len, .. } => format!("{m}:{} < {len}", d.at),
         DirectionKind::Technique(t) | DirectionKind::Expression(t) => format!("{m}:{} {t}", d.at),
     };
@@ -379,8 +380,8 @@ fn a_tremolo_goes_on_over_the_barline_and_ends_with_the_note() {
 fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
-    for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#, r#""version":8"#] {
-        let old = new.replacen(r#""version":9"#, version, 1);
+    for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#, r#""version":8"#, r#""version":9"#] {
+        let old = new.replacen(r#""version":10"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }

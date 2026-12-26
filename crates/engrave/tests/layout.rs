@@ -278,6 +278,33 @@ fn a_hairpin_stops_short_of_dynamics_and_goes_on_over_a_system_break() {
 }
 
 #[test]
+fn dynamics_during_a_note_or_rest_have_room_and_can_be_touched() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let v = StaffId { part: 0, staff: 0 };
+    doc.edit(|t| {
+        let l = Loc { staff: v, measure: 0, voice: 0, at: Frac::ZERO };
+        t.enter(l, Dur::new(Base::Whole), &["C5".parse().unwrap()]);
+        t.set_dynamic(l, Some(Dynamic::Sffz));
+        for measure in 0..2 {
+            for (beat, d) in [(1, Dynamic::Pppp), (2, Dynamic::Mf), (3, Dynamic::Ffff)] {
+                t.add_direction(v, measure, Direction { at: Frac::new(beat, 4), kind: DirectionKind::Dynamic(d) });
+            }
+        }
+    });
+    let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
+    let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+    let sffz = scene.items.iter().find(|i| matches!(i.shape, Shape::Glyph { ch, .. } if ch == dynamic_glyph(Dynamic::Sffz))).map(bounds).unwrap();
+    let mut end = sffz.max.x;
+    for measure in 0..2 {
+        for index in 0..3 {
+            let r = layout.direction_rect(DirectionId { staff: v, measure, index }).unwrap();
+            assert!(r.min.x > end, "{index} of measure {measure} starts at {} before {end}", r.min.x);
+            end = r.max.x;
+        }
+    }
+}
+
+#[test]
 fn long_words_do_not_squash_a_short_hairpin() {
     let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 1, TimeSig::new(4, 4), Key::new(0)));
     let v = StaffId { part: 0, staff: 0 };

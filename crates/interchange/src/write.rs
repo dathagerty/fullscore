@@ -134,6 +134,7 @@ fn staff_marks(s: &Score, id: StaffId, m: usize, hairpins: &[Hair]) -> Vec<(Frac
     for d in &s.staff_measure(id, m).directions {
         match &d.kind {
             DirectionKind::Technique(t) => out.push((d.at, "above", format!("<words>{}</words>", escape(t)))),
+            DirectionKind::Dynamic(k) => out.push((d.at, "below", format!("<dynamics><{}/></dynamics>", k.name()))),
             DirectionKind::Expression(t) => {
                 out.push((d.at, "below", format!("<words font-style=\"italic\">{}</words>", escape(t))));
             }

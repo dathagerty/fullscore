@@ -14,6 +14,8 @@ pub struct Curve(Vec<(f64, f32)>);
 
 pub fn loudness(d: Dynamic) -> f32 {
     match d {
+        Dynamic::N => 4.0,
+        Dynamic::Pppp => 10.0,
         Dynamic::Ppp => 18.0,
         Dynamic::Pp => 34.0,
         Dynamic::P => 50.0,
@@ -21,8 +23,10 @@ pub fn loudness(d: Dynamic) -> f32 {
         Dynamic::Mf => USUAL,
         Dynamic::F => 96.0,
         Dynamic::Ff => 111.0,
-        Dynamic::Fff => 125.0,
-        Dynamic::Fp | Dynamic::Sf | Dynamic::Sfz => 96.0,
+        Dynamic::Fff => 122.0,
+        Dynamic::Ffff => 127.0,
+        // Those that are loud for a moment.
+        _ => 96.0,
     }
 }
 
@@ -84,6 +88,7 @@ impl Marks {
                     DirectionKind::Hairpin { shape, len } => {
                         out.swells.push((at, at + len.to_f64(), *shape == Hairpin::Crescendo));
                     }
+                    DirectionKind::Dynamic(d) => out.set.push((at, *d)),
                     DirectionKind::Expression(t) | DirectionKind::Technique(t) => {
                         words.extend(gradual(t).map(|louder| (at, louder)));
                     }
@@ -93,7 +98,7 @@ impl Marks {
         }
         let end = start.to_f64();
         // A mark such as sf passes without changing what follows.
-        out.set.retain(|s| !matches!(s.1, Dynamic::Sf | Dynamic::Sfz));
+        out.set.retain(|s| !s.1.passes());
         out.set.sort_by(|a, b| a.0.total_cmp(&b.0));
         let turns: Vec<f64> = out.set.iter().map(|s| s.0).chain(out.swells.iter().map(|s| s.0)).chain(words.iter().map(|w| w.0)).collect();
         for (at, louder) in words {
@@ -126,7 +131,7 @@ impl Marks {
                 points.push((t, now));
                 points.push((t, loudness(d)));
                 now = loudness(d);
-                if d == Dynamic::Fp {
+                if d.drops() {
                     now = loudness(Dynamic::P);
                     points.push((t + 0.12, loudness(d)));
                     points.push((t + 0.3, now));
@@ -136,9 +141,9 @@ impl Marks {
                 let next = self.set.iter().find(|s| s.0 > from);
                 let to = next.map_or(to, |s| to.min(s.0));
                 let to = returns.peek().map_or(to, |r| to.min(r.0));
-                let goal = next.filter(|s| s.0 <= to + 0.25).map(|s| if s.1 == Dynamic::Fp { 96.0 } else { loudness(s.1) });
+                let goal = next.filter(|s| s.0 <= to + 0.25).map(|s| loudness(s.1));
                 let goal = goal.filter(|g| if louder { *g > now } else { *g < now });
-                let goal = goal.unwrap_or(if louder { now + STEP } else { now - STEP }).clamp(12.0, 126.0);
+                let goal = goal.unwrap_or(if louder { now + STEP } else { now - STEP }).clamp(if next.is_some_and(|s| matches!(s.1, Dynamic::N | Dynamic::Pppp)) { 1.0 } else { 12.0 }, 127.0);
                 points.push((clock.seconds(from), now));
                 points.push((clock.seconds(to), goal));
                 now = goal;

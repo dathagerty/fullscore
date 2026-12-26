@@ -1081,7 +1081,49 @@ impl Editor {
         }
     }
 
-    pub fn dynamic(&mut self, d: Option<Dynamic>) {
+    /// The beats on which something can change during the one long note or rest that is selected.
+    pub fn beats_within(&self) -> Vec<Frac> {
+        let [loc] = self.events()[..] else { return vec![] };
+        let s = self.score();
+        let Some(e) = s.event(loc) else { return vec![] };
+        let beat = beat_len(s.measures[loc.measure].time);
+        let first = loc.at.floor_to(beat) + beat;
+        std::iter::successors(Some(first), |b| Some(*b + beat)).take_while(|b| *b < loc.at + e.dur.len()).collect()
+    }
+
+    /// Puts a dynamic on the selected notes, or on a beat within the one selected. Where there are
+    /// only rests, it stands under the first. A selected dynamic is changed or removed.
+    pub fn dynamic(&mut self, d: Option<Dynamic>, within: Option<Frac>) {
+        if let Some((id, _)) = self.selected_dynamic() {
+            self.edit(|t| match d {
+                Some(d) => t.set_direction(id, DirectionKind::Dynamic(d)),
+                None => t.remove_direction(id),
+            });
+            return;
+        }
+        let under = |at: Loc| {
+            let there = self.score().staff_measure(at.staff, at.measure).directions.iter();
+            let index = there.clone().position(|o| o.at == at.at && matches!(o.kind, DirectionKind::Dynamic(_)));
+            (at, index.map(|index| DirectionId { staff: at.staff, measure: at.measure, index }))
+        };
+        let rests: Vec<Loc> = self.events().into_iter().filter(|l| self.score().event(*l).is_none_or(Event::is_rest)).collect();
+        let places: Vec<(Loc, Option<DirectionId>)> = match (within, self.events()[..].first()) {
+            (Some(at), Some(l)) => vec![under(Loc { at, ..*l })],
+            _ if rests.len() < self.events().len() => vec![],
+            _ => self.stretches().into_iter().map(|(staff, (measure, at), _)| under(Loc { staff, measure, voice: 0, at })).collect(),
+        };
+        if !places.is_empty() {
+            self.edit(|t| {
+                for (l, old) in places {
+                    match (d, old) {
+                        (Some(d), _) => t.add_direction(l.staff, l.measure, Direction { at: l.at, kind: DirectionKind::Dynamic(d) }),
+                        (None, Some(id)) => t.remove_direction(id),
+                        (None, None) => {}
+                    }
+                }
+            });
+            return;
+        }
         // On a block of measures, mark the first note of each voice.
         let mut seen = Vec::new();
         let mut locs = self.events();
@@ -1188,7 +1230,7 @@ impl Editor {
     /// Writes words at the start of the selection, or in place of the selected ones.
     pub fn words(&mut self, kind: DirectionKind) {
         if let Selection::Direction(id) = self.selection
-            && !matches!(self.score().direction(id), Some(Direction { kind: DirectionKind::Hairpin { .. }, .. }))
+            && self.selected_words().is_some()
         {
             self.edit(|t| t.set_direction(id, kind));
             // Changing between technique and expression can change its place among the marks.
@@ -1203,10 +1245,18 @@ impl Editor {
         });
     }
 
+    pub fn selected_dynamic(&self) -> Option<(DirectionId, Dynamic)> {
+        let Selection::Direction(id) = self.selection else { return None };
+        match self.score().direction(id)?.kind {
+            DirectionKind::Dynamic(d) => Some((id, d)),
+            _ => None,
+        }
+    }
+
     /// The selected words, if that is what is selected.
     pub fn selected_words(&self) -> Option<&DirectionKind> {
         let Selection::Direction(id) = self.selection else { return None };
-        self.score().direction(id).map(|d| &d.kind).filter(|k| !matches!(k, DirectionKind::Hairpin { .. }))
+        self.score().direction(id).map(|d| &d.kind).filter(|k| matches!(k, DirectionKind::Technique(_) | DirectionKind::Expression(_)))
     }
 
     /// Puts strokes on every selected note; pressing the same again takes them off.
@@ -1341,6 +1391,38 @@ mod tests {
         assert_eq!(directions(&e, 0, 0), [pin(Hairpin::Diminuendo)]);
         e.hairpin(Hairpin::Diminuendo);
         assert!(directions(&e, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn dynamics_go_on_later_beats_and_rests_and_can_be_changed() {
+        let mut e = editor();
+        e.set_base(Base::Half);
+        enter(&mut e, 0, &[Step::C]);
+        let start = Loc { staff: staff(0), measure: 0, voice: 0, at: Frac::ZERO };
+        let beat = |n| Frac::new(n, 4);
+        let at = |n, d| Direction { at: beat(n), kind: DirectionKind::Dynamic(d) };
+        e.selection = Selection::Span { from: start, to: start };
+        assert_eq!(e.beats_within(), [beat(1)]);
+        e.dynamic(Some(Dynamic::F), None);
+        e.dynamic(Some(Dynamic::P), Some(beat(1)));
+        assert_eq!(e.score().event(start).unwrap().dynamic, Some(Dynamic::F));
+        assert_eq!(directions(&e, 0, 0), [at(1, Dynamic::P)]);
+        // On the rest after it.
+        let rest = Loc { at: beat(2), ..start };
+        e.selection = Selection::Span { from: rest, to: rest };
+        e.dynamic(Some(Dynamic::Pp), None);
+        assert_eq!(directions(&e, 0, 0), [at(1, Dynamic::P), at(2, Dynamic::Pp)]);
+        e.dynamic(None, None);
+        assert_eq!(directions(&e, 0, 0), [at(1, Dynamic::P)]);
+        // Changed and removed when it is what is selected.
+        e.selection = Selection::Direction(DirectionId { staff: staff(0), measure: 0, index: 0 });
+        assert!(e.has_selection());
+        e.dynamic(Some(Dynamic::Mf), None);
+        assert_eq!(directions(&e, 0, 0), [at(1, Dynamic::Mf)]);
+        e.dynamic(None, None);
+        assert!(directions(&e, 0, 0).is_empty());
+        e.undo();
+        assert_eq!(directions(&e, 0, 0), [at(1, Dynamic::Mf)]);
     }
 
     #[test]

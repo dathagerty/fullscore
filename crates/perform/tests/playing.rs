@@ -140,6 +140,21 @@ fn sudden_accents_pass_and_forte_piano_drops() {
 }
 
 #[test]
+fn a_held_note_changes_loudness_on_a_later_beat() {
+    let mut doc = blank(&["flute"], 2);
+    write(&mut doc, 0, &[("C5", "1/1"), ("C5", "1/1")]);
+    doc.edit(|t| { t.set_dynamic(loc(0, 0, f(0, 1)), Some(Dynamic::F)); });
+    mark(&mut doc, 0, 0, f(1, 2), DirectionKind::Dynamic(Dynamic::Pp));
+    mark(&mut doc, 0, 1, f(0, 1), DirectionKind::Hairpin { shape: Hairpin::Diminuendo, len: f(3, 4) });
+    mark(&mut doc, 0, 1, f(3, 4), DirectionKind::Dynamic(Dynamic::N));
+    let p = Performance::new(doc.score());
+    let at = |s| p.tracks[0].level.at(s);
+    assert!(at(1.0) > 80.0 && at(3.0) < 40.0);
+    assert!(at(5.5) < at(4.0) && at(5.5) > at(7.5));
+    assert!(at(7.5) < 10.0, "down to nothing");
+}
+
+#[test]
 fn strings_change_manner_when_told() {
     let mut doc = blank(&["violin", "double-bass", "trumpet-bb"], 1);
     for part in 0..3 {

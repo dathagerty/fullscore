@@ -450,7 +450,7 @@ fn slurred(line: &[Placed]) -> Vec<bool> {
 
 fn accent(e: &Event) -> f32 {
     let mark = |a, by| if e.artics.contains(&a) { by } else { 0.0 };
-    let sudden = if matches!(e.dynamic, Some(Dynamic::Sf | Dynamic::Sfz)) { 28.0 } else { 0.0 };
+    let sudden = if e.dynamic.is_some_and(Dynamic::passes) { 28.0 } else { 0.0 };
     f32::max(sudden, f32::max(mark(Articulation::Accent, 14.0), mark(Articulation::Marcato, 18.0)))
 }
 

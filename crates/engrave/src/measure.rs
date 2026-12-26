@@ -586,16 +586,28 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
             SmallClef { at: c.at, col: 0, glyph, dx: 0.0, y }
         }));
     }
+    let onsets = || content.voices.iter().flat_map(|v| with_onsets(v));
+    let louds = content.directions.iter().filter_map(|d| if let DirectionKind::Dynamic(k) = d.kind { Some((d.at, k)) } else { None });
+    let louds: Vec<(Frac, Dynamic)> = onsets().filter_map(|(at, e)| Some((at, e.dynamic?))).chain(louds).collect();
+    let half = |at: Frac| louds.iter().find(|l| l.0 == at).map_or(0.0, |l| music_bounds(smufl::dynamic(l.1)).max.x / 2.0);
+    // Room is made between columns. What begins or ends during a note gets its share of the whole.
+    let mut room = |from: Frac, to: Frac, width: f32| {
+        let end = onsets().map(|o| o.0).filter(|t| *t >= to).min().unwrap_or(s.measures[m].len());
+        let begin = onsets().map(|o| o.0).filter(|t| *t <= from).max().unwrap_or(Frac::ZERO);
+        let share = ((end - begin) / (to - from)).to_f32().min(6.0);
+        out.hairpins.push((begin, end, width * share));
+    };
     for d in &content.directions {
-        let DirectionKind::Hairpin { len, .. } = d.kind else { continue };
-        let end = d.at + len;
-        if end <= s.measures[m].len() {
-            let dynamic = |at: Frac| {
-                let events = content.voices.iter().flat_map(|v| with_onsets(v));
-                let here = events.filter(|(t, _)| *t == at).filter_map(|(_, e)| e.dynamic).next();
-                here.map_or(0.0, |d| music_bounds(smufl::dynamic(d)).max.x / 2.0)
-            };
-            out.hairpins.push((d.at, end, 3.4 + dynamic(d.at) + dynamic(end)));
+        match d.kind {
+            DirectionKind::Hairpin { len, .. } if d.at + len <= s.measures[m].len() => {
+                room(d.at, d.at + len, 3.4 + half(d.at) + half(d.at + len));
+            }
+            DirectionKind::Dynamic(_) => {
+                if let Some(before) = louds.iter().map(|l| l.0).filter(|t| *t < d.at).max() {
+                    room(before, d.at, half(before) + half(d.at) + 0.8);
+                }
+            }
+            _ => {}
         }
     }
 

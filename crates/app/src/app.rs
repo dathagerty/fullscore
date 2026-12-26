@@ -1,6 +1,6 @@
 //! The window: bars of controls around the canvas, and dialogs.
 
-use crate::canvas::{Canvas, shortcuts};
+use crate::canvas::{Canvas, beat_name, shortcuts};
 use crate::editor::{Editor, Paper, Selection};
 use crate::files::{self, Reply};
 use crate::keyboards::{self, Keyboards};
@@ -9,6 +9,7 @@ use crate::playback::Playback;
 use crate::players::{Change, Players, Takes};
 use crate::shelf::{self, Shelf};
 use crate::theme::{self, TOUCH};
+use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{
     self, Align, Button, Color32, Layout as Flow, Mesh, Panel, Response, RichText, Role, ScrollArea, Sense, Shape, Ui, WidgetInfo,
     vec2,
@@ -39,6 +40,8 @@ pub struct App {
     notice: Option<(String, f64)>,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
+    /// Within a long note, the beat that a dynamic is to go on.
+    beat: Option<Frac>,
     shelf: Shelf,
     /// The open score's place on the shelf and the title it had there, once it has been put there.
     place: Option<(String, String)>,
@@ -127,6 +130,7 @@ impl App {
         ed.notice = trouble;
         App {
             stored: if moving { UNSAVED } else { ed.doc.version() },
+            beat: None,
             shelf,
             place,
             moving,
@@ -630,8 +634,8 @@ impl App {
             self.ed.toggle_tuplet();
         }
         // Counting up must not close it.
-        let stay = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        let menu = egui::containers::menu::MenuButton::new("⏷").config(stay);
+        let stay = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let menu = MenuButton::new("⏷").config(stay);
         menu.ui(ui, |ui| tall(ui, |ui| {
             let mut pick = None;
             for t in [3, 5, 6, 7, 9, 2, 4].map(Tuplet::usual) {
@@ -720,21 +724,40 @@ impl App {
                 }
             }
             ui.add_enabled_ui(any, |ui| {
-                ui.menu_button(RichText::new("Dynamics ⏷"), |ui| {
-                    ui.set_max_width(TOUCH * 4.0 + 24.0);
+                // It stays open when a beat is chosen, and forgets it when closed.
+                let stay = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                let (_, open) = MenuButton::new("Dynamics ⏷").config(stay).ui(ui, |ui| {
+                    ui.set_max_width(TOUCH * 5.0 + 32.0);
+                    // A long note can change on a later beat.
+                    let beats = self.ed.beats_within();
+                    let within = self.beat.filter(|b| beats.contains(b));
+                    if !beats.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            for b in std::iter::once(None).chain(beats.into_iter().map(Some)) {
+                                let place = b.map(|at| beat_name(self.ed.score(), Loc { at, ..self.ed.cursor }));
+                                if ui.selectable_label(within == b, place.as_deref().unwrap_or("start")).clicked() {
+                                    self.beat = b;
+                                }
+                            }
+                        });
+                    }
+                    let now = self.ed.selected_dynamic().map(|d| d.1);
                     ui.horizontal_wrapped(|ui| {
                         for d in Dynamic::ALL {
-                            if self.glyph(ui, engrave::dynamic_glyph(d), 34.0, false, true, d.name()).clicked() {
-                                self.ed.dynamic(Some(d));
+                            if self.glyph(ui, engrave::dynamic_glyph(d), 34.0, now == Some(d), true, d.name()).clicked() {
+                                self.ed.dynamic(Some(d), within);
                                 ui.close();
                             }
                         }
                     });
                     if ui.button("No dynamic").clicked() {
-                        self.ed.dynamic(None);
+                        self.ed.dynamic(None, within);
                         ui.close();
                     }
                 });
+                if open.is_none() {
+                    self.beat = None;
+                }
             });
             for (shape, ch, name) in [
                 (Hairpin::Crescendo, '\u{E53E}', "Crescendo (<)"),

@@ -90,6 +90,9 @@ fn marks_survive_wherever_they_stand() {
         t.add_direction(low, 1, mark(f(5, 8), DirectionKind::Technique("près de la table".into())));
         t.add_direction(low, 1, mark(f(5, 8), DirectionKind::Expression("poco <f>".into())));
         t.add_direction(high, 2, mark(f(0, 1), DirectionKind::Technique("à 2 & \"div.\"".into())));
+        // Dynamics on a rest and during a long note.
+        t.add_direction(high, 2, mark(f(1, 2), DirectionKind::Dynamic(Dynamic::Pppp)));
+        t.add_direction(low, 1, mark(f(1, 4), DirectionKind::Dynamic(Dynamic::Sfp)));
         t.enter(loc(high, 0, f(0, 1)), "1/2".parse().unwrap(), &[p("C5")]);
         t.set_tremolo(loc(high, 0, f(0, 1)), 2);
         t.enter(loc(high, 0, f(1, 2)), "1/4".parse().unwrap(), &[p("C5"), p("E5")]);
@@ -133,6 +136,55 @@ fn marks_are_read_as_other_programs_write_them() {
     let v = &m.voices[0];
     assert_eq!((v.len(), v[0].dur, v[0].tremolo, v[0].alternate.len()), (2, Dur::new(Base::Half), 3, 1));
     assert_eq!((v[1].dur, v[1].tremolo, v[1].alternate.len()), (Dur::new(Base::Half), 3, 0));
+}
+
+#[test]
+fn every_dynamic_survives_the_trip() {
+    let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap()], 5, TimeSig::new(4, 4), Key::new(0)));
+    doc.edit(|t| {
+        for (i, d) in Dynamic::ALL.into_iter().enumerate() {
+            let loc = Loc { staff: StaffId { part: 0, staff: 0 }, measure: i / 4, voice: 0, at: Frac::new(i as i64 % 4, 4) };
+            t.enter(loc, "1/4".parse().unwrap(), &["C5".parse().unwrap()]);
+            t.set_dynamic(loc, Some(d));
+        }
+    });
+    let i = back(doc.score());
+    assert_eq!((&i.score, i.lost.len()), (doc.score(), 0));
+}
+
+#[test]
+fn dynamics_go_on_the_note_they_are_nearly_under_and_otherwise_stand_alone() {
+    let dynamic = |d: &str, offset: i32| {
+        format!("<direction><direction-type><dynamics><{d}/></dynamics></direction-type><offset>{offset}</offset></direction>")
+    };
+    let start = START.replace("<divisions>2<", "<divisions>16<");
+    // Two divisions before the note, then half way through it.
+    let bar = [start, dynamic("p", 0), dynamic("p", 0), note("C", 32, "half", ""), dynamic("sfzp", -1), note("D", 32, "half", ""), dynamic("fz", -16)];
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{}</measure>", bar.concat())).as_bytes()).unwrap();
+    let m = &i.score.parts[0].staves[0].measures[0];
+    assert_eq!(m.voices[0].iter().map(|e| e.dynamic).collect::<Vec<_>>(), [Some(Dynamic::P), Some(Dynamic::Sfp)]);
+    assert_eq!(m.directions, [Direction { at: Frac::new(3, 4), kind: DirectionKind::Dynamic(Dynamic::Fz) }]);
+    assert_eq!(i.lost, Vec::<String>::new());
+}
+
+#[test]
+fn slurs_of_two_voices_with_the_same_number_are_told_apart() {
+    let slur = |kind: &str| format!("<notations><slur number=\"1\" type=\"{kind}\"/></notations>");
+    let second = |s: String| s.replace("<voice>1<", "<voice>2<");
+    let back = "<backup><duration>8</duration></backup>".to_string();
+    let bars = [
+        "<measure number=\"1\">".into(), START.into(), note("G", 8, "whole", &slur("start")), back.clone(),
+        second(note("C", 4, "half", &slur("start"))), second(note("D", 4, "half", &slur("stop"))), "</measure><measure number=\"2\">".into(),
+        note("A", 8, "whole", &slur("stop")), back, second(note("E", 8, "whole", "")), "</measure>".into(),
+    ];
+    let i = from_musicxml(doc(&bars.concat()).as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let ends = |measure: usize, voice: usize| {
+        let v = &i.score.parts[0].staves[0].measures[measure].voices[voice];
+        v.iter().map(|e| (e.slur_start, e.slur_end)).collect::<Vec<_>>()
+    };
+    assert_eq!((ends(0, 0), ends(1, 0)), (vec![(true, false)], vec![(false, true)]));
+    assert_eq!(ends(0, 1), [(true, false), (false, true)]);
 }
 
 #[test]

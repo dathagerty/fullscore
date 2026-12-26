@@ -154,14 +154,20 @@ struct End {
 #[derive(Default)]
 struct Slurs {
     graces: Vec<Loose>,
-    open: BTreeMap<String, End>,
+    /// Starts without an end so far, with the file's number for each, and ends without a start. The
+    /// file goes back in time for each voice, so either may come first.
+    open: Vec<(String, End)>,
+    ends: Vec<(String, End)>,
     done: Vec<(End, End)>,
 }
+
+type Loud = (usize, Frac, Frac, usize, Option<String>, Dynamic);
 
 /// Marks found on a part, before its measures are filled.
 #[derive(Default)]
 struct Marks {
-    dynamics: Vec<(usize, Frac, usize, Option<String>, Dynamic)>,
+    /// The measure, the moment, that of the note they are written beside, the staff and voice.
+    dynamics: Vec<Loud>,
     /// Hairpins begun and not ended, with the file's number for each, latest last.
     wedges: Vec<(String, (usize, Frac, usize, Hairpin))>,
     /// Where the last note under a trill ends, in each voice of a staff.
@@ -541,6 +547,8 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+        slurs.open.iter().for_each(|_| self.lose("slurs without an end"));
+        slurs.ends.iter().for_each(|_| self.lose("slurs without a start"));
         let slurs = self.attach_graces(slurs, &mut bars);
         self.keep_slurs(slurs, &mut bars);
         marks.wedges.iter().for_each(|_| self.lose("hairpins without an end"));
@@ -645,7 +653,7 @@ impl<'a> Reader<'a> {
                 "dynamics" => {
                     for d in notation.children().filter(Node::is_element) {
                         match dynamic(d.tag_name().name()) {
-                            Some(d) => marks.dynamics.push((m, at, staff, Some(voice.clone()), d)),
+                            Some(d) => marks.dynamics.push((m, at, at, staff, Some(voice.clone()), d)),
                             None => self.lose("unusual dynamics"),
                         }
                     }
@@ -791,21 +799,36 @@ impl<'a> Reader<'a> {
 
     fn slur(&mut self, n: Node, here: End, slurs: &mut Slurs) {
         let key = n.attribute("number").unwrap_or("1").to_string();
-        match n.attribute("type") {
-            Some("start") => drop(slurs.open.insert(key, here)),
-            Some("stop") => match slurs.open.remove(&key) {
-                Some(from) => {
-                    let when = |e: &End| (e.spot.0, e.spot.1);
-                    let graced = from.grace.is_some() || here.grace.is_some();
-                    if when(&from) < when(&here) || graced && when(&from) == when(&here) && from.grace != here.grace {
-                        slurs.done.push((from, here));
-                    } else {
-                        self.lose("slurs");
-                    }
+        let fits = |from: &End, to: &End| {
+            let when = |e: &End| (e.spot.0, e.spot.1);
+            let graced = from.grace.is_some() || to.grace.is_some();
+            when(from) < when(to) || graced && when(from) == when(to) && from.grace != to.grace
+        };
+        let start = match n.attribute("type") {
+            Some("start") => true,
+            Some("stop") => false,
+            _ => return,
+        };
+        // Voices use the same numbers at once, so one in the same voice is likelier than others.
+        let voice = |e: &End| (e.spot.2, e.spot.3.clone());
+        let list = if start { &mut slurs.ends } else { &mut slurs.open };
+        let near = |(k, e): &(String, End)| *k == key && if start { e.spot.0 == here.spot.0 && fits(&here, e) } else { fits(e, &here) };
+        let own = list.iter().rposition(|o| near(o) && voice(&o.1) == voice(&here));
+        // An end met before its start is only for one in another voice.
+        let found = own.or_else(|| list.iter().rposition(near)).map(|i| list.remove(i).1);
+        match (found, start) {
+            (Some(end), true) => slurs.done.push((here, end)),
+            (Some(from), false) => slurs.done.push((from, here)),
+            (None, true) => {
+                // One begun again in its voice never ended.
+                let old = slurs.open.iter().position(|o| o.0 == key && voice(&o.1) == voice(&here));
+                if let Some(i) = old {
+                    slurs.open.remove(i);
+                    self.lose("slurs without an end");
                 }
-                None => self.lose("slurs"),
-            },
-            _ => {}
+                slurs.open.push((key, here));
+            }
+            (None, false) => slurs.ends.push((key, here)),
         }
     }
 
@@ -954,7 +977,7 @@ impl<'a> Reader<'a> {
                 "dynamics" => {
                     for d in d.children().filter(Node::is_element) {
                         match dynamic(d.tag_name().name()) {
-                            Some(d) => marks.dynamics.push((m, at, staff, text(n, "voice"), d)),
+                            Some(d) => marks.dynamics.push((m, moment, at, staff, text(n, "voice"), d)),
                             None => self.lose("unusual dynamics"),
                         }
                     }
@@ -1162,12 +1185,14 @@ impl<'a> Reader<'a> {
             let voice = |s: &Spot| (s.2, s.3.clone(), s.0, s.1);
             voice(&a.0).cmp(&voice(&b.0)).then((b.1.0, b.1.1).cmp(&(a.1.0, a.1.1)))
         });
+        // The same one again is for another note of the chord.
+        slurs.dedup();
         let mut last: Option<Spot> = None;
         for (from, to) in slurs {
             let same = (from.2, &from.3) == (to.2, &to.3);
             let clear = last.as_ref().is_none_or(|l| (l.2, &l.3) != (from.2, &from.3) || (l.0, l.1) <= (from.0, from.1));
             if !same || !clear {
-                self.lose("slurs");
+                self.lose(if same { "slurs inside or across longer ones" } else { "slurs from one voice to another" });
                 continue;
             }
             for (spot, start) in [(&from, true), (&to, false)] {
@@ -1185,7 +1210,7 @@ impl<'a> Reader<'a> {
         &mut self,
         part: usize,
         bars: Vec<BTreeMap<(usize, String), Vec<Raw>>>,
-        marks: Vec<(usize, Frac, usize, Option<String>, Dynamic)>,
+        marks: Vec<Loud>,
         score: &mut Score,
     ) {
         let order = |v: &String| (v.parse::<u32>().unwrap_or(u32::MAX), v.clone());
@@ -1203,6 +1228,7 @@ impl<'a> Reader<'a> {
                 let rank = names[&staff].iter().position(|n| n.1 == voice).unwrap_or(0);
                 here.entry(staff).or_default().push((rank, voice, list));
             }
+            let mut taken: BTreeMap<usize, [Option<String>; VOICES]> = BTreeMap::new();
             for (staff, mut list) in here {
                 list.sort_by_key(|v| v.0);
                 // A lone voice takes the first place, whatever the file calls it.
@@ -1230,12 +1256,22 @@ impl<'a> Reader<'a> {
                         None => (0..count).for_each(|_| self.lose("notes in rhythms too fine to write")),
                     }
                 }
-                for (_, at, _, voice, d) in marks.iter().filter(|k| k.0 == m && k.2 == staff) {
-                    let first = slots.iter().position(|s| s.is_some() && s == voice).unwrap_or(0);
-                    let measure = &mut score.parts[part].staves[staff].measures[m];
-                    if !place(measure, first, *at, *d) {
-                        self.lose("dynamics under rests");
-                    }
+                taken.insert(staff, slots);
+            }
+            for (_, moment, beside, staff, voice, d) in marks.iter().filter(|k| k.0 == m) {
+                let slots = taken.get(staff);
+                let first = slots.and_then(|s| s.iter().position(|s| s.is_some() && s == voice)).unwrap_or(0);
+                let measure = &mut score.parts[part].staves[*staff].measures[m];
+                // A little away from its note, it is only moved to look better.
+                let near = if *moment > *beside { *moment - *beside } else { *beside - *moment } < Frac::new(1, 8);
+                if place(measure, first, *moment, *d) || near && place(measure, first, *beside, *d) {
+                    continue;
+                }
+                let other = |o: &&Direction| o.at == *moment && matches!(o.kind, DirectionKind::Dynamic(_));
+                match measure.directions.iter().find(other) {
+                    Some(o) if o.kind == DirectionKind::Dynamic(*d) => {}
+                    Some(_) => self.lose("second dynamics at one moment"),
+                    None => self.mark((m, *moment), StaffId { part, staff: *staff }, DirectionKind::Dynamic(*d), score),
                 }
             }
         }
@@ -1298,21 +1334,19 @@ fn add_mark(e: &mut Event, a: Articulation) {
     }
 }
 
-/// Puts a dynamic on the note at or after a time, preferring one voice.
+/// Puts a dynamic on the note at a time, preferring one voice. Says whether there is one with it.
 fn place(measure: &mut StaffMeasure, first: usize, at: Frac, d: Dynamic) -> bool {
-    for exact in [true, false] {
-        for v in [first, 1 - first] {
-            let mut p = Frac::ZERO;
-            for e in &mut measure.voices[v] {
-                if (p == at || (!exact && p > at)) && !e.is_rest() && e.dynamic.is_none() {
-                    e.dynamic = Some(d);
-                    return true;
-                }
-                p += e.dur.len();
+    [first, 1 - first].into_iter().any(|v| {
+        let mut p = Frac::ZERO;
+        for e in &mut measure.voices[v] {
+            if p == at && !e.is_rest() && e.dynamic.is_none_or(|o| o == d) {
+                e.dynamic = Some(d);
+                return true;
             }
+            p += e.dur.len();
         }
-    }
-    false
+        false
+    })
 }
 
 fn rests(out: &mut Vec<Event>, from: Frac, to: Frac, time: TimeSig) -> Option<()> {
@@ -1458,10 +1492,9 @@ fn metronome(n: Node) -> Option<f32> {
 
 fn dynamic(name: &str) -> Option<Dynamic> {
     let name = match name {
-        "pppp" | "ppppp" | "pppppp" => "ppp",
-        "ffff" | "fffff" | "ffffff" => "fff",
-        "fz" => "sf",
-        "sffz" => "sfz",
+        "ppppp" | "pppppp" => "pppp",
+        "fffff" | "ffffff" => "ffff",
+        "sfpp" | "sfzp" => "sfp",
         n => n,
     };
     Dynamic::ALL.into_iter().find(|d| d.name() == name)
