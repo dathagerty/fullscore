@@ -888,3 +888,64 @@ fn chords_are_named_when_a_file_only_says_their_kind() {
     }).collect();
     assert_eq!(got, ["Cm7", "C7b9", "C7omit3", "Technique(\"N.C.\")"]);
 }
+
+#[test]
+fn a_player_can_go_from_drums_to_bells_and_back() {
+    let players = [
+        vec!["snare-drum", "glockenspiel", "snare-drum", "xylophone", "glockenspiel"],
+        vec!["glockenspiel", "tam-tam", "triangle", "glockenspiel", "tam-tam"],
+        vec!["timpani", "cymbals", "timpani", "timpani", "cymbals"],
+    ];
+    let get = |id: &str| instrument(id).unwrap();
+    let mut doc = Document::new(Score::new("", players.iter().map(|p| get(p[0])).collect(), 11, TimeSig::new(4, 4), Key::new(2)));
+    doc.edit(|t| {
+        for (part, p) in players.iter().enumerate() {
+            for (i, id) in p.iter().enumerate().skip(1) {
+                t.set_instrument(part, i * 2, get(id));
+            }
+            for (i, id) in p.iter().enumerate() {
+                let pitch = get(id).kit.first().map_or("F4".parse().unwrap(), |d| d.at);
+                // The second measure of each two has nothing in it.
+                t.enter(Loc { staff: StaffId { part, staff: 0 }, measure: i * 2, voice: 0, at: Frac::ZERO }, Dur::new(Base::Half), &[pitch]);
+            }
+        }
+    });
+    let i = back(doc.score());
+    assert_eq!(i.lost, Vec::<String>::new());
+    for (a, b) in i.score.parts.iter().zip(&doc.score().parts) {
+        let list = |p: &Part| p.instruments().into_iter().cloned().collect::<Vec<_>>();
+        assert_eq!(list(a), list(b));
+        assert_eq!(a, b);
+    }
+}
+
+#[test]
+fn drums_and_bells_are_told_apart_without_being_named() {
+    // As from a program that says no more than which sound each note is for.
+    let sound = |id: &str, name: &str| format!("<score-instrument id=\"{id}\"><instrument-name>{name}</instrument-name></score-instrument>");
+    let list = sound("S", "Snare Drum") + &sound("G", "Glockenspiel")
+        + "<midi-instrument id=\"S\"><midi-channel>10</midi-channel><midi-unpitched>39</midi-unpitched></midi-instrument>\
+           <midi-instrument id=\"G\"><midi-program>10</midi-program></midi-instrument>";
+    let clef = |c: &str| format!("<attributes><clef><sign>{c}</sign></clef></attributes>");
+    let hit = "<note><unpitched><display-step>C</display-step><display-octave>5</display-octave></unpitched><duration>8</duration><instrument id=\"S\"/><voice>1</voice><type>whole</type></note>";
+    let bell = note("E", 8, "whole", "").replace("<voice>", "<instrument id=\"G\"/><voice>");
+    let rest = "<note><rest measure=\"yes\"/><duration>8</duration></note>";
+    let measures = [
+        START.replace("<sign>G</sign><line>2</line>", "<sign>percussion</sign>") + hit,
+        rest.to_string(),
+        clef("G") + &bell,
+        // Said ahead of time, at the end of the line.
+        bell.clone() + &clef("percussion"),
+        hit.to_string(),
+    ];
+    let measures: String = measures.iter().enumerate().map(|(i, m)| format!("<measure number=\"{}\">{m}</measure>", i + 1)).collect();
+    let x = doc(&measures).replace("<part-name>Flute</part-name>", &format!("<part-name>Percussion 1</part-name>{list}"));
+    let i = from_musicxml(x.as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let p = &i.score.parts[0];
+    let got: Vec<(usize, &str, bool)> = [(0, &p.instrument)].into_iter().chain(p.changes.iter().map(|c| (c.measure, &c.instrument))).map(|(m, i)| (m, &i.name[..], i.is_kit())).collect();
+    assert_eq!(got, [(0, "Percussion 1", true), (2, "Glockenspiel", false), (4, "Percussion 1", true)]);
+    assert_eq!(p.changes[0].instrument.id, "glockenspiel");
+    let staff = StaffId { part: 0, staff: 0 };
+    assert_eq!([0, 2, 4].map(|m| i.score.clef_at(staff, m)), [Clef::Percussion, Clef::Treble, Clef::Percussion]);
+}

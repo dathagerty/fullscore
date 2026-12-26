@@ -77,20 +77,104 @@ impl Sounds {
     }
 }
 
-/// Reads a part as an unpitched instrument, if it is one.
-pub fn find(entry: Option<Node>, name: &str, short: Option<String>, measures: &[Node], staves: usize) -> Option<Found> {
+/// Measures a player spends on drums or on a tuned instrument, up to the next.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Stretch {
+    pub from: usize,
+    pub kit: bool,
+    /// What the instrument is called where it is taken up, if the file says.
+    pub name: Option<String>,
+}
+
+/// The sound a player changes to, if a node says that, and the words with it.
+fn taken_up<'a>(n: Node<'a, 'a>) -> Option<(&'a str, String)> {
+    let sound = if n.has_tag_name("sound") { n } else { child(n, "sound")? };
+    let id = child(sound, "instrument-change")?.attribute("id")?;
+    let words = all(n, "direction-type").filter_map(|d| text(d, "words")).collect::<Vec<_>>().join(" ");
+    Some((id, words.trim().into()))
+}
+
+/// Where a player goes from drums to a tuned instrument, back, or from some drums to others.
+pub fn stretches(entry: Option<Node>, measures: &[Node]) -> Vec<Stretch> {
+    let id = |n: Node| child(n, "instrument").and_then(|i| i.attribute("id")).unwrap_or_default().to_string();
+    let notes = || measures.iter().flat_map(|m| m.children()).filter(|n| child(*n, "cue").is_none());
+    let tuned: BTreeSet<String> = notes().filter(|n| child(*n, "pitch").is_some()).map(id).collect();
+    let any = notes().any(is_unpitched);
+    let drums: Vec<&str> = entry
+        .into_iter()
+        .flat_map(|e| all(e, "midi-instrument"))
+        .filter(|i| child(*i, "midi-unpitched").is_some())
+        .filter_map(|i| i.attribute("id"))
+        .collect();
+
+    let mut st = PartState::default();
+    let mut out: Vec<Stretch> = Vec::new();
+    let mut was = None;
+    for (m, node) in measures.iter().enumerate() {
+        // The clef as the first note comes, and an instrument taken up before it.
+        let (mut lined, mut taken) = (None, None);
+        let (mut unpitched, mut pitched, mut own) = (0, 0, false);
+        for n in node.children() {
+            match n.tag_name().name() {
+                "attributes" => attributes(n, &mut st),
+                "direction" | "sound" if lined.is_none() => taken = taken.or_else(|| taken_up(n)),
+                "note" if child(n, "cue").is_none() => {
+                    lined = lined.or_else(|| Some(st.clefs.values().any(|c| *c == Clef::Percussion)));
+                    if is_unpitched(n) {
+                        unpitched += 1;
+                        own |= !tuned.contains(&id(n));
+                    } else if child(n, "pitch").is_some() {
+                        pitched += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let lined = lined.unwrap_or_else(|| st.clefs.values().any(|c| *c == Clef::Percussion));
+        let kit = if unpitched > 0 && unpitched >= pitched {
+            // Without a sign that they are for another instrument, they are odd notes of this one.
+            Some(lined || own)
+        } else if pitched > 0 {
+            // Some files write drums as if they had pitch.
+            Some(lined && (any || drums.len() > 1))
+        } else if let Some((id, _)) = &taken {
+            Some(drums.contains(id))
+        } else {
+            (was != Some(lined)).then_some(lined)
+        };
+        was = Some(lined);
+        let name = taken.map(|t| t.1).filter(|t| !t.is_empty());
+        let Some(kit) = kit else { continue };
+        match out.last() {
+            None => out.push(Stretch { from: 0, kit, name: None }),
+            Some(o) if o.kit != kit || kit && name.is_some() && name != o.name => out.push(Stretch { from: m, kit, name }),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Reads those measures of a part as an unpitched instrument, if they are for one.
+pub fn find(entry: Option<Node>, name: &str, short: Option<String>, measures: &[Node], mine: &[bool], staves: usize) -> Option<Found> {
     let mut lost = Vec::new();
     let mut st = PartState::default();
-    let mut lines = 5;
+    let (mut lines, mut lines_now) = (5, 5);
+    let mut unpitched_clef = false;
     let (mut pitched, mut seen): (usize, Vec<Sound>) = (0, Vec::new());
     let (mut known, mut heights, mut count) = (BTreeSet::new(), Vec::new(), 0);
-    for n in measures.iter().flat_map(|m| m.children()) {
+    for (n, mine) in measures.iter().zip(mine).flat_map(|(m, mine)| m.children().map(|n| (n, *mine))) {
         if n.has_tag_name("attributes") {
             attributes(n, &mut st);
             if let Some(l) = all(n, "staff-details").find_map(|d| number(d, "staff-lines")) {
-                lines = l as i32;
+                lines_now = l as i32;
             }
-        } else if is_unpitched(n) && child(n, "cue").is_none() {
+            continue;
+        } else if !mine {
+            continue;
+        }
+        lines = lines_now;
+        unpitched_clef |= st.clefs.values().any(|c| *c == Clef::Percussion);
+        if is_unpitched(n) && child(n, "cue").is_none() {
             let s = sound(n, &st.clefs)?;
             count += 1;
             heights.push(s.1);
@@ -102,7 +186,6 @@ pub fn find(entry: Option<Node>, name: &str, short: Option<String>, measures: &[
         }
     }
     let catalog = recognise(name, None, Interval::UNISON, true);
-    let unpitched_clef = st.clefs.values().any(|c| *c == Clef::Percussion);
     let silent = count == 0 && pitched == 0 && (catalog.exact || unpitched_clef);
     if !silent && (count == 0 || count < pitched) {
         return None;
