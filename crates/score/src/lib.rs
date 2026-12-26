@@ -12,6 +12,7 @@
 //! bumps a revision per touched measure so that layout can be incremental.
 
 mod chord;
+mod cue;
 mod demo;
 mod document;
 mod drums;
@@ -29,6 +30,7 @@ mod route;
 mod tempo;
 
 pub use chord::{Harmony, Tone};
+pub use cue::Cue;
 pub use demo::demo;
 pub use document::{Document, Op, Tx};
 pub use drums::{Drum, Head, MOST_DRUMS, ORCHESTRAL, Sound, sounds};

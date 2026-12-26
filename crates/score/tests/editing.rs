@@ -1279,3 +1279,52 @@ fn an_octave_line_changes_where_notes_are_written_and_not_how_they_sound() {
     let implied = |n, at| doc.score().implied_alter(loc(n), None, f(at), true);
     assert_eq!([implied(1, "F5"), implied(1, "F6"), implied(2, "F5"), implied(2, "F6")], [1, 0, 0, 1]);
 }
+
+#[test]
+fn a_cue_follows_whoever_it_is_from() {
+    let i = ["flute", "oboe", "horn-f", "cello"].map(|i| instrument(i).unwrap()).to_vec();
+    let mut doc = Document::new(Score::new("", i, 4, TimeSig::new(4, 4), Key::new(0)));
+    let staff = |part| StaffId { part, staff: 0 };
+    let play = |d: &mut Document, part, measure, note: &str| {
+        d.edit(|t| t.enter(Loc { staff: staff(part), measure, voice: 0, at: Frac::ZERO }, Dur::new(Base::Whole), &[note.parse().unwrap()]));
+    };
+    play(&mut doc, 1, 0, "A5");
+    play(&mut doc, 1, 2, "A5");
+    doc.edit(|t| t.set_cue(staff(3), 0..4, Some(staff(1))));
+    // Only where the one plays and the other rests, and near the middle of the other's staff.
+    let cues = |d: &Document, part| (0..d.score().measures.len()).map(|m| d.score().cue_in(staff(part), m).map(|c| (c.from.part, c.octaves))).collect::<Vec<_>>();
+    assert_eq!(cues(&doc, 3), [Some((1, 2)), None, Some((1, 2)), None]);
+    play(&mut doc, 3, 2, "E2");
+    assert_eq!(cues(&doc, 3), [Some((1, 2)), None, None, None]);
+    doc.undo();
+    let before = doc.score().clone();
+    assert_eq!(from_json(&to_json(&before)).unwrap(), before);
+
+    // Players come, go and change places.
+    doc.edit(|t| t.move_part(1, 3));
+    assert_eq!(cues(&doc, 2)[0], Some((3, 2)));
+    doc.edit(|t| t.move_part(2, 0));
+    assert_eq!(cues(&doc, 0)[0], Some((3, 2)));
+    doc.edit(|t| t.remove_part(1));
+    assert_eq!(cues(&doc, 0)[0], Some((2, 2)));
+    doc.edit(|t| t.remove_part(2));
+    assert_eq!(cues(&doc, 0), [None; 4]);
+    doc.score().check().unwrap();
+    for _ in 0..4 {
+        doc.undo();
+    }
+    assert_eq!(*doc.score(), before);
+
+    // They keep their place in time when barlines move, and there is none of oneself.
+    doc.edit(|t| assert!(t.set_time(0, TimeSig::new(2, 4))));
+    assert_eq!(cues(&doc, 3).iter().map(Option::is_some).collect::<Vec<_>>(), [true, true, false, false, true, true, false, false]);
+    doc.undo();
+    doc.edit(|t| t.set_cue(staff(1), 0..1, Some(staff(1))));
+    assert_eq!(*doc.score(), before);
+    let json = to_json(&before);
+    assert!(json.contains(r#""cue":{"part":1,"staff":0}"#), "{json}");
+    assert!(from_json(&json.replace(r#""cue":{"part":1,"#, r#""cue":{"part":9,"#)).is_err());
+    // A double bass sounds an octave lower than it reads, so there is one more to come down.
+    doc.edit(|t| t.set_instrument(3, 0, instrument("double-bass").unwrap()));
+    assert_eq!(cues(&doc, 3)[0], Some((1, 3)));
+}

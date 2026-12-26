@@ -699,6 +699,7 @@ impl Tx<'_> {
                     self.set_voice(s, m, v, vec![]);
                 }
                 self.set_directions(s, m, vec![]);
+                self.apply(Op::Cue { staff: s, measure: m, cue: None });
                 let here = self.score.staff_measure(s, m);
                 if let Some(last) = here.clefs.last().map(|c| c.clef) {
                     self.apply(Op::Clefs { staff: s, measure: m, clef: here.clef, clefs: vec![] });
@@ -1063,18 +1064,26 @@ impl Tx<'_> {
     }
 
     fn replace_part(&mut self, at: usize, part: Part) {
+        let cues = self.lift_cues(at);
         self.apply(Op::RemovePart { at });
         self.apply(Op::InsertPart { at, part: Box::new(part) });
+        self.lay_cues(cues, at, |p| p);
     }
 
     pub fn remove_part(&mut self, at: usize) {
+        self.lift_cues(at);
         self.apply(Op::RemovePart { at });
     }
 
     pub fn move_part(&mut self, from: usize, to: usize) {
-        let part = self.score.parts[from].clone();
+        let cues = self.lift_cues(from);
+        let without = |p: usize| if p > from { p - 1 } else { p };
+        let new = |p: usize| if without(p) >= to { without(p) + 1 } else { without(p) };
+        let mut part = self.score.parts[from].clone();
+        part.renumber_cues(new);
         self.apply(Op::RemovePart { at: from });
         self.apply(Op::InsertPart { at: to, part: Box::new(part) });
+        self.lay_cues(cues, to, new);
     }
 
     /// Sets the time signature from a measure up to the next change, moving barlines through the
@@ -1143,6 +1152,13 @@ impl Tx<'_> {
                     let bars = (before + self.score.measures[m].len()) / time.len();
                     let last = ((bars.num() - 1) / bars.den()) as usize;
                     columns[last].staves[id.part][id.staff].turn = old.turn;
+                }
+                if old.cue.is_some() {
+                    let bars = (before + self.score.measures[m].len()) / time.len();
+                    let last = ((bars.num() - 1) / bars.den()) as usize;
+                    for column in &mut columns[place(Frac::ZERO).0..=last] {
+                        column.staves[id.part][id.staff].cue = old.cue;
+                    }
                 }
                 for d in &old.directions {
                     let (i, at) = place(d.at);

@@ -836,6 +836,15 @@ impl Line<'_> {
             let mut all: Vec<(f32, String, Option<DirectionId>)> = Vec::new();
             // What comes next is told as soon as the player is free.
             all.extend(self.instruments(staff, unit).map(|(t, now)| (if now { at(Frac::ZERO) } else { self.x[u] + 0.8 }, t, None)));
+            // Whose notes a cue shows, over the first.
+            if let Some(c) = self.score.cue_in(staff, unit.measure).filter(|_| unit.eng.staves[row].cue && !self.score.cue_goes_on(staff, unit.measure)) {
+                let first = unit.eng.staves[row].chords.iter().find(|c| !c.heads.is_empty()).map_or(Frac::ZERO, |c| c.at);
+                let mut text = self.score.parts[c.from.part].at(unit.measure).name.clone();
+                if c.octaves != 0 {
+                    text += &format!(" ({})", octave_name(c.octaves));
+                }
+                all.push((at(first), text, None));
+            }
             for (index, d) in self.score.staff_measure(staff, unit.measure).directions.iter().enumerate() {
                 if let DirectionKind::Technique(text) = &d.kind {
                     all.push((at(d.at), text.clone(), Some(DirectionId { staff, measure: unit.measure, index })));

@@ -885,6 +885,40 @@ impl App {
         }
     }
 
+    fn cue_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(230.0);
+        let (staff, span) = self.ed.cue_place();
+        let s = self.ed.score();
+        let who = s.parts[staff.part].at(span.start).name.clone();
+        let now = span.clone().find_map(|m| s.staff_measure(staff, m).cue);
+        let rests = span.clone().any(|m| s.staff_measure(staff, m).is_silent());
+        let from = self.ed.cues_to_offer();
+        let small = |text: String| RichText::new(text).small().color(theme::FAINT);
+        let measures = if span.len() == 1 { format!("measure {}", span.start + 1) } else { format!("measures {}–{}", span.start + 1, span.end) };
+        ui.label(small(format!("Show {who}, in {measures}, what another plays")));
+        if !rests {
+            ui.label("Select measures where they rest.");
+        } else if from.is_empty() {
+            ui.label("Nobody else plays there.");
+        }
+        for (id, name) in from.into_iter().filter(|_| rests) {
+            if ui.selectable_label(now == Some(id), name).clicked() {
+                self.ed.edit(|t| t.set_cue(staff, span.clone(), Some(id)));
+                if self.ed.view.part() != Some(staff.part) {
+                    self.ed.notice = Some(format!("The cue is in the part for {who}, not in the score."));
+                }
+                ui.close();
+            }
+        }
+        if now.is_some() {
+            ui.separator();
+            if ui.button("Remove the cue").clicked() {
+                self.ed.edit(|t| t.set_cue(staff, span.clone(), None));
+                ui.close();
+            }
+        }
+    }
+
     fn chord_symbols(&mut self) {
         if let Some(at) = self.ed.chord_place() {
             self.dialog = Dialog::Chord { at, text: self.ed.chord_at(at) };
@@ -1136,6 +1170,7 @@ impl App {
         ui.menu_button("Repeats and endings", |ui| tall(ui, |ui| self.repeat_menu(ui, m..last + 1)));
         ui.menu_button("Segno, coda and Fine", |ui| tall(ui, |ui| self.jump_menu(ui, m, last)));
         ui.menu_button("Line and page breaks", |ui| self.turn_menu(ui, last));
+        ui.menu_button("Cue", |ui| tall(ui, |ui| self.cue_menu(ui)));
         ui.menu_button("Barline", |ui| {
             for (b, name) in [(Barline::Single, "Single"), (Barline::Double, "Double"), (Barline::Final, "Final")] {
                 if ui.selectable_label(self.ed.score().measures[last].barline == b, name).clicked() {

@@ -306,6 +306,9 @@ pub struct StaffMeasure {
     /// On the first staff of a part: a new line or page after this measure where it is printed alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
+    /// The staff to show in the part while this one rests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue: Option<StaffId>,
 }
 
 /// A new clef for what starts at `at` or later.
@@ -785,7 +788,7 @@ pub(crate) fn sort_notes(notes: &mut [Note]) {
 pub const MAX_STROKES: u8 = 5;
 
 /// A staff, by part and index within the part.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct StaffId {
     pub part: usize,
     pub staff: usize,

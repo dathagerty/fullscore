@@ -1208,3 +1208,47 @@ fn an_octave_line_brings_high_notes_down_onto_the_staff() {
     assert!(glyphs('\u{E511}') > 2);
     assert_eq!(glyphs('\u{E51A}'), glyphs('\u{E511}') - 1);
 }
+
+#[test]
+fn a_cue_is_small_named_and_in_the_part_only() {
+    let i = ["flute", "clarinet-bb", "cello"].map(|i| instrument(i).unwrap()).to_vec();
+    let mut doc = Document::new(Score::new("", i, 6, TimeSig::new(4, 4), Key::new(0)));
+    let staff = |part| StaffId { part, staff: 0 };
+    let cello = View { parts: vec![2], concert: false };
+    let quarter = |measure, n| Loc { staff: staff(0), measure, voice: 0, at: Frac::new(n, 4) };
+    doc.edit(|t| {
+        for (m, n) in [(2, 0), (2, 1), (3, 0)] {
+            t.enter(quarter(m, n), Dur::new(Base::Quarter), &["C6".parse().unwrap()]);
+        }
+    });
+    // Every glyph drawn, and its size.
+    let glyphs = |d: &Document, v: &View| -> Vec<(char, f32, Pt, bool)> {
+        let scene = Engraver::default().layout(d, v, Flow::Continuous).draw(d.score(), Rect::EVERYTHING);
+        let glyph = |i: &Item| match i.shape {
+            Shape::Glyph { ch, size, at, .. } => Some((ch, size, at, i.elem.is_some())),
+            _ => None,
+        };
+        scene.items.iter().filter_map(glyph).collect()
+    };
+    let heads = |g: &[(char, f32, Pt, bool)]| g.iter().filter(|g| g.0 == '\u{E0A4}').map(|g| (g.1, g.3)).collect::<Vec<_>>();
+    let text = |g: &[(char, f32, Pt, bool)]| g.iter().map(|g| g.0).collect::<String>();
+    let score = glyphs(&doc, &full(&doc));
+    assert_eq!(heads(&glyphs(&doc, &cello)), []);
+    doc.edit(|t| t.set_cue(staff(2), 0..6, Some(staff(0))));
+    assert_eq!(glyphs(&doc, &full(&doc)), score);
+    let part = glyphs(&doc, &cello);
+    // Small, and no part of what the cello plays.
+    assert_eq!(heads(&part).len(), 3);
+    assert!(heads(&part).iter().all(|h| h.0 < 4.0 && !h.1));
+    assert_eq!(text(&part).matches("Flute").count(), 1, "{}", text(&part));
+
+    let mut engraver = Engraver::default();
+    let layout = engraver.layout(&doc, &cello, Flow::Continuous);
+    let r = layout.measure_rect(staff(2), 2).unwrap();
+    assert_eq!(layout.pick(pt((r.min.x + r.max.x) / 2.0, r.min.y + 1.0), 6.0), None);
+    // What is written in the score is what is shown.
+    doc.edit(|t| t.clear(&[staff(0)], 3..4));
+    assert_eq!(heads(&glyphs(&doc, &cello)).len(), 2);
+    let again = engraver.layout(&doc, &cello, Flow::Continuous).draw(doc.score(), Rect::EVERYTHING);
+    assert_eq!(again.items.len(), Engraver::default().layout(&doc, &cello, Flow::Continuous).draw(doc.score(), Rect::EVERYTHING).items.len());
+}

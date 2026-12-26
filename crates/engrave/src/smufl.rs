@@ -154,6 +154,9 @@ pub fn ornament(o: OrnamentKind) -> char {
     }
 }
 /// One wave of the line after a trill, and how far the next is from it.
+/// The size of cues.
+pub const CUE: f32 = 0.72;
+
 /// "Ped."
 pub const PED: char = '\u{E650}';
 

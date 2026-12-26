@@ -85,9 +85,14 @@ impl Layout {
             for (row, staff) in unit.eng.staves.iter().enumerate() {
                 let y = s.staff_y[row];
                 if y + staff.bottom >= clip.min.y - 2.0 && y + staff.top <= clip.max.y + 2.0 {
+                    let before = out.items.len();
                     draw_staff(staff, unit, (s.x[u], s.x[u + 1]), y, &xs, out);
                     self.ties(s, u, row, &xs, out);
                     self.glisses(score, s, u, row, &xs, out);
+                    if staff.cue {
+                        // These aren't this staff's notes.
+                        out.items[before..].iter_mut().for_each(|i| i.elem = None);
+                    }
                 }
             }
             let info = &score.measures[unit.measure + unit.eng.span - 1];
@@ -544,7 +549,12 @@ fn draw_staff(e: &StaffEng, unit: &Unit, (x0, x1): (f32, f32), y: f32, xs: &[f32
     if e.full_rest {
         let x = (x0 + eng.lead - 1.0 + x1) / 2.0 - 0.56;
         let (glyph, ry) = rest(Base::Whole, e.lines);
+        let ry = e.rest_y.unwrap_or(ry);
         out.music(glyph, x, y + ry, 1.0, None);
+        let (first, last) = lines(e.lines);
+        if !(first..=last).contains(&ry) {
+            out.hline(x - 0.4, x + 1.5, y + ry, LEDGER, None);
+        }
     }
 
     let beamed: std::collections::HashSet<usize> = e.beams.iter().flat_map(|b| b.chords.iter().copied()).collect();
@@ -632,7 +642,7 @@ fn draw_chord(c: &Chord, measure: usize, x: f32, y: f32, beamed: bool, out: &mut
         out.hline(x + a, x + b, y + ly, LEDGER, None);
     }
     if let Some((g, dx, ry)) = c.rest {
-        out.music(g, x + dx, y + ry, 1.0, Some(Elem::new(loc, None)));
+        out.music(g, x + dx, y + ry, k, Some(Elem::new(loc, None)));
     }
     for h in &c.heads {
         let elem = Some(Elem { loc, grace: c.grace, pitch: Some(h.pitch) });

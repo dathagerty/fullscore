@@ -16,9 +16,13 @@ pub enum Op {
     /// Where the first staff of a part turns to a new line or page.
     Turn { part: usize, measure: usize, turn: Option<Turn> },
     Pages { part: usize, pages: Pages },
+    /// Which staff is shown as a cue.
+    Cue { staff: StaffId, measure: usize, cue: Option<StaffId> },
     InsertMeasures { at: usize, columns: Vec<Column> },
     RemoveMeasures { at: usize, count: usize },
+    /// Cues from the parts after it are renumbered, in the others. Its own must be right already.
     InsertPart { at: usize, part: Box<Part> },
+    /// There must be no cues from it.
     RemovePart { at: usize },
     Header(Header),
     Style(Style),
@@ -202,6 +206,15 @@ impl Tx<'_> {
                 }
                 Op::Turn { part, measure, turn: std::mem::replace(slot, turn) }
             }
+            Op::Cue { staff, measure, cue } => {
+                let slot = &mut self.staff_measure(staff, measure).cue;
+                if *slot == cue {
+                    return;
+                }
+                let cue = std::mem::replace(slot, cue);
+                self.touch(measure..measure + 1);
+                Op::Cue { staff, measure, cue }
+            }
             Op::Pages { part, pages } => {
                 let slot = &mut self.score.parts[part].pages;
                 if *slot == pages {
@@ -265,12 +278,14 @@ impl Tx<'_> {
                 Op::InsertMeasures { at, columns }
             }
             Op::InsertPart { at, part } => {
+                self.score.parts.iter_mut().for_each(|p| p.renumber_cues(|c| if c >= at { c + 1 } else { c }));
                 self.score.parts.insert(at, *part);
                 self.touch(0..n);
                 Op::RemovePart { at }
             }
             Op::RemovePart { at } => {
                 let part = Box::new(self.score.parts.remove(at));
+                self.score.parts.iter_mut().for_each(|p| p.renumber_cues(|c| if c > at { c - 1 } else { c }));
                 self.touch(0..n);
                 Op::InsertPart { at, part }
             }

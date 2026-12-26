@@ -143,7 +143,7 @@ impl Pass<'_> {
 fn condense(score: &Score, staves: &[StaffId], condense: bool) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();
     let silent = |m: usize| {
-        staves.iter().map(|s| score.staff_measure(*s, m)).all(|m| m.is_silent() && m.directions.is_empty())
+        staves.iter().map(|s| score.staff_measure(*s, m)).all(|m| m.is_silent() && m.directions.is_empty()) && staves.iter().all(|s| score.cue_in(*s, m).is_none())
     };
     for m in 0..score.measures.len() {
         let joins = condense && m > 0 && silent(m) && silent(m - 1) && {
@@ -533,7 +533,7 @@ impl Layout {
             for u in a..=b {
                 let eng = &s.units[u].eng;
                 let xs = eng.xs(s.stretch);
-                for (staff, y) in eng.staves.iter().zip(&s.staff_y) {
+                for (staff, y) in eng.staves.iter().zip(&s.staff_y).filter(|(staff, _)| !staff.cue) {
                     for c in staff.chords.iter().flat_map(Chord::all) {
                         let x = s.x[u] + xs[c.col] + c.dx;
                         for h in &c.heads {
@@ -597,7 +597,7 @@ impl Layout {
     pub fn position(&self, e: Elem) -> Option<Pt> {
         let (s, u) = self.find(e.loc.measure)?;
         let row = s.staves.iter().position(|s| *s == e.loc.staff)?;
-        let c = s.units[u].eng.staves[row].chords.iter().find(|c| c.voice == e.loc.voice && c.at == e.loc.at)?;
+        let c = s.units[u].eng.staves[row].chords.iter().filter(|_| !s.units[u].eng.staves[row].cue).find(|c| c.voice == e.loc.voice && c.at == e.loc.at)?;
         let y = s.staff_y[row];
         let mine = c.all().filter(|c| c.grace == e.grace);
         let found = { mine }.find_map(|c| Some((c, c.heads.iter().find(|h| Some(h.pitch) == e.pitch)?)));

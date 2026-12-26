@@ -9,10 +9,12 @@ pub const OCTAVES: [i8; 4] = [1, -1, 2, -2];
 /// What a line that says so many octaves higher is called.
 pub fn octave_name(octaves: i8) -> &'static str {
     match octaves {
-        2.. => "15ma",
+        3.. => "22ma",
+        2 => "15ma",
         0..2 => "8va",
         -1 => "8vb",
-        _ => "15mb",
+        -2 => "15mb",
+        _ => "22mb",
     }
 }
 

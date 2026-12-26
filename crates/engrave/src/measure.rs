@@ -127,10 +127,8 @@ impl Chord {
     pub fn all(&self) -> impl Iterator<Item = &Chord> {
         self.sides().chain(&self.graces)
     }
-    /// Makes this a grace, its stem no longer than it needs.
-    fn shrink(&mut self, id: GraceId) {
-        let k = smufl::GRACE;
-        self.grace = Some(id);
+    /// Makes this small, its stem no longer than it needs.
+    fn shrink(&mut self, k: f32) {
         self.scale = k;
         self.heads.iter_mut().for_each(|h| h.dx *= k);
         self.accidentals.iter_mut().for_each(|a| a.1 *= k);
@@ -245,6 +243,9 @@ pub struct StaffEng {
     pub lines: u8,
     /// Silent: centre a whole rest.
     pub full_rest: bool,
+    /// The notes are a cue, and where that leaves room for the rest.
+    pub cue: bool,
+    pub rest_y: Option<f32>,
     /// Pitches tied in from the previous measure, drawn when this measure starts a system.
     pub tied_in: Vec<(i32, bool)>,
     /// Hairpins within the measure: start, end, and the room they need between.
@@ -335,7 +336,9 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
     let info = &s.measures[m];
     let mut out: Vec<StaffEng> = Vec::with_capacity(staves.len());
     for &id in staves {
-        out.push(engrave_staff(s, id, concert, m));
+        // Cues are for a part by itself.
+        let cue = s.cue_in(id, m).filter(|_| staves.iter().all(|s| s.part == id.part));
+        out.push(engrave_staff(s, id, concert, m, cue));
     }
     let (mut lead, repeat) = lead_in(s, staves, concert, m, header, &mut out);
     let tail = tail(s, staves, m, &mut out);
@@ -576,14 +579,29 @@ fn tail(s: &Score, staves: &[StaffId], m: usize, out: &mut [StaffEng]) -> f32 {
     width
 }
 
-fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
+/// What is shown of a voice as a cue: its notes, and nothing about how to play them.
+fn cue_notes(s: &Score, m: usize, cue: Cue) -> StaffMeasure {
+    let plain = |e: &Event| Event { dur: e.dur, notes: e.notes.clone(), alternate: e.alternate.clone(), tremolo: e.tremolo, ..Event::rest(e.dur) };
+    let mut out = StaffMeasure::default();
+    out.voices[0] = s.voice(cue.from, m, cue.voice).iter().map(plain).collect();
+    out
+}
+
+fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cue>) -> StaffEng {
     let r = reading(s, id, m, concert);
     let mut out = StaffEng::new(r.of.lines);
-    let content = s.staff_measure(id, m);
+    let r = match cue {
+        Some(c) if c.as_played => Reading { key: Key::default(), ..reading(s, c.from, m, true) },
+        Some(c) => Reading { octaves: c.octaves, ..r },
+        None => r,
+    };
+    let notes = cue.map(|c| cue_notes(s, m, c));
+    let content = notes.as_ref().unwrap_or_else(|| s.staff_measure(id, m));
+    out.cue = cue.is_some();
     let top_line = r.clef.top_line();
     let among: Among = std::array::from_fn(|v| !content.voices[v].is_empty());
     let both = content.is_shared();
-    out.full_rest = content.is_silent();
+    out.full_rest = content.is_silent() || out.cue;
     if !out.full_rest {
         out.clefs.extend(s.clef_changes(id, m).iter().map(|c| {
             let (glyph, y) = smufl::clef(c.clef);
@@ -621,7 +639,11 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
     }
 
     // Accidentals depend on order of sounding across voices.
-    let lines = s.octaves(id, m);
+    let lines = match cue {
+        Some(c) if c.octaves != 0 => vec![(Frac::ZERO, s.measures[m].len(), c.octaves)],
+        Some(_) => vec![],
+        None => s.octaves(id, m),
+    };
     let mut order: Vec<(Moment, usize, usize, Side, Frac)> = Vec::new();
     for (v, events) in content.voices.iter().enumerate() {
         for (i, (at, e)) in with_onsets(events).enumerate() {
@@ -637,7 +659,10 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
     let mut shown: HashMap<(usize, usize, Side), Vec<Pitch>> = HashMap::new();
     let tied_before = |v: usize| -> Vec<Pitch> {
         m.checked_sub(1)
-            .and_then(|p| s.voice(id, p, v).last())
+            .and_then(|p| match cue {
+                Some(c) => s.voice(c.from, p, c.voice).last().filter(|_| s.cue_goes_on(id, m)),
+                None => s.voice(id, p, v).last(),
+            })
             .map(|e| e.notes.iter().filter(|n| n.tie).map(|n| n.pitch).collect())
             .unwrap_or_default()
     };
@@ -669,7 +694,7 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
             let mut show = |side| shown.remove(&(v, i, side)).unwrap_or_default();
             let (first, other) = (show(Side::First), show(Side::Second));
             let place = (id, v, at);
-            let r = Reading { clef: s.clef_on(id, m, at), octaves: in_octaves(&lines, at), ..r };
+            let r = Reading { clef: if cue.is_some() { r.clef } else { s.clef_on(id, m, at) }, octaves: in_octaves(&lines, at), ..r };
             let mut c = chord(e, place, &r, among, None, &first);
             if !e.alternate.is_empty() {
                 // Both stems point one way, chosen for all the notes together.
@@ -687,7 +712,8 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
                 let up = Some(!both || goes_up(v));
                 let notes = g.pitches.iter().map(|p| Note::new(*p)).collect();
                 let mut small = chord(&Event::chord(g.dur, notes), place, &r, [false; VOICES], up, &show(Side::Grace(id)));
-                small.shrink(id);
+                small.shrink(smufl::GRACE);
+                small.grace = Some(id);
                 if id.index == 0 && e.graces(id.after).slash {
                     small.left = small.left.max(0.7 - small.stem.as_ref().map_or(0.0, |s| s.dx));
                 }
@@ -704,6 +730,14 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
     place_beside(&mut out.chords, &mut out.clefs);
     group_beams(&mut out, content, s.measures[m].time);
     group_tuplets(&mut out, content);
+    if out.cue {
+        for c in &mut out.chords {
+            c.shrink(smufl::CUE);
+            if let Some(o) = &mut c.other {
+                o.shrink(smufl::CUE);
+            }
+        }
+    }
     out
 }
 
@@ -1281,9 +1315,9 @@ fn set_beam(chords: &mut [Chord], b: &mut Beam, x: impl Fn(&Chord) -> f32) {
     let reach = ((x1 - x0) * 0.25).min(1.25);
     let slope = if blocked { 0.0 } else { ((z - a) * 0.5).clamp(-reach, reach) };
     let levels = b.runs.iter().map(|r| r.0).max().unwrap_or(0) as f32;
-    // Move the beam out until every stem is long enough and, but for graces, it reaches the
+    // Move the beam out until every stem is long enough and, but for small notes, it reaches the
     // middle line.
-    let least = if first.grace.is_some() { f32::MAX } else { 2.0 * sign };
+    let least = if first.scale < 1.0 { f32::MAX } else { 2.0 * sign };
     let mut y0 = f32::MAX;
     for i in &b.chords {
         let c = &chords[*i];
@@ -1337,6 +1371,17 @@ fn finish_staff(e: &mut StaffEng, xs: &[f32]) {
         e.bottom = e.bottom.max(c.bottom());
     }
     let (first, last) = smufl::lines(e.lines);
+    if e.cue {
+        // The rest goes on whichever side the notes leave more room.
+        let ends = |f: fn(&Chord) -> f32| e.chords.iter().flat_map(Chord::all).map(f).collect::<Vec<_>>();
+        let (top, bottom) = (ends(Chord::top).into_iter().fold(f32::MAX, f32::min), ends(Chord::bottom).into_iter().fold(f32::MIN, f32::max));
+        // It hangs from a line of its own if that is off the staff.
+        let (over, under) = ((top - 1.0).floor().min(first), (bottom + 0.4).ceil().max(last));
+        let y = if first - over < under - last { over } else { under };
+        e.rest_y = Some(y);
+        e.top = e.top.min(y);
+        e.bottom = e.bottom.max(y + 0.6);
+    }
     for t in &mut e.tuplets {
         let cs = &e.chords[t.chords.clone()];
         if t.above {

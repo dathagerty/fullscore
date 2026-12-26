@@ -821,6 +821,27 @@ impl Editor {
         Some((staves, from.1.min(to.1)..from.1.max(to.1) + 1))
     }
 
+    /// The staff and measures a cue would be for.
+    pub fn cue_place(&self) -> (StaffId, std::ops::Range<usize>) {
+        let block = self.block().and_then(|(staves, ms)| Some((*staves.first()?, ms)));
+        block.unwrap_or((self.cursor.staff, self.cursor.measure..self.cursor.measure + 1))
+    }
+
+    /// Staves that play where a cue would be, with their names.
+    pub fn cues_to_offer(&self) -> Vec<(StaffId, String)> {
+        let (staff, span) = self.cue_place();
+        let s = self.score();
+        let plays = |id: &StaffId| span.clone().any(|m| s.staff_measure(*id, m).voices.iter().flatten().any(|e| !e.is_rest()));
+        let name = |id: StaffId| {
+            let name = &s.parts[id.part].at(span.start).name;
+            match (s.parts[id.part].staves.len(), id.staff) {
+                (1, _) => name.clone(),
+                (_, n) => format!("{name}, staff {}", n + 1),
+            }
+        };
+        s.staff_ids().filter(|id| id.part != staff.part).filter(plays).map(|id| (id, name(id))).collect()
+    }
+
     /// Every selected event.
     pub(crate) fn events(&self) -> Vec<Loc> {
         let s = self.score();

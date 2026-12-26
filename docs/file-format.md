@@ -42,7 +42,8 @@ and `mix` to a part. Version 11 allows more than two `voices`; it leaves out emp
 have two. Version 12 added
 `chord` to `directions`. Version 13 added `tempos` and
 `turn` to `measures`, `turn` to a staff's measures, `octave`
-to `directions`, and `pages`. Version 14 added `pedal` to `directions`. Older
+to `directions`, and `pages`. Version 14 added `pedal` to `directions`, and
+`cue` to a staff's measures. Older
 files are valid version 14 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
@@ -51,6 +52,9 @@ these optional fields: `paper`, one of `a4`, `a3`, `b4`, `letter`, `tabloid`, `n
 `landscape`; and `staff`, the height of a staff in millimetres, from 2 to 12. What isn't given is up to the program.
 
 A measure of a part's first staff can have a `turn`, as `measures` do, for where that part is printed alone.
+
+A measure of a staff can have a `cue`, such as `{"part": 1, "staff": 0}`: the staff whose notes the part shows, small, while its
+own player rests. Both count from 0. It is always another part. Cues are not shown in the full score and are never played.
 
 ## Rules
 
