@@ -94,7 +94,10 @@ fn load(face: Face, ch: char) -> Option<Glyph> {
             })
             .clone()
     });
-    let id = f.glyph_index(ch)?;
+    // A letter the text fonts lack shows as a box, so that nobody prints a gap unawares.
+    let unseen = ch.is_whitespace() || ch.is_control() || matches!(ch, '\u{200B}'..='\u{200F}' | '\u{FE00}'..='\u{FE0F}');
+    let stand_in = (face != Face::Music && !unseen).then_some(ttf_parser::GlyphId(0));
+    let id = f.glyph_index(ch).or(stand_in)?;
     let k = 1.0 / f.units_per_em() as f32;
     let mut b = Builder { k, last: Pt::default(), out: vec![] };
     let bounds = f.outline_glyph(id, &mut b).map(|r| {
@@ -103,7 +106,7 @@ fn load(face: Face, ch: char) -> Option<Glyph> {
     Some(Glyph { outline: b.out, bounds, advance: f.glyph_hor_advance(id).unwrap_or(0) as f32 * k })
 }
 
-/// A glyph by character. Characters the font lacks come back empty.
+/// A glyph by character. Signs the music font lacks come back empty.
 pub fn glyph(face: Face, ch: char) -> Rc<Glyph> {
     CACHE.with_borrow_mut(|c| {
         c.entry((face, ch)).or_insert_with(|| Rc::new(load(face, ch).unwrap_or_default())).clone()

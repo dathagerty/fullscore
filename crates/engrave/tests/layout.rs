@@ -907,3 +907,17 @@ fn hyphens_and_lines_go_on_over_a_system_break() {
     assert!(systems >= 3, "{systems}");
     assert_eq!(marks(Follow::Line, 5), systems);
 }
+
+#[test]
+fn letters_of_many_languages_can_be_printed() {
+    let nothing = glyph(Face::Roman, '漢');
+    assert!(nothing.bounds.is_some(), "a letter that is missing shows as a box");
+    assert!(glyph(Face::Roman, '\u{200B}').bounds.is_none());
+    for face in [Face::Roman, Face::Italic, Face::Bold] {
+        let box_ = glyph(face, '漢');
+        for c in "Příliš žluťoučký kůň — Zażółć gęślą jaźń — Árvíztűrő — Ștefan — İğne — Šķērsām — Господи, помилуй ѣ — Đường".chars() {
+            let g = glyph(face, c);
+            assert!(c == ' ' || g.bounds.is_some() && g.outline != box_.outline, "{face:?} has no {c}");
+        }
+    }
+}
