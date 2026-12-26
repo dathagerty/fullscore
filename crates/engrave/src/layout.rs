@@ -49,6 +49,8 @@ pub struct Unit {
 }
 
 pub struct System {
+    /// Those shown, from the top: not always all.
+    pub staves: Vec<StaffId>,
     pub units: Vec<Unit>,
     /// Barline places: one per unit and one at the end. Absolute.
     pub x: Vec<f32>,
@@ -199,12 +201,30 @@ impl Engraver {
     }
 }
 
+/// The rows with anything to play or read in these measures. An instrument on more than one staff
+/// shows all or none.
+fn busy(score: &Score, staves: &[StaffId], ms: &Range<usize>, pins: &[Pin]) -> Vec<usize> {
+    let plays = |id: &StaffId| {
+        let written = |m: usize| {
+            let m = score.staff_measure(*id, m);
+            !m.is_silent() || !m.directions.is_empty()
+        };
+        ms.clone().any(written) || pins.iter().any(|p| p.is_in(*id, ms))
+    };
+    let rows = 0..staves.len();
+    rows.filter(|r| staves.iter().filter(|id| id.part == staves[*r].part).any(plays)).collect()
+}
+
 impl Layout {
     pub fn size(&self) -> Pt {
         self.size
     }
     pub fn staves(&self) -> &[StaffId] {
         &self.staves
+    }
+    /// Whether a staff is there to see in a measure, and not left out for being empty.
+    pub fn shows(&self, staff: StaffId, measure: usize) -> bool {
+        self.find(measure).is_some_and(|(s, _)| s.staves.contains(&staff))
     }
     pub fn systems(&self) -> usize {
         self.systems.len()
@@ -233,13 +253,13 @@ impl Layout {
     }
 
     /// Heights of the staves from the first one's top line, wide enough apart for their music.
-    fn stack(&self, score: &Score, Marks { top, bottom, top_most, .. }: &Marks, extra: f32) -> (f32, Vec<f32>, f32) {
-        let n = self.staves.len();
-        let edges = |i: usize| barline(score.parts[self.staves[i].part].instrument.lines);
+    fn stack(score: &Score, staves: &[StaffId], Marks { top, bottom, top_most, .. }: &Marks) -> (f32, Vec<f32>, f32) {
+        let n = staves.len();
+        let edges = |i: usize| barline(score.parts[staves[i].part].instrument.lines);
         let mut y = 0.0;
         let mut out = vec![0.0];
         for i in 1..n {
-            let (a, b) = (self.staves[i - 1], self.staves[i]);
+            let (a, b) = (staves[i - 1], staves[i]);
             let base: f32 = if a.part == b.part {
                 6.0
             } else if score.parts[a.part].instrument.family == score.parts[b.part].instrument.family {
@@ -247,7 +267,7 @@ impl Layout {
             } else {
                 7.5
             };
-            y += (edges(i - 1).1 + base - edges(i).0).max(bottom[i - 1] - top[i] + 1.0) + extra;
+            y += (edges(i - 1).1 + base - edges(i).0).max(bottom[i - 1] - top[i] + 1.0);
             out.push(y);
         }
         // Room above for measure numbers, tempo and rehearsal marks.
@@ -261,12 +281,13 @@ impl Layout {
             .collect();
         let mut x = vec![left];
         units.iter().for_each(|u| x.push(x[x.len() - 1] + u.eng.width(1.0)));
-        let marks = self.marks(pass.score, &units, &x, 1.0, &hairpins(pass.score, &self.staves));
-        let (above, ys, below) = self.stack(pass.score, &marks, 0.0);
+        let marks = self.marks(pass.score, &self.staves, &units, &x, 1.0, &hairpins(pass.score, &self.staves));
+        let (above, ys, below) = Self::stack(pass.score, &self.staves, &marks);
         let top = 2.0;
         let y0 = top - above;
         self.size = pt(x[x.len() - 1] + 4.0, y0 + below + 3.0);
         self.systems.push(System {
+            staves: self.staves.clone(),
             units,
             x,
             stretch: 1.0,
@@ -278,13 +299,14 @@ impl Layout {
         });
     }
 
-    fn marks(&self, score: &Score, units: &[Unit], x: &[f32], stretch: f32, pins: &[Pin]) -> Marks {
+    fn marks(&self, score: &Score, staves: &[StaffId], units: &[Unit], x: &[f32], stretch: f32, pins: &[Pin]) -> Marks {
         let numbered = matches!(self.flow, Flow::Continuous);
-        Line { score, staves: &self.staves, units, x, stretch, numbered }.place(pins)
+        Line { score, staves, units, x, stretch, numbered }.place(pins)
     }
 
     fn wrapped(&mut self, pass: &mut Pass, width: f32, height: f32, margin: f32) {
         let paged = height.is_finite();
+        let hides = paged && pass.score.style.hide_empty;
         let runs = condense(pass.score, &self.staves, paged && self.view.parts.len() == 1);
         let pins = hairpins(pass.score, &self.staves);
         let mut i = 0;
@@ -313,24 +335,28 @@ impl Layout {
 
             let mut x = vec![left];
             units.iter().for_each(|u| x.push(x[x.len() - 1] + u.eng.width(stretch)));
-            let marks = self.marks(pass.score, &units, &x, stretch, &pins);
-            let (above, mut ys, mut below) = self.stack(pass.score, &marks, 0.0);
+            let mut staves = self.staves.clone();
+            if hides && !self.systems.is_empty() {
+                let ms = units[0].measure..units.last().map_or(0, |u| u.measure + u.eng.span);
+                let rows = busy(pass.score, &staves, &ms, &pins);
+                // Where nobody plays, everybody rests.
+                if !rows.is_empty() && rows.len() < staves.len() {
+                    staves = rows.iter().map(|r| staves[*r]).collect();
+                    units.iter_mut().for_each(|u| u.eng = Rc::new(u.eng.only(&rows)));
+                }
+            }
+            let marks = self.marks(pass.score, &staves, &units, &x, stretch, &pins);
+            let (above, ys, below) = Self::stack(pass.score, &staves, &marks);
             let bottom_edge = page_top(page) + height - margin;
             let on_fresh_page = y == page_top(page) + margin || (page == 0 && self.systems.is_empty());
             if paged && y - above + below > bottom_edge && !on_fresh_page {
                 page += 1;
                 y = page_top(page) + margin;
             }
-            // A page holding a single orchestral system spreads it out to fill the paper.
-            let bottom_edge = page_top(page) + height - margin;
-            let spare = bottom_edge - (y - above + below);
-            if paged && ys.len() > 8 && spare > 0.0 && spare < below - above {
-                let extra = (spare / (ys.len() - 1) as f32).min(3.0);
-                (_, ys, below) = self.stack(pass.score, &marks, extra);
-            }
 
             let y0 = y - above;
             self.systems.push(System {
+                staves,
                 units,
                 x,
                 stretch,
@@ -342,8 +368,37 @@ impl Layout {
             });
             y = y0 + below + 3.0;
         }
+        if paged {
+            for p in 0..=page {
+                self.spread(page_top(p), page_top(p) + height - margin);
+            }
+        }
         self.pages = page + 1;
         self.size = pt(width, if paged { page_top(page) + height } else { y + margin });
+    }
+
+    /// Moves the staves of an orchestra apart to fill the paper between two heights, if they nearly do.
+    fn spread(&mut self, top: f32, bottom: f32) {
+        let on_page: Vec<&mut System> = self.systems.iter_mut().filter(|s| (top..bottom).contains(&s.top)).collect();
+        let Some(last) = on_page.last() else { return };
+        let spare = bottom - last.bottom;
+        let tallest = on_page.iter().map(|s| s.bottom - s.top).fold(0.0, f32::max);
+        if on_page.iter().all(|s| s.staff_y.len() <= 8) || !(0.0..tallest).contains(&spare) {
+            return;
+        }
+        // Systems move apart more than the staves in them, so that they stay easy to tell apart.
+        let gaps: usize = on_page.iter().map(|s| s.staff_y.len() + 1).sum();
+        let extra = (spare / (gaps - 2) as f32).min(3.0);
+        let mut down = 0.0;
+        for s in on_page {
+            s.top += down;
+            for y in &mut s.staff_y {
+                *y += down;
+                down += extra;
+            }
+            s.bottom += down - extra;
+            down += extra;
+        }
     }
 
     /// The staff place nearest a point.
@@ -360,7 +415,7 @@ impl Layout {
         Some(Place {
             system: si,
             row,
-            staff: self.staves[row],
+            staff: sys.staves[row],
             measure: sys.units[u].measure,
             pos: ((p.y - sys.staff_y[row]) * 2.0).round() as i32,
             x: p.x,
@@ -397,10 +452,10 @@ impl Layout {
         Some(Rect::new(x, top, x, bottom))
     }
 
-    /// The box of one staff in one measure, from top line to bottom line.
+    /// The box of one staff in one measure, from top line to bottom line, if it is shown there.
     pub fn measure_rect(&self, staff: StaffId, measure: usize) -> Option<Rect> {
         let (s, u) = self.find(measure)?;
-        let y = s.staff_y[self.staves.iter().position(|x| *x == staff)?];
+        let y = s.staff_y[s.staves.iter().position(|x| *x == staff)?];
         Some(Rect::new(s.x[u], y, s.x[u + 1], y + 4.0))
     }
 
@@ -474,17 +529,12 @@ impl Layout {
         })
     }
 
-    /// The notes and rests drawn on one staff in one measure.
-    pub(crate) fn chords(&self, row: usize, measure: usize) -> &[Chord] {
-        self.find(measure).map_or(&[], |(s, u)| &s.units[u].eng.staves[row].chords)
-    }
-
     /// The centre of a drawn note or rest.
     pub fn position(&self, e: Elem) -> Option<Pt> {
-        let row = self.staves.iter().position(|s| *s == e.loc.staff)?;
-        let c = self.chords(row, e.loc.measure).iter().find(|c| c.voice == e.loc.voice && c.at == e.loc.at)?;
-        let y = self.staff_top(e.loc.staff, e.loc.measure)?;
         let (s, u) = self.find(e.loc.measure)?;
+        let row = s.staves.iter().position(|s| *s == e.loc.staff)?;
+        let c = s.units[u].eng.staves[row].chords.iter().find(|c| c.voice == e.loc.voice && c.at == e.loc.at)?;
+        let y = s.staff_y[row];
         let mine = c.all().filter(|c| c.grace == e.grace);
         let found = { mine }.find_map(|c| Some((c, c.heads.iter().find(|h| Some(h.pitch) == e.pitch)?)));
         let c = found.map_or(c, |f| f.0);
@@ -512,7 +562,7 @@ fn justify(units: &[Unit], room: f32, max: f32) -> f32 {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Place {
     pub system: usize,
-    /// Index into [`Layout::staves`].
+    /// From the top of the system.
     pub row: usize,
     pub staff: StaffId,
     pub measure: usize,

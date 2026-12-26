@@ -49,7 +49,7 @@ impl Layout {
     fn system(&self, score: &Score, index: usize, s: &System, clip: Rect, out: &mut Scene) {
         let right = s.x[s.x.len() - 1];
         let (x0, x1) = (s.left.max(clip.min.x), right.min(clip.max.x));
-        for (&y, id) in s.staff_y.iter().zip(&self.staves) {
+        for (&y, id) in s.staff_y.iter().zip(&s.staves) {
             if y + 4.0 >= clip.min.y && y <= clip.max.y {
                 let (first, last) = lines(score.parts[id.part].instrument.lines);
                 for i in first as i32..=last as i32 {
@@ -138,11 +138,11 @@ impl Layout {
         }
     }
 
-    /// Consecutive visible parts of one family, as ranges of rows.
-    fn families(&self, score: &Score) -> Vec<(std::ops::Range<usize>, usize)> {
+    /// Consecutive parts of one family, as ranges of rows.
+    fn families(score: &Score, staves: &[StaffId]) -> Vec<(std::ops::Range<usize>, usize)> {
         let mut out: Vec<(std::ops::Range<usize>, usize, Family)> = Vec::new();
         let mut previous = None;
-        for (row, id) in self.staves.iter().enumerate() {
+        for (row, id) in staves.iter().enumerate() {
             let family = score.parts[id.part].instrument.family;
             let new_part = usize::from(previous != Some(id.part));
             previous = Some(id.part);
@@ -158,19 +158,19 @@ impl Layout {
     }
 
     /// The top and bottom of a barline over some rows.
-    fn across(&self, score: &Score, s: &System, rows: std::ops::Range<usize>) -> (f32, f32) {
-        let ends = |row: usize| barline(score.parts[self.staves[row].part].instrument.lines);
+    fn across(score: &Score, s: &System, rows: std::ops::Range<usize>) -> (f32, f32) {
+        let ends = |row: usize| barline(score.parts[s.staves[row].part].instrument.lines);
         (s.staff_y[rows.start] + ends(rows.start).0, s.staff_y[rows.end - 1] + ends(rows.end - 1).1)
     }
 
     fn left_edge(&self, score: &Score, index: usize, s: &System, out: &mut Scene) {
-        let (first, last) = self.across(score, s, 0..s.staff_y.len());
-        if self.staves.len() > 1 {
+        let (first, last) = Self::across(score, s, 0..s.staff_y.len());
+        if s.staves.len() > 1 {
             out.vline(s.left, first, last, THIN_BAR, None);
         }
-        for (rows, parts) in self.families(score) {
+        for (rows, parts) in Self::families(score, &s.staves) {
             if parts > 1 {
-                let (a, b) = self.across(score, s, rows);
+                let (a, b) = Self::across(score, s, rows);
                 let (a, b) = (a - 0.3, b + 0.3);
                 let x = s.left - 1.1;
                 out.rect(x, a, x + THICK_BAR, b, None);
@@ -180,7 +180,7 @@ impl Layout {
         }
         for &p in &self.view.parts {
             let rows: Vec<f32> =
-                self.staves.iter().zip(&s.staff_y).filter(|(id, _)| id.part == p).map(|(_, y)| *y).collect();
+                s.staves.iter().zip(&s.staff_y).filter(|(id, _)| id.part == p).map(|(_, y)| *y).collect();
             let (Some(a), Some(b)) = (rows.first(), rows.last()) else { continue };
             let b = b + 4.0;
             if rows.len() > 1 {
@@ -204,22 +204,22 @@ impl Layout {
     }
 
     /// Top and bottom of each stretch of a barline down the system.
-    fn bars(&self, score: &Score, s: &System) -> Vec<(f32, f32)> {
+    fn bars(score: &Score, s: &System) -> Vec<(f32, f32)> {
         let mut out = Vec::new();
-        for (rows, _) in self.families(score) {
+        for (rows, _) in Self::families(score, &s.staves) {
             // Voices keep their own barlines, so that words are not struck through.
-            let family = score.parts[self.staves[rows.start].part].instrument.family;
+            let family = score.parts[s.staves[rows.start].part].instrument.family;
             if family == Family::Voice {
-                out.extend(rows.map(|r| self.across(score, s, r..r + 1)));
+                out.extend(rows.map(|r| Self::across(score, s, r..r + 1)));
             } else {
-                out.push(self.across(score, s, rows));
+                out.push(Self::across(score, s, rows));
             }
         }
         out
     }
 
     fn barline(&self, score: &Score, s: &System, x: f32, kind: Barline, out: &mut Scene) {
-        for (a, b) in self.bars(score, s) {
+        for (a, b) in Self::bars(score, s) {
             let half = THIN_BAR / 2.0;
             match kind {
                 Barline::Single => out.vline(x - half, a, b, THIN_BAR, None),
@@ -238,7 +238,7 @@ impl Layout {
     /// A repeat sign with its outer edge at `x`, facing right (`1.0`) or left (`-1.0`). Where one
     /// ends as another starts, they share a thick line.
     fn repeat(&self, score: &Score, s: &System, x: f32, facing: f32, thick: bool, out: &mut Scene) {
-        for (a, b) in self.bars(score, s) {
+        for (a, b) in Self::bars(score, s) {
             if thick {
                 out.rect(x.min(x + THICK_BAR * facing), a, x.max(x + THICK_BAR * facing), b, None);
             }

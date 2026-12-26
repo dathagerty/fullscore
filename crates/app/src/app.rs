@@ -383,6 +383,15 @@ impl App {
         if ui.checkbox(&mut pages, "Show pages").changed() {
             self.set_paper(if pages { Paper::Pages } else { Paper::Scroll });
         }
+        let mut style = self.ed.score().style;
+        let tip = "On pages and in the PDF, leave out instruments that rest for a whole system. The first system shows them all.";
+        if ui.checkbox(&mut style.hide_empty, "Hide empty staves").on_hover_text(tip).changed() {
+            self.ed.edit(|t| t.set_style(style));
+            if self.ed.paper == Paper::Scroll {
+                let how = if style.hide_empty { "leave out" } else { "show" };
+                self.ed.notice = Some(format!("Pages and the PDF now {how} empty staves."));
+            }
+        }
         ui.separator();
         if ui.button("Open the demonstration score").clicked() {
             self.load(demo());

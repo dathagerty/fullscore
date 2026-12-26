@@ -17,9 +17,19 @@ pub struct Header {
     pub composer: String,
 }
 
+/// How the score is to look.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Style {
+    /// On pages, leave out instruments that rest for a whole system, but for the first.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub hide_empty: bool,
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Score {
     pub header: Header,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub style: Style,
     pub measures: Vec<MeasureInfo>,
     pub parts: Vec<Part>,
 }
@@ -577,6 +587,7 @@ impl Score {
         }
         Score {
             header: Header { title: title.into(), ..Default::default() },
+            style: Style::default(),
             parts: instruments.into_iter().map(|i| Part::empty(i, infos.len())).collect(),
             measures: infos,
         }

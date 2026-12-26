@@ -569,7 +569,10 @@ impl Editor {
     }
 
     pub fn move_staff(&mut self, by: i32) {
-        let staves = self.view.staves(self.score());
+        let c = self.cursor;
+        // Pages may leave some out.
+        let shown = |s: &StaffId| *s == c.staff || self.layout.as_ref().is_none_or(|(_, l)| l.shows(*s, c.measure));
+        let staves: Vec<StaffId> = self.view.staves(self.score()).into_iter().filter(shown).collect();
         if let Some(i) = staves.iter().position(|s| *s == self.cursor.staff) {
             let j = (i as i32 + by).clamp(0, staves.len() as i32 - 1) as usize;
             self.cursor.staff = staves[j];

@@ -679,6 +679,10 @@ impl Tx<'_> {
         self.apply(Op::Header(header));
     }
 
+    pub fn set_style(&mut self, style: Style) {
+        self.apply(Op::Style(style));
+    }
+
     /// Edits the measure's shared details. Use [`set_time`](Tx::set_time) and
     /// [`set_key`](Tx::set_key) for those, since they carry forward.
     pub fn set_info(&mut self, measure: usize, f: impl FnOnce(&mut MeasureInfo)) {

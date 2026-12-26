@@ -1,4 +1,4 @@
-use crate::{Clef, Direction, Event, Header, MeasureInfo, Part, Score, StaffId, StaffMeasure};
+use crate::{Clef, Direction, Event, Header, MeasureInfo, Part, Score, StaffId, StaffMeasure, Style};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The primitive changes. Applying one yields the one that undoes it, so undo needs no
@@ -14,6 +14,7 @@ pub enum Op {
     InsertPart { at: usize, part: Box<Part> },
     RemovePart { at: usize },
     Header(Header),
+    Style(Style),
 }
 
 /// A whole measure, all staves included.
@@ -217,6 +218,12 @@ impl Tx<'_> {
                     return;
                 }
                 Op::Header(std::mem::replace(&mut self.score.header, h))
+            }
+            Op::Style(s) => {
+                if self.score.style == s {
+                    return;
+                }
+                Op::Style(std::mem::replace(&mut self.score.style, s))
             }
         };
         self.inverse.push(inverse);

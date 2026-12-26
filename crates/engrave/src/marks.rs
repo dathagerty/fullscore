@@ -8,6 +8,7 @@ use crate::measure::Chord;
 use crate::scene::{Pt, pt};
 use crate::smufl::{self, CODA, HEAD, SEGNO, SMALL, WAVE_STEP, barline};
 use score::*;
+use std::ops::Range;
 
 pub const WORDS: f32 = 2.2;
 /// Half the open end of a hairpin.
@@ -150,22 +151,28 @@ pub struct Marks {
 
 /// A hairpin on a visible staff, with both ends as (measure, offset).
 pub struct Pin {
-    row: usize,
     from: (usize, Frac),
     to: (usize, Frac),
     shape: Hairpin,
     id: DirectionId,
 }
 
+impl Pin {
+    /// Whether any of it is in these measures of this staff.
+    pub fn is_in(&self, staff: StaffId, ms: &Range<usize>) -> bool {
+        self.id.staff == staff && self.from < (ms.end, Frac::ZERO) && self.to > (ms.start, Frac::ZERO)
+    }
+}
+
 pub fn hairpins(score: &Score, staves: &[StaffId]) -> Vec<Pin> {
     let mut out = Vec::new();
-    for (row, &staff) in staves.iter().enumerate() {
+    for &staff in staves {
         for measure in 0..score.measures.len() {
             for (index, d) in score.staff_measure(staff, measure).directions.iter().enumerate() {
                 if let DirectionKind::Hairpin { shape, len } = d.kind {
                     let from = (measure, d.at);
                     let id = DirectionId { staff, measure, index };
-                    out.push(Pin { row, from, to: score.later(from, len), shape, id });
+                    out.push(Pin { from, to: score.later(from, len), shape, id });
                 }
             }
         }
@@ -500,7 +507,7 @@ impl Line<'_> {
         let (first, last) = (&self.units[0], &self.units[self.units.len() - 1]);
         let end = (last.measure + last.eng.span, Frac::ZERO);
         let mut items: Vec<Mark> = Vec::new();
-        for p in pins.iter().filter(|p| p.row == row && p.from < end && p.to > (first.measure, Frac::ZERO)) {
+        for p in pins.iter().filter(|p| p.is_in(staff, &(first.measure..end.0))) {
             // A barline is one moment, though it has a measure on either side.
             let same = |a: (usize, Frac), b: (usize, Frac)| a == b || (a.1 == self.score.measures[a.0].len() && b == (a.0 + 1, Frac::ZERO));
             let here = |to| points.iter().filter(move |q| same(to, q.0)).map(|q| &q.1);

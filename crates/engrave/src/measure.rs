@@ -9,6 +9,7 @@ use crate::smufl::{self, HEAD};
 use score::*;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// Space between a barline or change of key and the first note.
 const LEAD_PAD: f32 = 1.1;
@@ -221,6 +222,7 @@ impl StaffEng {
     }
 }
 
+#[derive(Clone)]
 pub struct Column {
     pub at: Frac,
     /// Distance to the next column, or the end: at least `rod`, ideally `ideal`.
@@ -229,7 +231,7 @@ pub struct Column {
 }
 
 pub struct MeasureEng {
-    pub staves: Vec<StaffEng>,
+    pub staves: Vec<Rc<StaffEng>>,
     pub cols: Vec<Column>,
     /// Distance from the barline to the first column.
     pub lead: f32,
@@ -243,6 +245,11 @@ pub struct MeasureEng {
 }
 
 impl MeasureEng {
+    /// The same measure with only some of its staves.
+    pub fn only(&self, rows: &[usize]) -> MeasureEng {
+        let staves = rows.iter().map(|r| self.staves[*r].clone()).collect();
+        MeasureEng { staves, cols: self.cols.clone(), ..*self }
+    }
     pub fn width(&self, stretch: f32) -> f32 {
         self.lead + self.tail + self.cols.iter().map(|c| c.rod.max(c.ideal * stretch)).sum::<f32>()
     }
@@ -366,11 +373,12 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
         x += col.rod.max(col.ideal);
     }
 
-    let mut eng = MeasureEng { staves: out, cols, lead, tail, len: info.len(), span: 1, repeat };
+    let mut eng = MeasureEng { staves: vec![], cols, lead, tail, len: info.len(), span: 1, repeat };
     let xs = eng.xs(1.0);
-    for e in &mut eng.staves {
+    for e in &mut out {
         finish_staff(e, &xs);
     }
+    eng.staves = out.into_iter().map(Rc::new).collect();
     eng
 }
 
@@ -381,7 +389,8 @@ pub fn engrave_rests(s: &Score, staves: &[StaffId], concert: bool, ms: Range<usi
     let (lead, repeat) = lead_in(s, staves, concert, ms.start, header, &mut out);
     let tail = tail(s, staves, ms.end - 1, &mut out);
     let cols = vec![Column { at: Frac::ZERO, rod: 8.0, ideal: 11.0 }];
-    MeasureEng { staves: out, cols, lead, tail, len: s.measures[ms.start].len(), span: ms.len(), repeat }
+    let staves = out.into_iter().map(Rc::new).collect();
+    MeasureEng { staves, cols, lead, tail, len: s.measures[ms.start].len(), span: ms.len(), repeat }
 }
 
 fn number(n: usize, x: f32, width: f32, y: f32) -> Vec<Fixed> {

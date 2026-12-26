@@ -360,7 +360,10 @@ impl Canvas {
         let zoom = self.zoom;
         let gutter = if ed.wraps() { 0.0 } else { GUTTER / zoom };
         let layout = ed.layout(width);
-        let (Some(x), Some(y)) = (layout.x_of(c.measure, c.at), layout.staff_top(c.staff, c.measure)) else { return };
+        let Some(x) = layout.x_of(c.measure, c.at) else { return };
+        // A staff left out for being empty comes back when written on: show where that will be.
+        let system = || layout.line_at(c.measure, 0.0).map(|r| r.min.y);
+        let Some(y) = layout.staff_top(c.staff, c.measure).or_else(system) else { return };
         let (w, h) = (rect.width() / zoom, rect.height() / zoom);
         if x < self.offset.x + gutter + 4.0 || x > self.offset.x + w - 8.0 {
             self.offset.x = x - gutter - (w - gutter) * 0.3;
@@ -401,10 +404,10 @@ impl Canvas {
         let layout = ed.layout(width);
         let mut boxes: Vec<engrave::Rect> = Vec::new();
         for m in measures {
-            let (Some(a), Some(b)) = (
-                staves.first().and_then(|s| layout.measure_rect(*s, m)),
-                staves.last().and_then(|s| layout.measure_rect(*s, m)),
-            ) else { continue };
+            // Pages may leave some out.
+            let mut shown = staves.iter().filter_map(|s| layout.measure_rect(*s, m));
+            let Some(a) = shown.next() else { continue };
+            let b = shown.next_back().unwrap_or(a);
             match boxes.last_mut() {
                 Some(r) if r.min.y == a.min.y - 1.0 && (r.max.x - a.min.x).abs() < 0.01 => r.max.x = b.max.x,
                 _ => boxes.push(engrave::Rect::new(a.min.x, a.min.y - 1.0, b.max.x, b.max.y + 1.0)),

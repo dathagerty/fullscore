@@ -263,7 +263,7 @@ impl<'a> Reader<'a> {
         if count == 0 {
             return Err(bad("it has no measures"));
         }
-        let mut score = Score { header: self.header(), measures: self.measures(count), parts: Vec::new() };
+        let mut score = Score { header: self.header(), style: Style::default(), measures: self.measures(count), parts: Vec::new() };
         for i in 0..self.parts.len() {
             let ins = self.instrument(i);
             score.parts.push(Part::empty(ins, count));

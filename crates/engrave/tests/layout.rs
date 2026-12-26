@@ -546,3 +546,124 @@ fn a_trill_line_goes_on_over_a_system_break_and_accidentals_are_as_read() {
     lines.dedup();
     assert_eq!(lines.len(), layout.systems());
 }
+
+/// Which staves each system shows, by its first measure.
+fn shown(layout: &Layout, measures: usize) -> Vec<Vec<StaffId>> {
+    let on = |m: usize| layout.staves().iter().copied().filter(|s| layout.shows(*s, m)).collect::<Vec<_>>();
+    let mut out: Vec<Vec<StaffId>> = Vec::new();
+    let mut top = None;
+    for m in 0..measures {
+        let at = layout.line_at(m, 0.0).map(|r| r.min.y);
+        if at != top {
+            top = at;
+            out.push(on(m));
+        }
+    }
+    out
+}
+
+const PAPER: Flow = Flow::Pages { width: 270.0, height: 380.0, margin: 12.0 };
+
+/// Four instruments, a piano among them, and four hundred measures of nothing.
+fn sparse() -> Document {
+    let four = ["flute", "oboe", "piano", "cello"].map(|id| instrument(id).unwrap()).to_vec();
+    Document::new(Score::new("Sparse", four, 400, TimeSig::new(4, 4), Key::new(0)))
+}
+
+#[test]
+fn pages_leave_out_who_rests_for_a_whole_system_after_the_first() {
+    let mut doc = sparse();
+    let all = doc.score().staff_ids().collect::<Vec<_>>();
+    let (oboe, left) = (all[1], all[3]);
+    let note = |staff, measure| Loc { staff, measure, voice: 0, at: Frac::ZERO };
+    let plain = Engraver::default().layout(&doc, &full(&doc), PAPER);
+    let systems = shown(&plain, 400);
+    let (n, last) = (systems.len(), 399);
+    assert!(n > 4 && systems.iter().all(|s| *s == all));
+    doc.edit(|t| {
+        t.enter(note(oboe, 200), Dur::new(Base::Quarter), &["A4".parse().unwrap()]);
+        // Only the left hand of the piano.
+        t.enter(note(left, last), Dur::new(Base::Quarter), &["A2".parse().unwrap()]);
+        t.set_style(Style { hide_empty: true });
+    });
+    let mut e = Engraver::default();
+    let layout = e.layout(&doc, &full(&doc), PAPER);
+    let systems = shown(&layout, 400);
+    assert_eq!(systems[0], all, "the first shows everyone");
+    assert!(layout.shows(oboe, 200) && !layout.shows(all[0], 200));
+    assert_eq!(*systems.last().unwrap(), all[2..4], "both hands, though one plays");
+    assert!(systems[1..].contains(&all), "where nobody plays, everybody rests");
+    // The oboe is alone where it plays.
+    assert!(systems.contains(&vec![oboe]));
+    // Everything drawn is where it is said to be.
+    assert_eq!(layout.pick(layout.position(Elem::new(note(oboe, 200), Some("A4".parse().unwrap()))).unwrap(), 0.5).map(|e| e.loc), Some(note(oboe, 200)));
+    assert!(layout.measure_rect(all[0], 200).is_none());
+    layout.draw(doc.score(), Rect::EVERYTHING);
+    // Only on paper.
+    for flow in [Flow::Continuous, Flow::Wrapped { width: 60.0 }] {
+        assert!(shown(&e.layout(&doc, &full(&doc), flow), 400).iter().all(|s| *s == all));
+    }
+    doc.undo();
+    assert!(shown(&e.layout(&doc, &full(&doc), PAPER), 400).iter().all(|s| *s == all));
+}
+
+#[test]
+fn words_and_hairpins_keep_an_empty_staff() {
+    let mut doc = sparse();
+    let all = doc.score().staff_ids().collect::<Vec<_>>();
+    let hairpin = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(30, 1) };
+    doc.edit(|t| {
+        t.set_style(Style { hide_empty: true });
+        t.enter(Loc { staff: all[4], measure: 40, voice: 0, at: Frac::ZERO }, Dur::new(Base::Quarter), &["A2".parse().unwrap()]);
+        t.add_direction(all[0], 30, Direction { at: Frac::ZERO, kind: hairpin });
+        t.add_direction(all[1], 40, Direction { at: Frac::ZERO, kind: DirectionKind::Technique("tacet".into()) });
+    });
+    let layout = Engraver::default().layout(&doc, &full(&doc), PAPER);
+    for (staff, there) in [(all[0], true), (all[1], true), (all[2], false), (all[4], true)] {
+        assert_eq!(layout.shows(staff, 40), there, "{staff:?}");
+    }
+}
+
+#[test]
+fn a_score_without_its_empty_staves_still_places_everything() {
+    let mut doc = Document::new(demo());
+    doc.edit(|t| t.set_style(Style { hide_empty: true }));
+    let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Pages { width: 200.0, height: 380.0, margin: 12.0 });
+    for e in sounding_events(doc.score(), layout.staves()) {
+        let at = layout.position(e).unwrap_or_else(|| panic!("{e:?} is not drawn"));
+        assert_eq!(layout.pick(at, 0.4).map(|f| f.loc.staff), Some(e.loc.staff), "{e:?}");
+    }
+}
+
+#[test]
+fn systems_that_share_a_page_fill_it_evenly() {
+    let mut doc = Document::new(demo());
+    let clip = doc.score().copy(&doc.score().staff_ids().collect::<Vec<_>>(), 8..12);
+    doc.edit(|t| {
+        t.append_measures(60);
+        for i in 0..15 {
+            t.paste(&clip, StaffId { part: 0, staff: 0 }, 12 + i * 4);
+        }
+        t.set_style(Style { hide_empty: true });
+    });
+    let flow = Flow::Pages { width: 233.0, height: 330.0, margin: 13.0 };
+    let layout = Engraver::default().layout(&doc, &full(&doc), flow);
+    let mut systems: Vec<Rect> = Vec::new();
+    for m in 0..doc.score().measures.len() {
+        let line = layout.line_at(m, 0.0).unwrap();
+        if systems.last().is_none_or(|s| s.min.y != line.min.y) {
+            systems.push(line);
+        }
+    }
+    let mut shared = 0;
+    for page in layout.pages() {
+        let here: Vec<&Rect> = systems.iter().filter(|s| s.min.y > page.min.y && s.min.y < page.max.y).collect();
+        assert!(here.iter().all(|s| s.max.y < page.max.y - 5.0), "{here:?} runs off {page:?}");
+        for two in here.windows(2) {
+            let (a, b) = (two[0].max.y - two[0].min.y, two[1].max.y - two[1].min.y);
+            assert!(two[0].max.y < two[1].min.y && (a / b - 1.0).abs() < 0.1, "{a} and {b} high");
+            shared += 1;
+        }
+    }
+    assert!(shared > 1);
+}

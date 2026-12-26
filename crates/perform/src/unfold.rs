@@ -32,7 +32,7 @@ impl Unfolded {
         let staff = |s: &Staff| Staff { measures: order.iter().map(|m| s.measures[*m].clone()).collect() };
         let part = |p: &Part| Part { instrument: p.instrument.clone(), staves: p.staves.iter().map(staff).collect() };
         let parts = score.parts.iter().map(part).collect();
-        Unfolded { score: Score { header: score.header.clone(), measures, parts }, order }
+        Unfolded { score: Score { header: score.header.clone(), style: score.style, measures, parts }, order }
     }
 
     /// Where the measure played `i`th was played first, if a repeat or jump has just gone back to it.

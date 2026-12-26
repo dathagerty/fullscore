@@ -37,6 +37,10 @@ Version 2 added `directions`, `tremolo` and `alternate`. Version 3 added repeats
 instruments, and the `percussion` clef. Version 6 added `ornament`, `arpeggio` and `gliss` to
 events, and the last four `artics`. Older files are valid version 6 files without them.
 
+`style`, beside `header`, says how the score looks. Its only field is `hide_empty`: when true, printed pages leave out
+instruments that rest for a whole system, but for the first system. It changes no music, so it needed no new version:
+readers that don't know it may ignore it.
+
 ## Rules
 
 - **Pitches are sounding pitches.** Written pitch is worked out from the instrument's transposition when displayed. Percussion
