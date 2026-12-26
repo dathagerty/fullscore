@@ -2,6 +2,7 @@
 //! players on a stage. Knows nothing of notation, and leaves reaching the loudspeakers to others.
 
 mod bank;
+mod colour;
 mod hall;
 mod player;
 mod stage;

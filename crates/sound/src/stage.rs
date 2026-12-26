@@ -1,7 +1,7 @@
 //! Which sound each player uses, and where they sit.
 
 use crate::bank::{Bank, Patch, g};
-use perform::{Manner, Track};
+use perform::{Colour, Manner, Track};
 
 /// Where a player sits and how they are heard.
 pub struct Seat {
@@ -65,7 +65,7 @@ pub fn lift(t: &Track, manner: Manner) -> f32 {
 
 /// The sound for a manner of playing: the best the file has, down to plain General MIDI, so that
 /// any SoundFont will do.
-pub fn patch(bank: &Bank, t: &Track, manner: Manner) -> Patch {
+pub fn patch(bank: &Bank, t: &Track, manner: Manner, colour: Colour) -> Patch {
     if t.kit {
         return kit(bank, t.program.into());
     }
@@ -88,8 +88,8 @@ pub fn patch(bank: &Bank, t: &Track, manner: Manner) -> Patch {
         wanted.push((0, program));
     };
     let many = matches!(manner, Manner::Pizzicato | Manner::Tremolo | Manner::Section);
-    want(if many { section } else { 0 }, t.sound(manner).into());
-    want(0, t.sound(Manner::Solo).into());
+    want(if many { section } else { 0 }, t.sound(manner, colour).into());
+    want(0, t.sound(Manner::Solo, Colour::Plain).into());
     want(0, t.program.into());
     wanted.push((0, 0));
     let any = || bank.presets().next().map(|x| (x.0, x.1)).into_iter().collect::<Vec<_>>();

@@ -8,7 +8,7 @@ mod unfold;
 
 pub use clock::{Clock, FASTER, SLOWER};
 pub use level::Curve;
-pub use manner::Manner;
+pub use manner::{Colour, Manner};
 pub use unfold::Unfolded;
 
 use manner::Manners;
@@ -37,15 +37,15 @@ impl Track {
         Track { staff, instrument: i.id.clone(), program: i.program, kit: i.is_kit(), family: i.family, desk, level }
     }
 
-    /// General MIDI program, zero-based, for a manner of playing.
-    pub fn sound(&self, manner: Manner) -> u8 {
+    /// General MIDI program, zero-based, for a way of playing.
+    pub fn sound(&self, manner: Manner, colour: Colour) -> u8 {
         match manner {
             _ if self.kit => self.program,
+            _ if colour == Colour::Muted && self.has_mute() => 59,
             Manner::Pizzicato => 45,
             Manner::Tremolo => 44,
             Manner::Section => 48,
-            Manner::Muted if self.program == 56 => 59,
-            Manner::Solo | Manner::Muted => match &self.instrument[..] {
+            Manner::Solo => match &self.instrument[..] {
                 "violin" => 40,
                 "viola" => 41,
                 "cello" => 42,
@@ -53,6 +53,11 @@ impl Track {
                 _ => self.program,
             },
         }
+    }
+
+    /// Whether General MIDI has a sound for it with a mute, as it does for trumpets alone.
+    pub fn has_mute(&self) -> bool {
+        self.program == 56 && !self.kit
     }
 
     /// Whether held notes can swell and fade.
@@ -73,6 +78,7 @@ pub struct Note {
     /// Added to the track's level as the note begins, as for an accent.
     pub accent: f32,
     pub manner: Manner,
+    pub colour: Colour,
 }
 
 /// A whole score, ready to be played.
@@ -196,8 +202,10 @@ impl Performance {
     pub fn glimpse(score: &Score, at: Loc, pitches: &[Pitch]) -> Performance {
         let start = score.measures[..at.measure].iter().map(MeasureInfo::len).fold(Frac::ZERO, |a, b| a + b);
         let instrument = score.parts[at.staff.part].at(at.measure);
-        let manner = Manners::read(score, at.staff, manner::has_sections(score), |_| None).at(start + at.at, instrument.family);
-        let note = |p: &Pitch| Note { track: 0, key: key(instrument, *p), start: 0.0, end: GLIMPSE, accent: 0.0, manner };
+        let manners = Manners::read(score, at.staff, manner::has_sections(score), |_| None);
+        let (then, family) = (start + at.at, instrument.family);
+        let (manner, colour) = (manners.at(then, family), manners.colour(then, family));
+        let note = |p: &Pitch| Note { track: 0, key: key(instrument, *p), start: 0.0, end: GLIMPSE, accent: 0.0, manner, colour };
         Performance {
             tracks: vec![Track::new(score, at.staff, instrument, Curve::steady(Dynamic::Mf))],
             notes: pitches.iter().map(note).collect(),
@@ -328,8 +336,8 @@ fn play<'a>(
         // As loud as the note it belongs to, though that may be a moment later.
         let accent = level.at(seconds_of(clock, p.at)) - level.at(q.start) - if instrument.is_kit() { FLAM } else { 0.0 };
         let end = q.end + if q.slurred || slurred[q.of] { SLUR } else { 0.0 };
-        let manner = manners.at(p.at, instrument.family);
-        out.extend(q.grace.pitches.iter().map(|x| Note { track, key: key(instrument, *x), start: q.start, end, accent, manner }));
+        let (manner, colour) = (manners.at(p.at, instrument.family), manners.colour(p.at, instrument.family));
+        out.extend(q.grace.pitches.iter().map(|x| Note { track, key: key(instrument, *x), start: q.start, end, accent, manner, colour }));
     }
     for (i, p) in line.iter().enumerate() {
         let e = p.e;
@@ -338,7 +346,7 @@ fn play<'a>(
         }
         let (track, instrument) = who(p.place.measure);
         let key = |p: Pitch| key(instrument, p);
-        let manner = manners.at(p.at, instrument.family);
+        let (manner, colour) = (manners.at(p.at, instrument.family), manners.colour(p.at, instrument.family));
         let accent = accent(e);
         if e.tremolo > 0
             && let Some(strokes) = strokes(e, manner, times[i].0, times[i].1)
@@ -349,7 +357,7 @@ fn play<'a>(
                 let side = if n % 2 == 1 && !e.alternate.is_empty() { &e.alternate } else { &e.notes };
                 let at = t0 + each * n as f64;
                 let accent = if n == 0 { accent } else { 0.0 };
-                out.extend(side.iter().map(|x| Note { track, key: key(x.pitch), start: at, end: at + each, accent, manner }));
+                out.extend(side.iter().map(|x| Note { track, key: key(x.pitch), start: at, end: at + each, accent, manner, colour }));
             }
             continue;
         }
@@ -373,7 +381,7 @@ fn play<'a>(
             let len = held_for(full, line[last].e, slurred[last], manners.short(p.at));
             let mut note = |key: u8, from: f64, to: f64| {
                 let accent = if from == t0 { accent } else { 0.0 };
-                out.push(Note { track, key, start: from, end: to, accent, manner });
+                out.push(Note { track, key, start: from, end: to, accent, manner, colour });
             };
             if let Some(o) = e.ornament.filter(|_| anew(e, n.pitch)) {
                 let main = key(n.pitch);

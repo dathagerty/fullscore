@@ -12,8 +12,19 @@ pub enum Manner {
     /// The bow moving as fast as possible.
     Tremolo,
     Pizzicato,
-    /// Brass with a mute.
+}
+
+/// What changes the colour of the sound, whatever the manner.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Colour {
+    #[default]
+    Plain,
+    /// Strings or brass with a mute. For horns, the hand will do.
     Muted,
+    /// Bowed over the fingerboard: sul tasto.
+    Fingerboard,
+    /// Bowed at the bridge: sul ponticello.
+    Bridge,
 }
 
 /// Whether string parts are for sections rather than single players: they are when there are
@@ -26,6 +37,8 @@ pub fn has_sections(score: &Score) -> bool {
 struct State {
     plucked: bool,
     muted: bool,
+    /// Where strings are bowed.
+    place: Colour,
     solo: bool,
     /// Short bow strokes until told otherwise.
     short: bool,
@@ -76,8 +89,18 @@ impl Manners {
         match family {
             Family::Strings if s.plucked => Manner::Pizzicato,
             Family::Strings if self.sections && !s.solo => Manner::Section,
-            Family::Brass if s.muted => Manner::Muted,
             _ => Manner::Solo,
+        }
+    }
+
+    /// The colour of what it plays then.
+    pub fn colour(&self, at: Frac, family: Family) -> Colour {
+        let s = self.state(at);
+        match family {
+            Family::Strings | Family::Brass if s.muted => Colour::Muted,
+            // Plucking has its own place.
+            Family::Strings if !s.plucked => s.place,
+            _ => Colour::Plain,
         }
     }
 
@@ -99,7 +122,13 @@ impl State {
                 (self.plucked, self.short) = (false, false);
             } else if is(&["sord", "mute"]) {
                 self.muted = !without;
-            } else if matches!(w, "open" | "aperto" | "ouvert" | "offen") {
+            } else if is(&["stopped", "gestopft", "chiuso", "bouch"]) {
+                self.muted = true;
+            } else if is(&["pont", "steg", "bridge"]) {
+                self.place = Colour::Bridge;
+            } else if is(&["tast", "griffbrett", "fingerboard", "flautand"]) {
+                self.place = Colour::Fingerboard;
+            } else if matches!(w, "off" | "open" | "aperto" | "ouvert" | "offen") {
                 self.muted = false;
             } else if is(&["solo"]) {
                 self.solo = true;
@@ -108,7 +137,7 @@ impl State {
             } else if is(&["spicc", "stacc", "saltando"]) {
                 self.short = true;
             } else if matches!(w, "ord" | "ordinario" | "legato" | "nat" | "naturale") {
-                self.short = false;
+                (self.short, self.place) = (false, Colour::Plain);
             }
             without = matches!(w, "senza" | "sans" | "ohne" | "without" | "no");
         }

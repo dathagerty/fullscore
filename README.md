@@ -34,7 +34,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Repeats, first and second endings, segno, coda, *Fine*, and every kind of *D.C.* and *D.S.* Playback and MIDI follow them.
 - Continuous score, wrapped parts for small screens, and pages as they will print, with or without the staves that rest for a whole system. A new key or time is announced at the end of the line before.
 - Playback with sampled orchestral sounds, following dynamics, hairpins, articulations, slurs, tremolos, ornaments, tempo marks,
-  fermatas, *pizz.* and *arco*, and mutes on trumpets. It starts from the selection, at any speed, for everyone or
+  fermatas, *pizz.* and *arco*, mutes, *sul tasto* and *sul pont.* It starts from the selection, at any speed, for everyone or
   the part shown. Touch the score while it plays to go there. Any SoundFont file can replace the sounds.
 - A mixer to turn parts up or down, mute them or hear them alone, even while playing. It is saved with the score.
 - Notes from a MIDI keyboard, with keys held together making a chord, and drum pads writing percussion. Browsers ask first, and
@@ -52,7 +52,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 
 - Cues in MusicXML, in or out
 - Recording from a MIDI keyboard in time: notes from one are written one after another
-- Muted sounds for strings, horns and trombones: they play unmuted. A real tam-tam: a slowed cymbal stands in for it
+- A real tam-tam: a slowed cymbal stands in for it
 - Moving single marks and staves by hand
 - An iPhone and iPad app in the App Store: you have to build it yourself, on a Mac
 

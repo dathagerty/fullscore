@@ -1,7 +1,7 @@
 //! Standard MIDI files. Notes keep their places in the measure, and tempo marks and fermatas
 //! become changes of tempo, so that a sequencer shows the same barlines as the score.
 
-use perform::{Manner, Note, Performance, Track, Unfolded};
+use perform::{Colour, Manner, Note, Performance, Track, Unfolded};
 use score::*;
 use std::collections::BTreeMap;
 
@@ -174,7 +174,7 @@ fn play(what: &Performance, part: usize, (channel, kit): (u8, u8), ticks: impl F
     let track = |n: &Note| -> &Track { &what.tracks[n.track] };
     let notes: Vec<&Note> = what.notes.iter().filter(|n| track(n).staff.part == part).collect();
     let tick = |seconds: f64| ticks(what.clock.whole(seconds));
-    let sound_of = |t: &Track, manner| if t.kit { kit } else { t.sound(manner) };
+    let sound_of = |n: &Note| if track(n).kit { kit } else { track(n).sound(n.manner, n.colour) };
     // Pitched instruments of a player who has both go to the part's channel, and kits to the drums'.
     let on = |t: &Track| if t.kit { DRUMS } else { channel };
     let (mut sound, mut turned) = ([None; 16], [None; 16]);
@@ -184,7 +184,7 @@ fn play(what: &Performance, part: usize, (channel, kit): (u8, u8), ticks: impl F
         }
     };
     if let Some(t) = notes.first().map(|n| track(n)).or(what.tracks.iter().find(|t| t.staff.part == part)) {
-        let first = notes.first().map_or(sound_of(t, Manner::Solo), |n| sound_of(t, n.manner));
+        let first = notes.first().map_or_else(|| if t.kit { kit } else { t.sound(Manner::Solo, Colour::Plain) }, |n| sound_of(n));
         lane.add(0, Rank::Setting, vec![0xC0 | on(t), first]);
         sound[usize::from(on(t))] = Some(first);
         turn(lane, on(t), 0, 127);
@@ -197,12 +197,12 @@ fn play(what: &Performance, part: usize, (channel, kit): (u8, u8), ticks: impl F
         // Notes that sound together swell together.
         let first = notes[i];
         let held = track(first).sustains(first.manner);
-        let (channel, program) = (on(track(first)), sound_of(track(first), first.manner));
+        let (channel, program) = (on(track(first)), sound_of(first));
         let mut until = first.end;
         let mut j = i + 1;
         while let Some(n) = notes.get(j)
             && n.manner == first.manner
-            && (on(track(n)), sound_of(track(n), n.manner)) == (channel, program)
+            && (on(track(n)), sound_of(n)) == (channel, program)
             && (n.start == first.start || held && n.start < until - SLUR)
         {
             until = until.max(n.end);

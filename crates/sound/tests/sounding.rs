@@ -357,3 +357,34 @@ fn parts_can_be_turned_down_and_brought_in_while_playing() {
         assert!(jump(x) < usual * 3.0, "{} against {usual}", jump(x));
     }
 }
+
+#[test]
+fn mutes_and_the_place_of_the_bow_colour_the_sound() {
+    // How loud a note is, and how much of that is above a frequency.
+    let heard = |id: &str, pitch: &str, words: &str, above: f32| {
+        let mut doc = piece(&[id], pitch, 1);
+        dynamic(&mut doc, 0, Dynamic::F);
+        if !words.is_empty() {
+            doc.edit(|t| t.add_direction(StaffId { part: 0, staff: 0 }, 0, Direction { at: Frac::ZERO, kind: DirectionKind::Technique(words.into()), above: false }));
+        }
+        let x = play(&mut player(&doc), 3.0)[seconds(0.8, 2.8)].to_vec();
+        let (mut low, k) = ([0.0f32; 2], (-std::f32::consts::TAU * above / RATE).exp());
+        let high: Vec<[f32; 2]> = x.iter().map(|f| std::array::from_fn(|i| { low[i] = f[i] + (low[i] - f[i]) * k; f[i] - low[i] })).collect();
+        (loudness(&x), loudness(&high) / loudness(&x))
+    };
+    let strings = [("violin", "A4", 2000.0), ("viola", "D4", 1500.0), ("cello", "G3", 1000.0), ("double-bass", "G2", 700.0)];
+    let brass = [("horn-f", "F3", 700.0), ("trombone", "Bb3", 800.0), ("tuba", "F2", 400.0)];
+    // Each with whether it leaves more of what is high, or less.
+    let ways = strings.map(|s| (s, vec![("con sord.", false), ("sul tasto", false), ("sul pont.", true)]));
+    for ((id, pitch, above), words) in ways.into_iter().chain(brass.map(|b| (b, vec![("con sord.", true)]))) {
+        let plain = heard(id, pitch, "", above);
+        for (words, brighter) in words {
+            let new = heard(id, pitch, words, above);
+            let louder = 20.0 * (new.0 / plain.0).log10();
+            assert!((-9.5..1.5).contains(&louder), "{id} {words}: {louder} dB");
+            assert!(if brighter { new.1 > plain.1 * 1.1 } else { new.1 < plain.1 * 0.93 }, "{id} {words}: {} to {}", plain.1, new.1);
+        }
+    }
+    // Only strings have a bow to move.
+    assert_eq!(heard("horn-f", "F3", "", 700.0), heard("horn-f", "F3", "sul pont.", 700.0));
+}

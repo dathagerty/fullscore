@@ -1,4 +1,4 @@
-use perform::{Manner, Note, Performance};
+use perform::{Colour, Manner, Note, Performance};
 use score::*;
 
 fn f(n: i64, d: i64) -> Frac {
@@ -180,7 +180,13 @@ fn strings_change_manner_when_told() {
     let manners = |track| p.notes.iter().filter(|n| n.track == track).map(|n| n.manner).collect::<Vec<_>>();
     assert_eq!(manners(0), [Manner::Section, Manner::Pizzicato, Manner::Section, Manner::Solo]);
     assert_eq!(manners(1), [Manner::Section; 4]);
-    assert_eq!(manners(2), [Manner::Solo, Manner::Muted, Manner::Solo, Manner::Solo]);
+    assert_eq!(manners(2), [Manner::Solo; 4]);
+    let colours = |p: &Performance, track| p.notes.iter().filter(|n| n.track == track).map(|n| n.colour).collect::<Vec<_>>();
+    assert_eq!(colours(&p, 2), [Colour::Plain, Colour::Muted, Colour::Plain, Colour::Plain]);
+    for (part, at, text) in [(1, 0, "sul pont."), (1, 1, "con sord."), (1, 2, "mutes off, sul tasto"), (1, 3, "ord.")] {
+        mark(&mut doc, part, 0, f(at, 4), words(text));
+    }
+    assert_eq!(colours(&Performance::new(doc.score()), 1), [Colour::Bridge, Colour::Muted, Colour::Fingerboard, Colour::Plain]);
     // A quartet has one player to a part.
     let mut doc = blank(&["violin", "violin", "viola", "cello"], 1);
     write(&mut doc, 1, &[("C4", "1/1")]);
@@ -349,7 +355,7 @@ fn percussion_is_struck_by_name_not_pitch() {
     doc.edit(|t| t.set_tremolo(loc(0, 0, f(1, 2)), 3));
     doc.edit(|t| t.set_graces(loc(0, 0, f(1, 4)), false, |g| g.notes = vec![Grace { dur: Dur::new(Base::Eighth), pitches: vec!["C5".parse().unwrap()] }]));
     let p = Performance::new(doc.score());
-    assert!(p.tracks[0].kit && p.tracks[0].sound(Manner::Solo) == ORCHESTRAL);
+    assert!(p.tracks[0].kit && p.tracks[0].sound(Manner::Solo, Colour::Plain) == ORCHESTRAL);
     let keys: Vec<u8> = p.notes.iter().map(|n| n.key).collect();
     // Bass drum and cymbals, a flam on the rim, then a roll on the snare.
     assert_eq!(keys[..4], [36, 57, 38, 37]);

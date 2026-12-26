@@ -1,8 +1,9 @@
 use crate::bank::{Bank, Patch, g};
 use crate::hall::Hall;
 use crate::stage::{Seat, lift, patch, seat};
+use crate::colour::Shape;
 use crate::voice::{BLOCK, Voice};
-use perform::{Manner, Performance};
+use perform::{Colour, Manner, Performance};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -26,7 +27,9 @@ pub struct Player {
     /// Index of the next note to start.
     next: usize,
     seats: Vec<Seat>,
-    patches: HashMap<(usize, Manner), Arc<Patch>>,
+    patches: HashMap<(usize, Manner, Colour), Arc<Patch>>,
+    /// What gives tracks another colour, by track and that colour, with what they are playing.
+    shapes: Vec<Coloured>,
     /// How loud each track is to be, 0 being silent, and how loud it is on the way there.
     levels: Vec<f32>,
     levels_now: Vec<f32>,
@@ -49,6 +52,8 @@ pub struct Player {
 struct Sounding {
     voice: Voice,
     track: usize,
+    /// Which of the shapes it goes through.
+    shape: Option<usize>,
     end: f64,
     class: i32,
     accent: f32,
@@ -67,9 +72,13 @@ pub struct Need {
 impl Player {
     pub fn new(bank: Arc<Bank>, what: Arc<Performance>, rate: f32) -> Player {
         let mut patches = HashMap::new();
+        let mut colours = HashSet::new();
         for n in &what.notes {
-            patches.entry((n.track, n.manner)).or_insert_with(|| Arc::new(patch(&bank, &what.tracks[n.track], n.manner)));
+            let t = &what.tracks[n.track];
+            patches.entry((n.track, n.manner, n.colour)).or_insert_with(|| Arc::new(patch(&bank, t, n.manner, n.colour)));
+            colours.insert((n.track, n.colour));
         }
+        let shapes = shapes(&what, colours.into_iter(), rate);
         Player {
             seats: what.tracks.iter().map(seat).collect(),
             levels: vec![1.0; what.tracks.len()],
@@ -78,6 +87,7 @@ impl Player {
             master: master(&what, |_| true),
             master_now: master(&what, |_| true),
             patches,
+            shapes,
             rate,
             now: 0.0,
             speed: 1.0,
@@ -126,6 +136,8 @@ impl Player {
         self.quiet = 0.0;
         self.ahead = [[0.0; 2]; BLOCK];
         self.hall = Hall::new(self.rate);
+        let colours: Vec<_> = self.shapes.iter().map(|s| (s.0, s.1)).collect();
+        self.shapes = shapes(&self.what, colours.into_iter(), self.rate);
         let now = self.now;
         self.next = self.what.notes.partition_point(|n| n.start < now - 1e-6);
         (self.levels_now, self.master_now) = (self.levels.clone(), self.master);
@@ -153,7 +165,7 @@ impl Player {
         for n in notes().filter(heard).chain(notes().filter(|n| !heard(n))) {
             let t = &self.what.tracks[n.track];
             let velocity = velocity(t.level.at(n.start) + n.accent);
-            for r in self.patches[&(n.track, n.manner)].regions.iter().filter(|r| r.covers(n.key, velocity)) {
+            for r in self.patches[&(n.track, n.manner, n.colour)].regions.iter().filter(|r| r.covers(n.key, velocity)) {
                 if seen.insert(r.sample) {
                     let at = if heard(&n) { n.start.max(from) } else { f64::INFINITY };
                     out.push(Need { sample: r.sample, at });
@@ -169,11 +181,12 @@ impl Player {
         }
         let t = &self.what.tracks[n.track];
         let level = t.level.at(n.start.max(self.now)) + n.accent;
-        let patch = &self.patches[&(n.track, n.manner)];
+        let patch = &self.patches[&(n.track, n.manner, n.colour)];
         let follow = t.sustains(n.manner);
         let from = (follow && !patch.is_expressive()).then_some(level.max(1.0));
         let Seat { detune, gain, .. } = self.seats[n.track];
         let gain = gain * lift(t, n.manner);
+        let shape = self.shapes.iter().position(|s| (s.0, s.1) == (n.track, n.colour));
         // Struck once, percussion rings however long the note written.
         let end = if t.kit { n.start + RING } else { n.end };
         let struck = || patch.regions.iter().filter(|r| r.covers(n.key, velocity(level)));
@@ -185,7 +198,7 @@ impl Player {
         for r in struck() {
             let class = r.gens[g::CLASS];
             if let Some(voice) = Voice::new(&self.bank, r, n.key, f32::from(velocity(level)), level, detune, self.rate) {
-                self.voices.push(Sounding { voice, track: n.track, end, class, accent: n.accent, gain, from });
+                self.voices.push(Sounding { voice, track: n.track, shape, end, class, accent: n.accent, gain, from });
             }
         }
         while self.voices.len() > VOICES {
@@ -229,20 +242,19 @@ impl Player {
             }
             let level = (what.tracks[s.track].level.at(self.now) + s.accent).clamp(1.0, 127.0);
             s.accent *= fade;
-            let seat = &self.seats[s.track];
             // Without tone that follows the level, loudness alone has to do.
             let scale = self.levels_now[s.track] * s.gain * s.from.map_or(1.0, |f| (level / f).powi(2));
             let mut own = [[0.0f32; 2]; BLOCK];
             s.voice.render(level, scale, &mut own);
-            let angle = (seat.pan * 0.5 + 0.5) * std::f32::consts::FRAC_PI_2;
-            let (l, r) = (angle.cos() * std::f32::consts::SQRT_2, angle.sin() * std::f32::consts::SQRT_2);
-            for ((d, w), x) in dry.iter_mut().zip(&mut sent).zip(&own) {
-                let y = [x[0] * l, x[1] * r];
-                d[0] += y[0];
-                d[1] += y[1];
-                w[0] += y[0] * seat.room;
-                w[1] += y[1] * seat.room;
+            match s.shape {
+                Some(i) => self.shapes[i].3.iter_mut().zip(&own).for_each(|(a, b)| *a = [a[0] + b[0], a[1] + b[1]]),
+                None => mix(&self.seats[s.track], &own, &mut dry, &mut sent),
             }
+        }
+        for (track, _, shape, own) in &mut self.shapes {
+            shape.apply(own);
+            mix(&self.seats[*track], own, &mut dry, &mut sent);
+            *own = [[0.0; 2]; BLOCK];
         }
         let silent = |t: usize| self.levels[t] == 0.0 && self.levels_now[t] == 0.0;
         self.voices.retain(|s| !s.voice.done && !silent(s.track));
@@ -277,6 +289,25 @@ impl Player {
             self.used += 1;
         }
     }
+}
+
+/// Puts what a player plays in its place on the stage.
+fn mix(seat: &Seat, own: &[[f32; 2]; BLOCK], dry: &mut [[f32; 2]; BLOCK], sent: &mut [[f32; 2]; BLOCK]) {
+    let angle = (seat.pan * 0.5 + 0.5) * std::f32::consts::FRAC_PI_2;
+    let (l, r) = (angle.cos() * std::f32::consts::SQRT_2, angle.sin() * std::f32::consts::SQRT_2);
+    for ((d, w), x) in dry.iter_mut().zip(sent).zip(own) {
+        let y = [x[0] * l, x[1] * r];
+        d[0] += y[0];
+        d[1] += y[1];
+        w[0] += y[0] * seat.room;
+        w[1] += y[1] * seat.room;
+    }
+}
+
+type Coloured = (usize, Colour, Shape, [[f32; 2]; BLOCK]);
+
+fn shapes(what: &Performance, colours: impl Iterator<Item = (usize, Colour)>, rate: f32) -> Vec<Coloured> {
+    colours.filter_map(|(t, colour)| Some((t, colour, Shape::new(&what.tracks[t], colour, rate)?, [[0.0; 2]; BLOCK]))).collect()
 }
 
 /// Fewer players are turned up, though not so far as to sound like an orchestra.
