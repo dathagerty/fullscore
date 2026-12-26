@@ -67,6 +67,9 @@ fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
             p.phrase_start &= first;
             p.phrase_end &= last;
             p.leaps.retain(|_| first);
+            if !first {
+                p.set = ByHand { stem: p.set.stem, ..ByHand::default() };
+            }
             p.artics.retain(|a| if a.ends() { last } else { first });
             p.gliss &= last;
             if !first {
@@ -451,6 +454,7 @@ impl Tx<'_> {
             e.phrase_start = old.phrase_start;
             e.phrase_end = old.phrase_end;
             e.lyrics = old.lyrics;
+            e.set = old.set;
         })
     }
 
@@ -599,8 +603,10 @@ impl Tx<'_> {
             // A smaller one goes beneath the one that is there.
             [low, _] if low.len() == 1 && low[0].0 <= new.0 && new.1 <= low[0].1 => {
                 let old = (place(low[0].0), place(low[0].1));
+                let way = self.score.slur_way(SlurId::Slur(old.0));
                 self.set_slur(old, false, false);
                 self.set_slur(old, true, true);
+                self.set_slur_way(SlurId::Phrase(old.0), way);
                 self.set_slur((from, to), false, true);
             }
             _ => self.set_slur((from, to), true, true),
@@ -626,7 +632,7 @@ impl Tx<'_> {
         }
         self.modify(from, |e| {
             e.leaps = kept;
-            e.leaps.extend(new.then_some(Leap { staff: to.staff.staff, voice: to.voice, len }));
+            e.leaps.extend(new.then_some(Leap { staff: to.staff.staff, voice: to.voice, len, way: None }));
         })
     }
 
@@ -634,6 +640,7 @@ impl Tx<'_> {
     /// would become its own.
     fn set_slur(&mut self, (from, to): (Loc, Loc), phrase: bool, on: bool) {
         self.modify(from, |e| *e.slur_ends_mut(phrase).0 = on);
+        self.set_slur_way(if phrase { SlurId::Phrase(from) } else { SlurId::Slur(from) }, None);
         self.modify(to, |e| *e.slur_ends_mut(phrase).1 = on);
         let mut at = from;
         while let Some((next, e)) = self.score.next_event(at).filter(|n| (n.0.measure, n.0.at) < (to.measure, to.at)) {
@@ -641,6 +648,35 @@ impl Tx<'_> {
                 self.modify(next, |e| (*e.slur_ends_mut(phrase).0, *e.slur_ends_mut(phrase).1) = (false, false));
             }
             at = next;
+        }
+    }
+
+    /// Puts a slur over or under its notes, or with `None` where the rules have it.
+    pub fn set_slur_way(&mut self, id: SlurId, way: Option<Way>) {
+        if self.score.slur_way(id) == way {
+            return;
+        }
+        match id {
+            SlurId::Slur(l) => self.modify(l, |e| e.set.slur = way),
+            SlurId::Phrase(l) => self.modify(l, |e| e.set.phrase = way),
+            SlurId::Leap(l, to) => {
+                let i = self.score.event(l).and_then(|e| e.leaps.iter().position(|x| self.score.leaps_to(l, *x) == Some(to)));
+                self.modify(l, |e| i.into_iter().for_each(|i| e.leaps[i].way = way))
+            }
+        };
+    }
+
+    /// Points a note's stem up or down, or with `None` where the rules have it.
+    pub fn set_stem(&mut self, loc: Loc, way: Option<Way>) {
+        if self.score.event(loc).is_some_and(|e| !e.is_rest() && e.set.stem != way) {
+            self.modify(loc, |e| e.set.stem = way);
+        }
+    }
+
+    /// Beams a note with the one before it, or not.
+    pub fn set_beaming(&mut self, loc: Loc, beam: Beaming) {
+        if self.score.event(loc).is_some_and(|e| !e.is_rest() && e.set.beam != beam) {
+            self.modify(loc, |e| e.set.beam = beam);
         }
     }
 
@@ -1420,6 +1456,7 @@ fn strip(e: &mut Event) {
     e.arpeggio = None;
     e.gliss = false;
     e.lyrics.clear();
+    e.set = ByHand::default();
 }
 
 /// Cuts a stream of events into measures of `time`.

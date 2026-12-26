@@ -784,6 +784,56 @@ pub struct Event {
     /// One for each verse that has one, in order. Rests have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lyrics: Vec<Syllable>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub set: ByHand,
+}
+
+/// Up or down: which way a stem points, or on which side a slur is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Way {
+    Up,
+    Down,
+}
+
+impl Way {
+    pub fn of(up: bool) -> Way {
+        if up { Way::Up } else { Way::Down }
+    }
+}
+
+/// How a note goes with the one before it under a beam.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Beaming {
+    /// As the time signature has it.
+    #[default]
+    Usual,
+    Apart,
+    Together,
+}
+
+/// What was chosen for a note by hand that the rules would decide otherwise.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct ByHand {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub stem: Option<Way>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub beam: Beaming,
+    /// For the slur that starts here.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub slur: Option<Way>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub phrase: Option<Way>,
+}
+
+/// One slur, by the note it starts on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SlurId {
+    Slur(Loc),
+    Phrase(Loc),
+    /// To another voice, or on another staff.
+    Leap(Loc, Loc),
 }
 
 impl Event {
@@ -811,6 +861,7 @@ impl Event {
             arpeggio: None,
             gliss: false,
             lyrics: vec![],
+            set: ByHand::default(),
         }
     }
     /// Whether a slur starts here and whether one ends, among the usual ones or the phrase marks.
@@ -878,6 +929,9 @@ pub struct Leap {
     pub voice: usize,
     /// How long after the start of the first note the last one starts, or is held.
     pub len: Frac,
+    /// Its side, if chosen by hand.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub way: Option<Way>,
 }
 
 /// Most of those that can start on one note.
@@ -999,6 +1053,14 @@ impl Score {
             }
         }
         out
+    }
+    /// On which side a slur was put by hand.
+    pub fn slur_way(&self, id: SlurId) -> Option<Way> {
+        match id {
+            SlurId::Slur(l) => self.event(l)?.set.slur,
+            SlurId::Phrase(l) => self.event(l)?.set.phrase,
+            SlurId::Leap(l, to) => self.event(l)?.leaps.iter().find(|x| self.leaps_to(l, **x) == Some(to))?.way,
+        }
     }
     /// The slurs of a part from one voice to another, by the notes at both ends.
     pub fn leaps(&self, part: usize) -> Vec<(Loc, Loc)> {

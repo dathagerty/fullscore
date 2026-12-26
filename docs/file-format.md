@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 17,
+  "version": 18,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -46,7 +46,8 @@ to `directions`, and `pages`. Version 14 added `pedal` to `directions`, and
 `cue` to a staff's measures. Version 15 added `above` to
 `directions`. Version 16 added `moved` to
 `directions`, `dynamic_moved` to events, and `look` and `groups` to `time`. Version 17 added `reminder` to
-notes, `leaps` to events, the last seven `artics`, and `remind` to `style`. Older files are valid version 17 files.
+notes, `leaps` to events, the last seven `artics`, and `remind` to `style`.
+Version 18 added `set` to events and `way` to `leaps`. Older files are valid version 18 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -56,6 +57,10 @@ these optional fields: `paper`, one of `a4`, `a3`, `b4`, `letter`, `tabloid`, `n
 A note can have a `reminder`: `shown` when its accidental is written even if it isn't needed, or `bracketed` when that is in
 parentheses. Accidentals that are needed are never stored. When `remind` in `style` is true, notes that were altered another way
 in the measure before, or in another octave, have an accidental too.
+
+An event can have `set`, for what was chosen by hand rather than left to the rules: `stem`, which is `up` or `down`; `beam`, which
+is `apart` or `together` for how it goes with the note before; and `slur` and `phrase`, `up` or `down` for the side of the one that starts
+there. A slur in `leaps` has its own `way` for that.
 
 A `time` can have `groups`, the numbers of beats that go together, such as `[3, 2]`: they add up to `beats`, and there are at most
 eight. Its `look` is `numbers` as a rule, `symbol` for a C in 4/4 or one with a stroke in 2/2, or `sum` to write the groups out,

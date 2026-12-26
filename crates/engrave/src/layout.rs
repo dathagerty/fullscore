@@ -482,6 +482,17 @@ impl Layout {
         (u < s.units.len()).then_some((s, u))
     }
 
+    /// Whether a note's stem points up, and the notes under the same beam, itself included.
+    pub fn stem(&self, loc: Loc) -> Option<(bool, Vec<Loc>)> {
+        let (s, u) = self.find(loc.measure)?;
+        let unit = &s.units[u];
+        let staff = unit.eng.staves.iter().find(|e| !e.cue && e.chords.first().is_some_and(|c| c.staff == loc.staff))?;
+        let i = staff.chords.iter().position(|c| (c.voice, c.at) == (loc.voice, loc.at))?;
+        staff.chords[i].stem.as_ref()?;
+        let mates = staff.beams.iter().find(|b| b.chords.contains(&i)).map_or(vec![i], |b| b.chords.clone());
+        Some((staff.chords[i].up, mates.into_iter().map(|i| staff.chords[i].loc(unit.measure)).collect()))
+    }
+
     /// Where a note at this instant has its left edge.
     pub fn x_of(&self, measure: usize, at: Frac) -> Option<f32> {
         let (s, u) = self.find(measure)?;

@@ -15,6 +15,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
   pinches instead.
 - Keyboard and on-screen piano entry. Up to four voices per staff, chords, ties, slurs and phrase marks over them, any tuplet, dynamics, articulations.
 - Slurs between the staves of a piano or harp, and between voices.
+- Stems, beams and the sides of slurs set by hand where the usual rules don't suit.
 - Octave lines (8va, 8vb, 15ma, 15mb), which move notes on the page and never change how they sound.
 - Dynamics, hairpins, words and other marks find places of their own, clear of the notes and each other. Any of them can be dragged elsewhere,
   in the score and the part apart.
@@ -132,6 +133,7 @@ starts, and makes the release with them attached.
 | `/` | Add a grace note to the selected note; while writing, make the notes that follow grace notes of the last one |
 | `+` `-` | Sharp, flat |
 | `T` / `S` | Tie, slur |
+| `X` | Flip the stems of the selected notes, or put them back |
 | Ctrl/Cmd `K` | Type chord symbols from the selected note on; Enter goes to the next |
 | Ctrl/Cmd `L` | Type lyrics from the selected note on. A space or hyphen goes to the next note, `_` holds the word, `~` joins two on one note, `↑` `↓` change verse, Esc ends |
 | `<` `>` | Crescendo, diminuendo; again to remove |

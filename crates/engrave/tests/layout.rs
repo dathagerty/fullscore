@@ -1393,3 +1393,40 @@ fn an_empty_pickup_shows_the_rests_it_has_room_for() {
     doc.edit(|t| t.set_length(0, Frac::new(3, 4)));
     assert_eq!(rests(&doc), [2, 1, 1]);
 }
+
+#[test]
+fn stems_beams_and_slurs_go_where_they_are_put() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let on = |n: i64| Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::new(n, 8) };
+    doc.edit(|t| {
+        for n in 0..8 {
+            t.enter(on(n), Dur::new(Base::Eighth), &["A4".parse().unwrap()]);
+        }
+        t.toggle_slur(on(0), on(3));
+    });
+    let layout = |doc: &Document| Engraver::default().layout(doc, &full(doc), Flow::Continuous);
+    let stem = |doc: &Document, n: i64| {
+        let (up, mates) = layout(doc).stem(on(n)).unwrap();
+        (up, mates.len())
+    };
+    let slur = |doc: &Document| -> [Pt; 4] {
+        let scene = layout(doc).draw(doc.score(), Rect::EVERYTHING);
+        scene.items.iter().find_map(|i| if let Shape::Curve { p, .. } = i.shape { Some(p) } else { None }).unwrap()
+    };
+    assert_eq!([0, 3, 4].map(|n| stem(&doc, n)), [(true, 4); 3]);
+    let under = slur(&doc);
+    assert!(under[1].y > under[0].y);
+
+    doc.edit(|t| t.set_stem(on(1), Some(Way::Down)));
+    assert_eq!([0, 3, 4].map(|n| stem(&doc, n)), [(false, 4), (false, 4), (true, 4)], "one takes its beam along");
+    doc.edit(|t| t.set_slur_way(SlurId::Slur(on(0)), Some(Way::Down)));
+    let below = slur(&doc);
+    assert!(below[1].y > below[0].y && below[0].y > under[0].y, "beyond the stems");
+
+    doc.edit(|t| t.set_beaming(on(2), Beaming::Apart));
+    assert_eq!([0, 2, 3].map(|n| stem(&doc, n)), [(false, 2), (true, 2), (true, 2)]);
+    doc.edit(|t| t.set_beaming(on(4), Beaming::Together));
+    assert_eq!([2, 5, 7].map(|n| stem(&doc, n).1), [6; 3]);
+    let s = doc.score();
+    assert_eq!(from_json(&to_json(s)).unwrap(), *s);
+}

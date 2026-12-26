@@ -1333,6 +1333,72 @@ impl Editor {
         }
     }
 
+    /// Points the stems of the selected notes, and of those under the same beams, the other way. Those
+    /// turned by hand before go back to where the rules have them.
+    pub fn flip(&mut self) {
+        let width = self.layout.as_ref().map_or(0.0, |(k, _)| k.width);
+        let events = self.events();
+        let layout = self.layout(width);
+        let mut all: Vec<(Loc, bool)> = Vec::new();
+        for l in events {
+            let Some((up, mates)) = layout.stem(l) else { continue };
+            all.extend(mates.into_iter().map(|l| (l, up)));
+        }
+        if all.is_empty() {
+            self.notice = Some("Select notes with stems first.".into());
+            return;
+        }
+        let chosen = all.iter().any(|(l, _)| self.score().event(*l).is_some_and(|e| e.set.stem.is_some()));
+        self.edit(|t| all.iter().for_each(|(l, up)| t.set_stem(*l, (!chosen).then_some(Way::of(!up)))));
+    }
+
+    /// Beams each selected note with the one before it or not. Several together begin a new beam.
+    pub fn beam(&mut self, how: Beaming) {
+        let events: Vec<Loc> = self.events().into_iter().filter(|l| self.score().event(*l).is_some_and(|e| !e.is_rest())).collect();
+        let mut before: Option<Loc> = None;
+        let several = events.len() > 1;
+        let mut all = Vec::new();
+        for l in events {
+            let first = before.is_none_or(|b| (b.staff, b.voice, b.measure) != (l.staff, l.voice, l.measure));
+            all.push((l, if first && several && how == Beaming::Together { Beaming::Apart } else { how }));
+            before = Some(l);
+        }
+        self.edit(|t| all.iter().for_each(|(l, b)| t.set_beaming(*l, *b)));
+    }
+
+    /// The slurs that start or end on selected notes, or else those that go over them.
+    pub fn slurs_here(&self) -> Vec<SlurId> {
+        let events = self.events();
+        let (Some(first), Some(last)) = (events.first(), events.last()) else { return vec![] };
+        let s = self.score();
+        let mut all: Vec<(SlurId, Loc, Loc)> = Vec::new();
+        let mut lines: Vec<(StaffId, usize)> = events.iter().map(|l| (l.staff, l.voice)).collect();
+        lines.dedup();
+        for (staff, voice) in lines {
+            let loc = |(measure, at): (usize, Frac)| Loc { staff, voice, measure, at };
+            all.extend(s.slurs(staff, voice, false).into_iter().map(|(a, b)| (SlurId::Slur(loc(a)), loc(a), loc(b))));
+            all.extend(s.slurs(staff, voice, true).into_iter().map(|(a, b)| (SlurId::Phrase(loc(a)), loc(a), loc(b))));
+        }
+        for part in first.staff.part..=last.staff.part {
+            all.extend(s.leaps(part).into_iter().map(|(a, b)| (SlurId::Leap(a, b), a, b)));
+        }
+        let at_end: Vec<SlurId> = all.iter().filter(|a| events.contains(&a.1) || events.contains(&a.2)).map(|a| a.0).collect();
+        if !at_end.is_empty() {
+            return at_end;
+        }
+        let time = |l: &Loc| (l.measure, l.at);
+        let over = |a: &&(SlurId, Loc, Loc)| {
+            events.iter().any(|l| (l.staff, l.voice) == (a.1.staff, a.1.voice) && time(&a.1) <= time(l) && time(l) <= time(&a.2))
+        };
+        all.iter().filter(over).map(|a| a.0).collect()
+    }
+
+    /// Puts the slurs at the selected notes over or under them, or where the rules have it.
+    pub fn slur_side(&mut self, way: Option<Way>) {
+        let all = self.slurs_here();
+        self.edit(|t| all.iter().for_each(|id| t.set_slur_way(*id, way)));
+    }
+
     /// From the start of what is selected to its end, on any staff.
     pub fn time_selected(&self) -> Option<((usize, Frac), (usize, Frac))> {
         let all = self.stretches();
@@ -2063,6 +2129,33 @@ mod tests {
         assert_eq!(heard(&mut e), None);
         e.octave(1);
         assert!(heard(&mut e).unwrap().1.contains(' '), "the first chord of those moved");
+    }
+
+    #[test]
+    fn stems_flip_and_flip_back_with_all_under_their_beam() {
+        let mut e = Editor::new(Score::new("", vec![instrument("violin").unwrap()], 1, TimeSig::new(4, 4), Key::new(0)));
+        let at = |n| Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::new(n, 8) };
+        for n in 0..4 {
+            e.edit(|t| t.enter(at(n), Dur::new(Base::Eighth), &[Pitch::new(Step::A, 0, 4)]));
+        }
+        let ups = |e: &mut Editor| (0..4).map(|n| e.layout(0.0).stem(at(n)).unwrap().0).collect::<Vec<_>>();
+        assert_eq!(ups(&mut e), [true; 4]);
+        e.selection = Selection::Note(Elem::new(at(1), None));
+        e.flip();
+        assert_eq!(ups(&mut e), [false; 4]);
+        // Any of them turns them all back.
+        e.selection = Selection::Note(Elem::new(at(3), None));
+        e.flip();
+        assert_eq!(ups(&mut e), [true; 4]);
+        e.selection = Selection::Span { from: at(1), to: at(2) };
+        e.beam(Beaming::Together);
+        let beam = |e: &mut Editor, n| e.layout(0.0).stem(at(n)).unwrap().1.len();
+        assert_eq!([0, 1, 2, 3].map(|n| beam(&mut e, n)), [1, 3, 3, 3]);
+        e.slur();
+        e.selection = Selection::Note(Elem::new(at(2), None));
+        assert_eq!(e.slurs_here(), [SlurId::Slur(at(1))]);
+        e.slur_side(Some(Way::Up));
+        assert_eq!(e.score().slur_way(SlurId::Slur(at(1))), Some(Way::Up));
     }
 
     #[test]

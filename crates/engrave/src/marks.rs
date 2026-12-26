@@ -366,6 +366,7 @@ struct Arc {
     staff: StaffId,
     voice: usize,
     phrase: bool,
+    way: Option<Way>,
     from: (usize, Frac),
     to: (usize, Frac),
 }
@@ -423,7 +424,11 @@ impl Spans {
         for (phrase, &staff) in [false, true].into_iter().flat_map(|p| staves.iter().map(move |s| (p, s))) {
             for voice in 0..VOICES {
                 let slurs = score.slurs(staff, voice, phrase).into_iter();
-                arcs.extend(slurs.map(|(from, to)| Arc { staff, voice, phrase, from, to }));
+                arcs.extend(slurs.map(|(from, to)| {
+                    let loc = Loc { staff, voice, measure: from.0, at: from.1 };
+                    let way = score.slur_way(if phrase { SlurId::Phrase(loc) } else { SlurId::Slur(loc) });
+                    Arc { staff, voice, phrase, way, from, to }
+                }));
             }
         }
         let mut parts: Vec<usize> = staves.iter().map(|s| s.part).collect();
@@ -1149,7 +1154,7 @@ impl Line<'_> {
             let ends = [a.from, a.to].map(|m| if (first..end).contains(&m.0) { find(m).map(Some) } else { Some(None) });
             let [Some(from), Some(to)] = ends else { continue };
             let inner = if a.phrase { &out[drawn..] } else { &[] };
-            let s = self.slur(row, [voice; 2], from, to, xs, inner);
+            let s = self.slur(row, [voice; 2], [from, to], a.way, xs, inner);
             out.extend(s);
         }
     }
@@ -1162,6 +1167,7 @@ impl Line<'_> {
         let row_of = |l: &Loc| self.staves.iter().position(|s| *s == l.staff);
         for (from, to) in leaps.iter().filter(|(a, b)| a.measure < here.end && b.measure >= here.start) {
             let (Some(a), Some(b)) = (row_of(from), row_of(to)) else { continue };
+            let way = self.score.slur_way(SlurId::Leap(*from, *to));
             let chord = |row: usize, l: &Loc| {
                 let u = self.unit_of(l.measure)?;
                 self.units[u].eng.staves[row].chords.iter().find(|c| (c.voice, c.at) == (l.voice, l.at)).map(|c| (u, c))
@@ -1170,7 +1176,7 @@ impl Line<'_> {
                 (true, true) if a == b => {
                     let (Some(f), Some(t)) = (chord(a, from), chord(a, to)) else { continue };
                     if a == row {
-                        let s = self.slur(row, [from.voice, to.voice], Some((f.0, from.at)), Some((t.0, to.at)), xs, &[]);
+                        let s = self.slur(row, [from.voice, to.voice], [Some((f.0, from.at)), Some((t.0, to.at))], way, xs, &[]);
                         out.slurs.extend(s);
                     }
                 }
@@ -1179,7 +1185,7 @@ impl Line<'_> {
                     let Some(t) = t.sides().last() else { continue };
                     let x = |u: usize, c: &Chord| self.x[u] + xs[u][c.col] + c.dx + HEAD * c.scale / 2.0;
                     // Over, unless all stems point up and leave the room under them free.
-                    let over = !(f.up && t.up);
+                    let over = way.map_or(!(f.up && t.up), |w| w == Way::Up);
                     let edge = |c: &Chord| if over { c.top() - 0.4 } else { c.bottom() + 0.4 };
                     let ends = [pt(x(u, f), edge(f)), pt(x(v, t), edge(t))];
                     let mut under = Vec::new();
@@ -1194,13 +1200,13 @@ impl Line<'_> {
                 }
                 (true, false) if a == row => {
                     let start = chord(a, from).map(|c| (c.0, from.at));
-                    out.slurs.extend(start.and_then(|s| self.slur(row, [from.voice; 2], Some(s), None, xs, &[])));
+                    out.slurs.extend(start.and_then(|s| self.slur(row, [from.voice; 2], [Some(s), None], way, xs, &[])));
                 }
                 (false, true) if b == row => {
                     let end = chord(b, to).map(|c| (c.0, to.at));
-                    out.slurs.extend(end.and_then(|e| self.slur(row, [to.voice; 2], None, Some(e), xs, &[])));
+                    out.slurs.extend(end.and_then(|e| self.slur(row, [to.voice; 2], [None, Some(e)], way, xs, &[])));
                 }
-                (false, false) if a == row => out.slurs.extend(self.slur(row, [from.voice; 2], None, None, xs, &[])),
+                (false, false) if a == row => out.slurs.extend(self.slur(row, [from.voice; 2], [None; 2], way, xs, &[])),
                 _ => {}
             }
         }
@@ -1245,8 +1251,8 @@ impl Line<'_> {
         &self,
         row: usize,
         voices: [usize; 2],
-        from: Option<(usize, Frac)>,
-        to: Option<(usize, Frac)>,
+        [from, to]: [Option<(usize, Frac)>; 2],
+        way: Option<Way>,
         xs: &[Vec<f32>],
         inner: &[Slur],
     ) -> Option<Slur> {
@@ -1273,7 +1279,7 @@ impl Line<'_> {
         }
         let (f, l) = (f?, l?);
         let both = self.units[a.0].eng.staves[row].chords.iter().any(|c| c.voice != voices[0]);
-        let over = if both { voices.into_iter().any(goes_up) } else { under.iter().any(|(_, c)| !c.up) };
+        let over = if let Some(w) = way { w == Way::Up } else if both { voices.into_iter().any(goes_up) } else { under.iter().any(|(_, c)| !c.up) };
         let edge = |c: &Chord| if over { c.top() - 0.4 } else { c.bottom() + 0.4 };
         let sign = if over { -1.0 } else { 1.0 };
         let start = if from.is_some() { pt(f.0, edge(f.1)) } else { pt(self.x[0] + self.units[0].eng.lead - 1.5, edge(f.1)) };

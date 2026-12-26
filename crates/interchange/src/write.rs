@@ -429,7 +429,7 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
                     stop: groups.iter().any(|(r, _)| r.end == i + 1),
                     leaps: leaps.iter().enumerate().flat_map(|(n, l)| {
                         let number = LEAPS + n % 4;
-                        [(l.1 == loc).then_some((number, false)), (l.0 == loc).then_some((number, true))]
+                        [(l.1 == loc).then_some((number, false, None)), (l.0 == loc).then(|| (number, true, s.slur_way(SlurId::Leap(l.0, l.1))))]
                     }).flatten().collect(),
                 };
                 clefs.extract_if(.., |c| c.at == loc.at).for_each(|c| change(c, x));
@@ -558,7 +558,7 @@ struct Edge {
     start: bool,
     stop: bool,
     /// Slurs to and from other voices, by number, and whether they start here.
-    leaps: Vec<(usize, bool)>,
+    leaps: Vec<(usize, bool, Option<Way>)>,
 }
 
 /// The numbers of slurs between voices are after those of all others.
@@ -624,6 +624,9 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             x.text("normal-notes", t.normal);
             x.close("time-modification");
         }
+        if let Some(way) = e.set.stem.filter(|_| n.is_some()) {
+            x.text("stem", if way == Way::Up { "up" } else { "down" });
+        }
         n.iter().for_each(|n| pen.head(n.pitch, x));
         staff.iter().for_each(|n| x.text("staff", n));
 
@@ -635,9 +638,10 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             slur_end: e.slur_end && second == pair,
             phrase_start: e.phrase_start && !second,
             phrase_end: e.phrase_end && second == pair,
+            set: e.set,
             ..Event::rest(e.dur)
         };
-        let leaps = edge.leaps.iter().copied().filter(|(_, starts)| if *starts { !second } else { second == pair }).collect();
+        let leaps = edge.leaps.iter().copied().filter(|(_, starts, _)| if *starts { !second } else { second == pair }).collect();
         let edge = Edge { start: edge.start && !second, stop: edge.stop && second == pair, leaps };
         // A slur from the graces before ends on the first note, and one to those after starts on the last.
         let graced = first && (e.before.slur && !second || e.after.slur && second == pair);
@@ -893,15 +897,21 @@ fn graces(e: &Event, after: bool, pen: &Pen, voice: usize, staff: Option<usize>,
 }
 
 fn notations(e: &Event, voice: usize, edge: &Edge, x: &mut Xml) {
+    let side = |way: Option<Way>| match way {
+        Some(Way::Up) => " placement=\"above\"",
+        Some(Way::Down) => " placement=\"below\"",
+        None => "",
+    };
     // Those of grace notes have the numbers between.
     for (phrase, number) in [(false, voice + 1), (true, 2 * VOICES + voice + 1)] {
         let (start, end) = e.slur_ends(phrase);
-        for kind in [end.then_some("stop"), start.then_some("start")].into_iter().flatten() {
-            x.line(&format!("<slur type=\"{kind}\" number=\"{number}\"/>"));
+        let way = side(if phrase { e.set.phrase } else { e.set.slur });
+        for (kind, side) in [end.then_some(("stop", "")), start.then_some(("start", way))].into_iter().flatten() {
+            x.line(&format!("<slur type=\"{kind}\" number=\"{number}\"{side}/>"));
         }
     }
-    for (number, starts) in &edge.leaps {
-        x.line(&format!("<slur type=\"{}\" number=\"{number}\"/>", if *starts { "start" } else { "stop" }));
+    for (number, starts, way) in &edge.leaps {
+        x.line(&format!("<slur type=\"{}\" number=\"{number}\"{}/>", if *starts { "start" } else { "stop" }, side(*way)));
     }
     if edge.start {
         x.line("<tuplet type=\"start\"/>");

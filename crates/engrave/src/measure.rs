@@ -47,6 +47,8 @@ pub struct Chord {
     pub voice: usize,
     pub at: Frac,
     pub dur: Dur,
+    /// What was chosen by hand.
+    pub set: ByHand,
     pub heads: Vec<Head>,
     pub accidentals: Vec<(char, f32, i32)>,
     /// Offset and height of each augmentation dot.
@@ -811,6 +813,7 @@ fn chord(
         voice,
         at,
         dur: e.dur,
+        set: e.set,
         heads: vec![],
         accidentals: vec![],
         dots: vec![],
@@ -869,7 +872,9 @@ fn chord(
         .collect();
     notes.sort_by_key(|n| n.0);
     let (hi, lo) = (notes[0].0, notes[notes.len() - 1].0);
-    if !both {
+    if let Some(way) = e.set.stem {
+        c.up = way == Way::Up;
+    } else if !both {
         // On a single line stems all go up.
         c.up = up.unwrap_or(r.of.lines == 1 || lo - 4 > 4 - hi);
     }
@@ -1202,12 +1207,29 @@ fn group_beams(e: &mut StaffEng, content: &StaffMeasure, time: TimeSig) {
         }
         groups = merged;
     }
+    // Then what was chosen by hand.
+    let mut chosen: Vec<Vec<usize>> = Vec::new();
+    for (first, i) in groups.iter().flat_map(|g| g.iter().enumerate().map(|(n, i)| (n == 0, *i))) {
+        let c = &e.chords[i];
+        let after = chosen.last().and_then(|g| g.last()).is_some_and(|l| l + 1 == i && e.chords[*l].voice == c.voice);
+        let joined = match c.set.beam {
+            Beaming::Usual => !first,
+            Beaming::Apart => false,
+            Beaming::Together => after,
+        };
+        match chosen.last_mut() {
+            Some(g) if joined => g.push(i),
+            _ => chosen.push(vec![i]),
+        }
+    }
+    let groups = chosen;
 
     for g in groups.into_iter().filter(|g| g.len() > 1) {
         let both = e.chords.iter().any(|c| c.voice != e.chords[g[0]].voice);
         let hi = g.iter().filter_map(|i| e.chords[*i].heads.first()).map(|h| h.pos).min().unwrap_or(4);
         let lo = g.iter().filter_map(|i| e.chords[*i].heads.last()).map(|h| h.pos).max().unwrap_or(4);
-        let up = if both { goes_up(e.chords[g[0]].voice) } else { e.lines == 1 || lo - 4 > 4 - hi };
+        let chosen = g.iter().find_map(|i| e.chords[*i].set.stem);
+        let up = if let Some(way) = chosen { way == Way::Up } else if both { goes_up(e.chords[g[0]].voice) } else { e.lines == 1 || lo - 4 > 4 - hi };
         let flags: Vec<usize> = g.iter().map(|i| e.chords[*i].dur.base.flags()).collect();
         let runs = beam_runs(&flags);
         for &i in &g {

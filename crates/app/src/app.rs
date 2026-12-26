@@ -845,6 +845,33 @@ impl App {
             if tool(ui, "Slur", false, any).on_hover_text("Slur the selected notes (S). To slur to another staff or voice, choose a note, Extend, and the other note.").clicked() {
                 self.ed.slur();
             }
+            ui.add_enabled_ui(any, |ui| ui.menu_button("Stems ⏷", |ui| {
+                ui.set_min_width(230.0);
+                if ui.button("Flip the stem").on_hover_text("Point it the other way, or back (X)").clicked() {
+                    self.ed.flip();
+                    ui.close();
+                }
+                ui.separator();
+                for (how, name) in [
+                    (Beaming::Together, "Beam together"),
+                    (Beaming::Apart, "Not beamed to the note before"),
+                    (Beaming::Usual, "Beamed as usual"),
+                ] {
+                    if ui.button(name).clicked() {
+                        self.ed.beam(how);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                let slurs = self.ed.slurs_here();
+                let now = slurs.first().map(|s| self.ed.score().slur_way(*s));
+                for (way, name) in [(Some(Way::Up), "Slur over the notes"), (Some(Way::Down), "Slur under the notes"), (None, "Slur where it fits")] {
+                    if ui.add_enabled(now.is_some(), Button::new(name).selected(now == Some(way))).clicked() {
+                        self.ed.slur_side(way);
+                        ui.close();
+                    }
+                }
+            })).response.on_hover_text("Stems, beams and the sides of slurs");
             for (a, ch, name) in [
                 (Articulation::Staccato, '\u{E4A2}', "Staccato"),
                 (Articulation::Tenuto, '\u{E4A4}', "Tenuto"),

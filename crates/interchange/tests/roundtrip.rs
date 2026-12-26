@@ -1111,3 +1111,25 @@ fn measures_are_numbered_as_in_print() {
     let lens = |s: &Score| s.measures.iter().map(MeasureInfo::len).collect::<Vec<_>>();
     assert_eq!(lens(&back(x.score()).score), lens(x.score()));
 }
+
+#[test]
+fn stems_and_slurs_put_by_hand_are_written() {
+    let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap()], 1, TimeSig::new(4, 4), Key::new(0)));
+    let on = |q| Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::new(q, 4) };
+    doc.edit(|t| {
+        for q in 0..2 {
+            t.enter(on(q), Dur::new(Base::Quarter), &["C5".parse().unwrap()]);
+        }
+        t.toggle_slur(on(0), on(1));
+    });
+    let plain = to_musicxml(doc.score());
+    assert!(!plain.contains("<stem>") && !plain.contains("placement=\"below\""));
+    doc.edit(|t| {
+        t.set_stem(on(1), Some(Way::Up));
+        t.set_slur_way(SlurId::Slur(on(0)), Some(Way::Down));
+    });
+    let set = to_musicxml(doc.score());
+    assert_eq!(set.matches("<stem>up</stem>").count(), 1);
+    assert!(set.contains("<slur type=\"start\" number=\"1\" placement=\"below\"/>"));
+    assert_eq!(back(doc.score()).lost, Vec::<String>::new());
+}
