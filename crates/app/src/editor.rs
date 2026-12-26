@@ -1,6 +1,6 @@
 //! Editing state and commands, independent of any widget.
 
-use engrave::{Elem, Engraver, Flow, Layout, View, slots};
+use engrave::{Elem, Engraver, Flow, Layout, Sheets, View, slots};
 use crate::sing::Singing;
 use score::*;
 
@@ -137,30 +137,38 @@ impl Editor {
             let layout = match self.paper {
                 Paper::Scroll if self.wraps() => self.engraver.layout(&self.doc, &self.view, Flow::Wrapped { width }),
                 Paper::Scroll => self.engraver.layout(&self.doc, &self.view, Flow::Continuous),
-                Paper::Pages => self.paged(),
+                Paper::Pages => {
+                    let sheets = sheets(&mut self.engraver, &self.doc, &self.view);
+                    self.space_mm = sheets.space_mm;
+                    sheets.layout
+                }
             };
             self.layout = Some((key, layout));
         }
         (&self.layout.as_ref().expect("just laid out").1, self.doc.score())
     }
 
-    /// Pages sized for the music, or as asked for.
-    fn paged(&mut self) -> Layout {
-        let staves = self.view.staves(self.doc.score()).len();
-        let pages = self.doc.score().pages(self.view.part());
-        let (w, h) = pages.size(staves);
-        let margin = 14.0;
-        let tall = self.engraver.layout(&self.doc, &self.view, Flow::Continuous).size().y + 14.0;
-        let fits = (h - 2.0 * margin) / tall;
-        // A staff is four spaces tall. Never so large that a system runs off the page.
-        self.space_mm = pages.staff.map_or(fits.clamp(0.6, 1.75), |s| (s / 4.0).min(fits.max(0.6)));
-        let k = 1.0 / self.space_mm;
-        self.engraver.layout(&self.doc, &self.view, Flow::Pages { width: w * k, height: h * k, margin: margin * k })
+    pub fn pdf(&mut self) -> Vec<u8> {
+        engrave::pdf(&sheets(&mut self.engraver, &self.doc, &self.view), self.doc.score())
     }
 
-    pub fn pdf(&mut self) -> Vec<u8> {
-        let layout = self.paged();
-        engrave::pdf(&layout, self.doc.score(), self.space_mm)
+    /// The pages of every part, as its player reads them.
+    fn parts(&self) -> Vec<Sheets> {
+        let parts = 0..self.score().parts.len();
+        parts.map(|p| sheets(&mut Engraver::default(), &self.doc, &View { parts: vec![p], concert: false })).collect()
+    }
+
+    /// Every part, one after another.
+    pub fn pdf_of_parts(&self) -> Vec<u8> {
+        engrave::pdf_of_all(&self.parts(), self.score())
+    }
+
+    /// The full score and every part, each as a PDF with a name to go by.
+    pub fn pdfs(&self) -> Vec<(String, Vec<u8>)> {
+        let score = sheets(&mut Engraver::default(), &self.doc, &View::full(self.score(), self.view.concert));
+        let mut out = vec![("00 Score".to_string(), engrave::pdf(&score, self.score()))];
+        out.extend(self.parts().iter().enumerate().map(|(i, s)| (format!("{:02} {}", i + 1, s.name), engrave::pdf(s, self.score()))));
+        out
     }
 
     /// Drops references to anything that no longer exists, after undo or structural edits.
@@ -1536,6 +1544,22 @@ fn add_grace(g: &mut Graces, id: GraceId, pitch: Pitch) {
     g.notes.insert(index, Grace { dur, pitches: vec![pitch] });
 }
 
+/// Pages sized for the music, or as asked for.
+fn sheets(engraver: &mut Engraver, doc: &Document, view: &View) -> Sheets {
+    let score = doc.score();
+    let pages = score.pages(view.part());
+    let (w, h) = pages.size(view.staves(score).len());
+    let margin = 14.0;
+    let tall = engraver.layout(doc, view, Flow::Continuous).size().y + 14.0;
+    let fits = (h - 2.0 * margin) / tall;
+    // A staff is four spaces tall. Never so large that a system runs off the page.
+    let space_mm = pages.staff.map_or(fits.clamp(0.6, 1.75), |s| (s / 4.0).min(fits.max(0.6)));
+    let k = 1.0 / space_mm;
+    let layout = engraver.layout(doc, view, Flow::Pages { width: w * k, height: h * k, margin: margin * k });
+    let name = view.part().map_or("Score".into(), |p| score.parts[p].instrument.name.clone());
+    Sheets { name, layout, space_mm }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2071,5 +2095,26 @@ mod tests {
         e.arpeggio(Arpeggio::Down);
         assert_eq!(e.score().event(at(0)).unwrap().arpeggio, None);
         e.score().check().unwrap();
+    }
+
+    #[test]
+    fn every_part_is_exported_at_once() {
+        let mut e = Editor::new(demo());
+        e.view.concert = true;
+        let before = e.view.clone();
+        let all = e.pdfs();
+        let n = e.score().parts.len();
+        assert_eq!(all.len(), n + 1);
+        assert_eq!(all[0].0, "00 Score");
+        assert!(all[1..].iter().enumerate().all(|(i, a)| a.0 == format!("{:02} {}", i + 1, e.score().parts[i].instrument.name)));
+        let bytes = e.pdf_of_parts();
+        let text = String::from_utf8_lossy(&bytes);
+        let kids = text.split("/Kids [").nth(1).and_then(|t| t.split(']').next()).unwrap();
+        let pages: Vec<&str> = kids.split(" 0 R").map(str::trim).filter(|p| !p.is_empty()).collect();
+        // A list of every part, each on a page with an odd number.
+        let starts: Vec<usize> = text.split("/Dest [").skip(1).map(|t| pages.iter().position(|p| *p == t.split(' ').next().unwrap()).unwrap()).collect();
+        assert_eq!(starts.len(), n);
+        assert!(starts.is_sorted() && starts.iter().all(|s| s % 2 == 0), "{starts:?}");
+        assert_eq!(e.view, before);
     }
 }

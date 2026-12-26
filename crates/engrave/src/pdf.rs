@@ -34,15 +34,51 @@ impl Writer {
     }
 }
 
-/// Renders a [`Flow::Pages`](crate::Flow::Pages) layout, with staff spaces `space_mm` tall.
-pub fn pdf(layout: &Layout, score: &Score, space_mm: f32) -> Vec<u8> {
-    let k = space_mm * 72.0 / 25.4;
+/// One part, or the full score, laid out with [`Flow::Pages`](crate::Flow::Pages).
+pub struct Sheets {
+    pub name: String,
+    pub layout: Layout,
+    /// The height of a staff space.
+    pub space_mm: f32,
+}
+
+/// Writes characters as PDF does.
+fn text(s: &str) -> String {
+    let hex: String = s.encode_utf16().map(|u| format!("{u:04X}")).collect();
+    format!("<FEFF{hex}>")
+}
+
+/// Renders one layout.
+pub fn pdf(sheets: &Sheets, score: &Score) -> Vec<u8> {
+    write(std::slice::from_ref(sheets), score)
+}
+
+/// Renders several layouts one after another, with a list of them. Each starts on a right-hand page
+/// when printed on both sides, after an empty page if need be.
+pub fn pdf_of_all(sheets: &[Sheets], score: &Score) -> Vec<u8> {
+    write(sheets, score)
+}
+
+fn write(all: &[Sheets], score: &Score) -> Vec<u8> {
     let mut w = Writer { out: b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n".to_vec(), offsets: vec![] };
     let (catalog, tree, info) = (w.reserve(), w.reserve(), w.reserve());
     let mut forms: BTreeMap<(u8, char), usize> = BTreeMap::new();
-    let mut kids = Vec::new();
+    let mut kids: Vec<String> = Vec::new();
+    // The name and first page of each.
+    let mut starts: Vec<(&str, usize)> = Vec::new();
 
-    for page in layout.pages() {
+    let pages = all.iter().flat_map(|s| s.layout.pages().into_iter().enumerate().map(move |(i, page)| (s, i, page)));
+    let mut size = String::new();
+    for (Sheets { name, layout, space_mm }, i, page) in pages {
+        let k = space_mm * 72.0 / 25.4;
+        if i == 0 {
+            if kids.len() % 2 == 1 {
+                let id = w.reserve();
+                w.object(id, format!("<< /Type /Page /Parent {tree} 0 R {size} /Resources << >> >>").as_bytes());
+                kids.push(format!("{id} 0 R"));
+            }
+            starts.push((name, kids.len()));
+        }
         let scene = layout.draw(score, page);
         // Shapes are in spaces with y down; the page is in points with y up.
         let height = (page.max.y - page.min.y) * k;
@@ -85,8 +121,9 @@ pub fn pdf(layout: &Layout, score: &Score, space_mm: f32) -> Vec<u8> {
         w.stream(content, "", &c);
         let names: String = used.keys().map(|g| format!("/G{g} {g} 0 R ")).collect();
         let width = (page.max.x - page.min.x) * k;
+        size = format!("/MediaBox [0 0 {width:.2} {height:.2}]");
         w.object(id, format!(
-            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {width:.2} {height:.2}] /Contents {content} 0 R \
+            "<< /Type /Page /Parent {tree} 0 R {size} /Contents {content} 0 R \
              /Resources << /XObject << {names}>> >> >>"
         ).as_bytes());
         kids.push(format!("{id} 0 R"));
@@ -117,10 +154,23 @@ pub fn pdf(layout: &Layout, score: &Score, space_mm: f32) -> Vec<u8> {
         w.stream(*id, &dict, &c);
     }
 
-    let hex: String = score.header.title.encode_utf16().map(|u| format!("{u:04X}")).collect();
-    w.object(info, format!("<< /Title <FEFF{hex}> /Producer (fullscore) >>").as_bytes());
+    // The list of parts that viewers show beside the pages.
+    let mut list = String::new();
+    if starts.len() > 1 {
+        let root = w.reserve();
+        let ids: Vec<usize> = starts.iter().map(|_| w.reserve()).collect();
+        for (i, (name, page)) in starts.iter().enumerate() {
+            let before = i.checked_sub(1).map_or(String::new(), |b| format!("/Prev {} 0 R ", ids[b]));
+            let after = ids.get(i + 1).map_or(String::new(), |a| format!("/Next {a} 0 R "));
+            w.object(ids[i], format!("<< /Title {} /Parent {root} 0 R {before}{after}/Dest [{} /Fit] >>", text(name), kids[*page]).as_bytes());
+        }
+        let (first, last) = (ids[0], ids[ids.len() - 1]);
+        w.object(root, format!("<< /Type /Outlines /First {first} 0 R /Last {last} 0 R /Count {} >>", ids.len()).as_bytes());
+        list = format!(" /Outlines {root} 0 R /PageMode /UseOutlines");
+    }
+    w.object(info, format!("<< /Title {} /Producer (fullscore) >>", text(&score.header.title)).as_bytes());
     w.object(tree, format!("<< /Type /Pages /Count {} /Kids [{}] >>", kids.len(), kids.join(" ")).as_bytes());
-    w.object(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>").as_bytes());
+    w.object(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R{list} >>").as_bytes());
     let start = w.out.len();
     let mut end = format!("xref\n0 {}\n0000000000 65535 f \n", w.offsets.len() + 1);
     for o in &w.offsets {

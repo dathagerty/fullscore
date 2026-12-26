@@ -1,6 +1,6 @@
 //! Writes the demo score, and one part from it, as PDF: `cargo run --example pdf -- out-dir`
 
-use engrave::{Engraver, Flow, View, pdf};
+use engrave::{Engraver, Flow, Sheets, View, pdf};
 use score::{Document, demo};
 use std::path::PathBuf;
 
@@ -13,7 +13,7 @@ fn main() -> std::io::Result<()> {
     for (name, view, w, h, mm) in jobs {
         let flow = Flow::Pages { width: w / mm, height: h / mm, margin: 14.0 / mm };
         let layout = Engraver::default().layout(&doc, &view, flow);
-        std::fs::write(dir.join(format!("{name}.pdf")), pdf(&layout, doc.score(), mm))?;
+        std::fs::write(dir.join(format!("{name}.pdf")), pdf(&Sheets { name: name.into(), layout, space_mm: mm }, doc.score()))?;
     }
     println!("{:?}", start.elapsed());
     Ok(())

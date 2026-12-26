@@ -142,8 +142,9 @@ fn reply(f: &DroppedFileHandle, bytes: Result<Vec<u8>, String>) -> Reply {
 
 /// A file name from a score title.
 pub fn file_name(title: &str, extension: &str) -> String {
+    let plain = title.replace('♭', "b").replace('♯', " sharp");
     let safe: String =
-        title.chars().map(|c| if c.is_alphanumeric() || " -_,.".contains(c) { c } else { '-' }).collect();
+        plain.chars().map(|c| if c.is_alphanumeric() || " -_,.".contains(c) { c } else { '-' }).collect();
     let safe = safe.trim().trim_matches('.');
     format!("{}.{extension}", if safe.is_empty() { "Untitled" } else { safe })
 }

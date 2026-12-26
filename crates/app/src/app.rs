@@ -304,6 +304,20 @@ impl App {
         files::save(self.tx.clone(), ctx.clone(), files::file_name(&title, "pdf"), bytes);
     }
 
+    /// Every part, in one PDF or in one for each.
+    fn save_parts(&mut self, ctx: &egui::Context, together: bool) {
+        let title = self.ed.score().header.title.trim().to_string();
+        let name = if title.is_empty() { "Parts".into() } else { format!("{title} - Parts") };
+        if together {
+            return files::save(self.tx.clone(), ctx.clone(), files::file_name(&name, "pdf"), self.ed.pdf_of_parts());
+        }
+        let all = self.ed.pdfs().into_iter().map(|(name, bytes)| (files::file_name(&name, "pdf"), bytes)).collect();
+        match interchange::zip(all) {
+            Ok(bytes) => files::save(self.tx.clone(), ctx.clone(), files::file_name(&name, "zip"), bytes),
+            Err(e) => self.ed.notice = Some(format!("Couldn't export the parts: {e}.")),
+        }
+    }
+
     fn top_bar(&mut self, ui: &mut Ui) {
         let phone = ui.available_width() < PHONE;
         // A phone on its side has room for little more.
@@ -515,6 +529,20 @@ impl App {
         let what = if self.ed.view.parts.len() == 1 { "Export this part as PDF…" } else { "Export score as PDF…" };
         if ui.button(what).clicked() {
             self.save_pdf(&ctx);
+        }
+        if self.ed.score().parts.len() > 1 {
+            ui.menu_button("Export every part", |ui| {
+                let tip = "The score and each part, transposed for whoever plays it";
+                if ui.button("A PDF for each, in a zip file…").on_hover_text(tip).clicked() {
+                    self.save_parts(&ctx, false);
+                    ui.close();
+                }
+                let tip = "Each part starts on a right-hand page, for printing on both sides";
+                if ui.button("All in one PDF, to print…").on_hover_text(tip).clicked() {
+                    self.save_parts(&ctx, true);
+                    ui.close();
+                }
+            });
         }
         if ui.button("Export MusicXML…").on_hover_text("For MuseScore, Finale, Sibelius and Dorico").clicked() {
             let s = self.ed.score();

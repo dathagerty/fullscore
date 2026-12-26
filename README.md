@@ -40,7 +40,8 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Notes from a MIDI keyboard, with keys held together making a chord, and drum pads writing percussion. Browsers ask first, and
   Safari has no MIDI.
 - Notes heard as they are written, moved or selected, with the instrument's own sound. This can be turned off.
-- PDF export of the score or any part, and MusicXML import and export, including players who change instrument. Import lists whatever it had to leave out.
+- PDF export of the score or any part, or of every part at once: in a zip file, or in one PDF to print.
+- MusicXML import and export, including players who change instrument. Import lists whatever it had to leave out.
 - MIDI export, with the score's barlines kept and its tempo marks, fermatas and dynamics as played.
 - Players who change instrument, as from flute to piccolo, with key, clef, sound and the words that tell them.
 - Cues in parts: small notes that show a resting player what another plays. They follow the score, so they cannot go stale either.
