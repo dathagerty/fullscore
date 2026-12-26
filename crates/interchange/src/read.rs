@@ -1,4 +1,5 @@
 use crate::chords;
+use crate::cues::{self, Cues, Heard};
 use crate::kits::{self, Sounds};
 use crate::signs::Signs;
 use roxmltree::{Document, Node, ParsingOptions};
@@ -287,6 +288,7 @@ struct Reader<'a> {
     endless: Vec<Moment>,
     /// Whether the file says which notes have beams.
     beamed: bool,
+    cues: Cues,
     /// How many beams there were so far, and those from one staff to another.
     beams: usize,
     between: HashSet<usize>,
@@ -299,7 +301,7 @@ impl<'a> Reader<'a> {
         let says = |n: Node| n.has_tag_name("supports") && n.attribute("element") == Some("beam") && n.attribute("type") == Some("yes");
         let beamed = root.descendants().any(|n| n.has_tag_name("beam") || says(n));
         Reader {
-            root, parts, beamed,
+            root, parts, beamed, cues: Cues::new(),
             lost: BTreeMap::new(), signs: Signs::default(), kits: Vec::new(), endless: Vec::new(), beams: 0, between: HashSet::new(),
         }
     }
@@ -324,6 +326,8 @@ impl<'a> Reader<'a> {
             self.signs.end_part(&mut score);
         }
         self.end_paces(&mut score);
+        let cues = std::mem::take(&mut self.cues);
+        (0..cues::settle(&mut score, cues)).for_each(|_| self.lose("cue notes that no other part has"));
         if self.signs.settle(&mut score) {
             self.lose("where to stop after a D.C. or D.S., as no Fine or coda is marked");
         }
@@ -714,8 +718,13 @@ impl<'a> Reader<'a> {
         slurs: &mut Slurs,
         marks: &mut Marks,
     ) {
-        if child(n, "cue").is_some() {
-            return self.lose("cue notes");
+        if cues::is_cue(n) {
+            let staff = number(n, "staff").map_or(0, |s| (s as usize).clamp(1, staves) - 1);
+            let pitched = child(n, "pitch").and_then(|p| self.sounding(p, st, part, m, score)).map(|p| Heard::Pitch(p.midi()));
+            if let Some(h) = pitched.or_else(|| Heard::place(n)) {
+                self.cues.entry((part, staff, m)).or_default().push((at, h));
+            }
+            return;
         }
         if kits::head(n).is_none_or(|h| h != Head::Normal && self.kits[part][m].is_none()) {
             self.lose("unusual noteheads, shown as ordinary ones");
@@ -1117,22 +1126,29 @@ impl<'a> Reader<'a> {
             }
             return Some(at);
         }
+        if let Some(p) = child(n, "pitch") {
+            return self.sounding(p, st, part, m, score);
+        }
         let step = |s: Option<String>| s.and_then(|s| s.chars().next()).and_then(Step::from_letter);
         let octave = |o: Option<f64>| o.unwrap_or(4.0).clamp(-1.0, 10.0) as i8;
-        if let Some(p) = child(n, "pitch") {
-            let alter = number(p, "alter").unwrap_or(0.0);
-            if alter.fract() != 0.0 {
-                self.lose("microtones, rounded to the nearest semitone");
-            }
-            let written = Pitch::new(step(text(p, "step"))?, alter.round().clamp(-2.0, 2.0) as i8, octave(number(p, "octave")));
-            // Remote keys are respelled for transposing instruments; undo that the same way.
-            let (key, to_written) = score.written_key(part, m, false);
-            let usual = key.fifths == st.fifths && st.transposition == score.parts[part].at(m).transposition;
-            return Some(written.transpose(if usual { to_written.inverse() } else { st.transposition }));
-        }
         let u = child(n, "unpitched")?;
         self.lose("unpitched percussion notes, shown as pitches");
         Some(Pitch::new(step(text(u, "display-step")).unwrap_or(Step::B), 0, octave(number(u, "display-octave"))))
+    }
+
+    /// What sounds for a `pitch` as it is written.
+    fn sounding(&mut self, p: Node, st: &PartState, part: usize, m: usize, score: &Score) -> Option<Pitch> {
+        let alter = number(p, "alter").unwrap_or(0.0);
+        if alter.fract() != 0.0 {
+            self.lose("microtones, rounded to the nearest semitone");
+        }
+        let step = text(p, "step")?.chars().next().and_then(Step::from_letter)?;
+        let octave = number(p, "octave").unwrap_or(4.0).clamp(-1.0, 10.0) as i8;
+        let written = Pitch::new(step, alter.round().clamp(-2.0, 2.0) as i8, octave);
+        // Remote keys are respelled for transposing instruments; undo that the same way.
+        let (key, to_written) = score.written_key(part, m, false);
+        let usual = key.fifths == st.fifths && st.transposition == score.parts[part].at(m).transposition;
+        Some(written.transpose(if usual { to_written.inverse() } else { st.transposition }))
     }
 
     /// A chord symbol, with what it adds and leaves out written after its kind.

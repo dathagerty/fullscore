@@ -1186,3 +1186,36 @@ fn beams_and_stems_are_by_hand_only_where_the_rules_differ() {
     let i = back(&demo());
     assert!(i.score.parts.iter().flat_map(|p| &p.staves).flat_map(|s| &s.measures).flat_map(|m| m.voices.iter().flatten()).all(|e| e.set == ByHand::default()));
 }
+
+#[test]
+fn cues_find_the_part_they_show() {
+    let parts = ["flute", "horn-f", "timpani", "double-bass", "snare-drum", "percussion"].map(|i| instrument(i).unwrap());
+    let mut doc = Document::new(Score::new("", parts.to_vec(), 5, TimeSig::new(4, 4), Key::new(-3)));
+    let staff = |part| StaffId { part, staff: 0 };
+    let at = |part, measure, n| Loc { staff: staff(part), measure, voice: 0, at: Frac::new(n, 4) };
+    let p = |s: &str| s.parse::<Pitch>().unwrap();
+    doc.edit(|t| {
+        for m in 0..4 {
+            t.enter(at(0, m, 0), Dur::new(Base::Half), &[p("Eb5"), p("G5")]);
+            t.enter(at(0, m, 2), Dur::new(Base::Eighth), &[p("F5")]);
+            // An octave lower but for the rhythm.
+            t.enter(at(2, m, 0), Dur::new(Base::Whole), &[p("Eb3")]);
+            t.enter(at(4, m, 1), Dur::new(Base::Quarter), &[p("B4")]);
+        }
+        // For a transposing player, one who reads another clef, and one from the drums.
+        t.set_cue(staff(1), 0..2, Some(staff(0)));
+        t.set_cue(staff(3), 1..3, Some(staff(0)));
+        t.set_cue(staff(3), 3..4, Some(staff(2)));
+        t.set_cue(staff(1), 2..4, Some(staff(4)));
+        t.set_cue(staff(5), 0..2, Some(staff(4)));
+        t.set_cue(staff(5), 2..4, Some(staff(0)));
+    });
+    let i = back(doc.score());
+    let cues = |s: &Score| [1, 3, 5].map(|part| s.parts[part].staves[0].measures.iter().map(|m| m.cue).collect::<Vec<_>>());
+    assert_eq!((i.lost, cues(&i.score)), (vec![], cues(doc.score())));
+
+    // One that nobody plays can't be kept, but nor does it become a note.
+    let i = from_musicxml(self::doc(&format!("<measure number=\"1\">{START}{}</measure>", note("C", 8, "whole", "").replace("<note>", "<note><cue/>"))).as_bytes()).unwrap();
+    assert_eq!(i.lost, ["cue notes that no other part has (1)"]);
+    assert!(i.score.staff_measure(staff(0), 0).is_silent());
+}

@@ -1,4 +1,5 @@
 use crate::chords;
+use crate::cues;
 use score::*;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -451,6 +452,12 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
                 }
             }
         }
+        if let Some(c) = s.cue_in(*id, m) {
+            x.open("backup");
+            x.text("duration", units(info.len()));
+            x.close("backup");
+            cue(s, *id, m, c, &units, several.then_some(id.staff + 1), x);
+        }
     }
     if part == 0 {
         jumps(info, x);
@@ -556,6 +563,61 @@ fn directions(s: &Score, m: usize, units: impl Fn(Frac) -> i64, x: &mut Xml) {
 
 /// The number of dashes that go with words about the speed, as those of others count from one.
 const SPEED: u8 = 9;
+
+/// Writes what a cue shows, hidden, in a voice beside the rest.
+fn cue(s: &Score, id: StaffId, m: usize, cue: Cue, units: &impl Fn(Frac) -> i64, staff: Option<usize>, x: &mut Xml) {
+    let loc = |staff| Loc { staff, measure: m, voice: 0, at: Frac::ZERO };
+    let pen = if cue.as_played {
+        Pen { which: None, ..Pen::new(s, loc(cue.from), Interval::default()) }
+    } else {
+        Pen::new(s, loc(id), s.written_key(id.part, m, false).1)
+    };
+    let beams = beams(s, cue.from, m);
+    let groups = tuplet_groups(s.voice(cue.from, m, cue.voice));
+    let notes = cues::shown(s, cue, m);
+    for (n, (i, dur, chord)) in notes.iter().enumerate() {
+        // Which of the notes of a tremolo this is.
+        let (first, last) = (n == 0 || notes[n - 1].0 != *i, n + 1 == notes.len() || notes[n + 1].0 != *i);
+        let all: Vec<Option<&Note>> = if chord.is_empty() { vec![None] } else { chord.iter().map(Some).collect() };
+        for (k, note) in all.into_iter().enumerate() {
+            x.open("note print-object=\"no\"");
+            x.line("<cue/>");
+            if k > 0 {
+                x.line("<chord/>");
+            }
+            match note {
+                None => x.line("<rest/>"),
+                Some(n) => pen.pitch(Pitch { octave: n.pitch.octave - cue.octaves, ..n.pitch }, x),
+            }
+            x.text("duration", units(dur.len()));
+            x.text("voice", id.staff * VOICES + 2);
+            x.text("type size=\"cue\"", kind(dur.base));
+            (0..dur.dots).for_each(|_| x.line("<dot/>"));
+            if let Some(t) = dur.tuplet {
+                x.open("time-modification");
+                x.text("actual-notes", t.actual);
+                x.text("normal-notes", t.normal);
+                x.close("time-modification");
+            }
+            staff.iter().for_each(|n| x.text("staff", n));
+            if k > 0 {
+                x.close("note");
+                continue;
+            }
+            for (level, kind) in beams.get(&(cue.voice, *i)).into_iter().flatten().enumerate() {
+                x.line(&format!("<beam number=\"{}\">{kind}</beam>", level + 1));
+            }
+            let start = first && groups.iter().any(|(r, _)| r.start == *i);
+            let stop = last && groups.iter().any(|(r, _)| r.end == i + 1);
+            if start || stop {
+                let ends = [(start, "start"), (stop, "stop")].into_iter().filter(|e| e.0);
+                let ends: String = ends.map(|e| format!("<tuplet type=\"{}\"/>", e.1)).collect();
+                x.line(&format!("<notations>{ends}</notations>"));
+            }
+            x.close("note");
+        }
+    }
+}
 
 /// What each beam does at each note, by voice and event, from the outermost.
 fn beams(s: &Score, id: StaffId, m: usize) -> HashMap<(usize, usize), Vec<&'static str>> {
