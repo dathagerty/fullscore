@@ -3,7 +3,7 @@
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::{Flow, Layout, NAME_SIZE, System, Unit};
 use crate::marks::{Above, HOOK, Mark, Ornate, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height};
-use crate::measure::{self, Beam, Chord, Spread, StaffEng};
+use crate::measure::{Beam, CLEF_CHANGE, Chord, Spread, StaffEng, self};
 use crate::scene::{Elem, MUSIC, Pt, Rect, Scene, Shape, pt};
 use crate::smufl::*;
 use score::*;
@@ -312,26 +312,29 @@ impl Layout {
                 // The next event in this voice, here or over the barline.
                 let here = staff.chords.get(i + 1).filter(|d| d.voice == c.voice);
                 let to = match here {
-                    Some(d) => head_x(d, h.pitch).map(|dx| s.x[u] + xs[d.col] + dx),
+                    Some(d) => head_at(d, h.pitch).map(|(dx, pos)| (s.x[u] + xs[d.col] + dx, pos)),
                     None => s.units.get(u + 1).and_then(|next| {
                         let d = next.eng.staves[row].chords.iter().find(|d| d.voice == c.voice)?;
-                        Some(s.x[u + 1] + next.eng.xs(s.stretch)[d.col] + head_x(d, h.pitch)?)
+                        let (dx, pos) = head_at(d, h.pitch)?;
+                        Some((s.x[u + 1] + next.eng.xs(s.stretch)[d.col] + dx, pos))
                     }),
                 };
-                let to = to.unwrap_or(s.x[u + 1] - 0.3);
+                // A new clef in between moves the second note.
+                let (to, pos) = to.unwrap_or((s.x[u + 1] - 0.3, h.pos));
                 // Start clear of any dots.
                 let dots = c.dots.iter().map(|d| d.0 + 0.45).fold(0.0, f32::max);
                 let from = s.x[u] + xs[c.col] + (h.dx + music_bounds(h.glyph).max.x).max(dots);
                 // Chords split their ties up and down; single notes curve away from the stem.
                 let over = if c.heads.len() > 1 { (n as f32) < middle || (n as f32 == middle && !c.up) } else { !c.up };
                 let elem = Some(Elem::new(c.loc(s.units[u].measure), Some(h.pitch)));
-                arc(from + 0.05, to - 0.05, y + h.pos as f32 / 2.0, over, elem, out);
+                arc((from + 0.05, to - 0.05), (y + h.pos as f32 / 2.0, y + pos as f32 / 2.0), over, elem, out);
             }
         }
         if u == 0 {
             for (pos, over) in &staff.tied_in {
                 let to = s.x[0] + eng.lead;
-                arc(to - 2.0, to - 0.1, y + *pos as f32 / 2.0, *over || *pos <= 4, None, out);
+                let y = y + *pos as f32 / 2.0;
+                arc((to - 2.0, to - 0.1), (y, y), *over || *pos <= 4, None, out);
             }
         }
     }
@@ -425,16 +428,16 @@ fn arpeggio(a: &Spread, x: f32, y: f32, out: &mut Scene) {
     }
 }
 
-fn head_x(c: &Chord, pitch: Pitch) -> Option<f32> {
-    c.heads.iter().find(|h| h.pitch == pitch).map(|h| h.dx)
+fn head_at(c: &Chord, pitch: Pitch) -> Option<(f32, i32)> {
+    c.heads.iter().find(|h| h.pitch == pitch).map(|h| (h.dx, h.pos))
 }
 
-fn arc(x0: f32, x1: f32, y: f32, over: bool, elem: Option<Elem>, out: &mut Scene) {
+fn arc((x0, x1): (f32, f32), (y0, y1): (f32, f32), over: bool, elem: Option<Elem>, out: &mut Scene) {
     let sign = if over { -1.0 } else { 1.0 };
     let w = (x1 - x0).max(0.8);
     let h = (0.35 + w * 0.08).min(1.1) * sign;
-    let y = y + 0.35 * sign;
-    let p = [pt(x0, y), pt(x0 + w * 0.25, y + h), pt(x0 + w * 0.75, y + h), pt(x0 + w, y)];
+    let at = |t: f32, h: f32| pt(x0 + w * t, y0 + (y1 - y0) * t + 0.35 * sign + h);
+    let p = [at(0.0, 0.0), at(0.25, h), at(0.75, h), at(1.0, 0.0)];
     out.push(Shape::Curve { p, thickness: 0.22 }, elem);
 }
 
@@ -458,6 +461,9 @@ fn draw_staff(e: &StaffEng, unit: &Unit, (x0, x1): (f32, f32), y: f32, xs: &[f32
             x += 1.88;
         }
         return;
+    }
+    for c in &e.clefs {
+        out.music(c.glyph, x0 + xs[c.col] + c.dx, y + c.y, CLEF_CHANGE, None);
     }
     if e.full_rest {
         let x = (x0 + eng.lead - 1.0 + x1) / 2.0 - 0.56;

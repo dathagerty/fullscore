@@ -554,3 +554,51 @@ fn trills_are_read_as_other_programs_write_them() {
     }
     assert_eq!(i.lost.len(), 4);
 }
+
+#[test]
+fn clef_changes_inside_a_measure_survive_the_trip() {
+    let mut doc = Document::new(demo());
+    let harp = doc.score().parts.iter().position(|p| p.staves.len() == 2).unwrap();
+    let ids: Vec<StaffId> = doc.score().staff_ids().filter(|id| !doc.score().parts[id.part].instrument.is_kit()).collect();
+    doc.edit(|t| {
+        for (n, id) in ids.iter().enumerate() {
+            for m in 0..12 {
+                // On notes, and while others last or nothing sounds.
+                for (k, eighths) in [1, 3, 4].into_iter().enumerate() {
+                    if (n + m) % (k + 2) == 0 {
+                        t.set_clef_from(*id, m, Frac::new(eighths, 8), [Clef::Alto, Clef::Bass, Clef::Treble, Clef::Tenor][(n + m + k) % 4]);
+                    }
+                }
+            }
+        }
+    });
+    let s = doc.score();
+    let i = back(s);
+    assert_eq!(i.lost, Vec::<String>::new());
+    let count = |s: &Score| ids.iter().map(|id| (0..12).map(|m| s.clef_changes(*id, m).len()).sum::<usize>()).sum::<usize>();
+    assert!(count(s) > 100);
+    for id in ids {
+        for m in 0..12 {
+            assert_eq!(i.score.clef_at(id, m), s.clef_at(id, m), "{id:?} measure {}", m + 1);
+            assert_eq!(i.score.clef_changes(id, m), s.clef_changes(id, m), "{id:?} measure {}", m + 1);
+            assert_eq!(i.score.staff_measure(id, m).voices, s.staff_measure(id, m).voices);
+        }
+    }
+    assert_eq!(i.score.parts[harp].staves.len(), 2);
+}
+
+#[test]
+fn a_clef_at_the_end_of_a_measure_belongs_to_the_next() {
+    let clef = |sign: &str, line| format!("<attributes><clef><sign>{sign}</sign><line>{line}</line></clef></attributes>");
+    let half = note("C", 4, "half", "");
+    let text = doc(&format!(
+        "<measure number=\"1\">{START}{half}{}{half}{}</measure><measure number=\"2\">{half}{half}</measure>",
+        clef("F", 4),
+        clef("C", 4)
+    ));
+    let i = from_musicxml(text.as_bytes()).unwrap();
+    let id = StaffId { part: 0, staff: 0 };
+    assert_eq!(i.lost, Vec::<String>::new());
+    assert_eq!(i.score.clef_changes(id, 0), [ClefChange { at: Frac::new(1, 2), clef: Clef::Bass }]);
+    assert_eq!(i.score.staff_measure(id, 1).clef, Some(Clef::Tenor));
+}

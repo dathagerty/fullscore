@@ -108,7 +108,7 @@ fn touching_a_drawn_note_locates_its_time_and_pitch() {
                 continue;
             }
             let (_, to_written) = s.written_key(e.loc.staff.part, e.loc.measure, concert);
-            assert_eq!(place.written_diatonic(s), e.pitch.unwrap().transpose(to_written).diatonic());
+            assert_eq!(place.written_diatonic(s, e.loc.at), e.pitch.unwrap().transpose(to_written).diatonic());
             if e.pitch.is_some() && place.x == layout.x_of(e.loc.measure, e.loc.at).unwrap() + 0.59 {
                 let loc = place.snap(&layout, s, e.loc.voice, Dur::new(Base::N64)).unwrap();
                 assert_eq!(loc.at, e.loc.at);
@@ -716,4 +716,78 @@ fn a_new_key_or_time_is_announced_at_the_end_of_the_line_before() {
         }
     }
     assert!(told > 50 && quiet > 50, "{told} and {quiet}");
+}
+
+#[test]
+fn a_clef_inside_a_measure_stands_clear_of_the_notes() {
+    let mut doc = Document::new(demo());
+    let ids: Vec<StaffId> = doc.score().staff_ids().filter(|id| !doc.score().parts[id.part].instrument.is_kit()).collect();
+    doc.edit(|t| {
+        for (n, id) in ids.iter().enumerate() {
+            for m in 0..12 {
+                let onsets: Vec<Frac> = with_onsets(t.score().voice(*id, m, 0)).map(|(at, _)| at).filter(|at| !at.is_zero()).collect();
+                for (k, at) in onsets.into_iter().enumerate().filter(|(k, _)| (k + n + m) % 2 == 0) {
+                    t.set_clef_from(*id, m, at, [Clef::Alto, Clef::Bass, Clef::Treble, Clef::Tenor][(n + m + k) % 4]);
+                    if k == 0 && m % 3 == 0 {
+                        t.set_graces(Loc { staff: *id, measure: m, voice: 0, at: Frac::ZERO }, true, |g| {
+                            g.notes = vec![Grace { dur: Dur::new(Base::N16), pitches: vec![Pitch::new(Step::C, 0, 5)] }];
+                        });
+                    }
+                }
+            }
+        }
+    });
+    let s = doc.score();
+    let view = View::full(s, false);
+    let mut seen = 0;
+    for flow in [Flow::Continuous, Flow::Wrapped { width: 140.0 }] {
+        let layout = Engraver::default().layout(&doc, &view, flow);
+        let scene = layout.draw(s, Rect::EVERYTHING);
+        let small = |i: &&Item| matches!(i.shape, Shape::Glyph { ch, size, .. } if ('\u{E050}'..='\u{E07F}').contains(&ch) && size < 4.0);
+        let heads: Vec<(Rect, Elem)> = scene.items.iter().filter_map(|i| Some((bounds(i), i.elem.filter(|e| e.pitch.is_some())?))).collect();
+        for c in scene.items.iter().filter(small).map(bounds) {
+            seen += 1;
+            for (h, e) in &heads {
+                let apart = c.max.x <= h.min.x + 0.01 || h.max.x <= c.min.x + 0.01 || c.max.y <= h.min.y || h.max.y <= c.min.y;
+                assert!(apart, "{c:?} over {h:?} of {e:?}");
+            }
+        }
+        // Where a note is drawn says what it is, in whichever clef.
+        for e in sounding_events(s, layout.staves()).into_iter().filter(|e| ids.contains(&e.loc.staff)) {
+            let place = layout.locate(layout.position(e).unwrap()).unwrap();
+            let (_, to_written) = s.written_key(e.loc.staff.part, e.loc.measure, false);
+            if place.staff == e.loc.staff {
+                assert_eq!(place.written_diatonic(s, e.loc.at), e.pitch.unwrap().transpose(to_written).diatonic(), "{e:?}");
+            }
+        }
+    }
+    assert!(seen > 60, "{seen}");
+}
+
+#[test]
+fn a_tie_over_a_clef_change_ends_at_its_note() {
+    let mut doc = Document::new(demo());
+    let id = StaffId { part: 19, staff: 0 };
+    let loc = Loc { staff: id, measure: 6, voice: 0, at: Frac::ZERO };
+    let half = Frac::new(1, 2);
+    doc.edit(|t| {
+        t.clear(&[id], 6..7);
+        t.enter(loc, Dur::new(Base::Half), &[Pitch::new(Step::C, 0, 4)]);
+        t.enter(Loc { at: half, ..loc }, Dur::new(Base::Half), &[Pitch::new(Step::C, 0, 4)]);
+        t.toggle_tie(loc, Pitch::new(Step::C, 0, 4));
+        t.set_clef_from(id, 6, half, Clef::Bass);
+    });
+    let s = doc.score();
+    let layout = Engraver::default().layout(&doc, &View::full(s, false), Flow::Continuous);
+    let elem = Elem::new(loc, Some(Pitch::new(Step::C, 0, 4)));
+    let y = |at| layout.position(Elem { loc: Loc { at, ..loc }, ..elem }).unwrap().y;
+    let scene = layout.draw(s, Rect::EVERYTHING);
+    let tie = scene.items.iter().find_map(|i| match i.shape {
+        Shape::Curve { p, .. } if i.elem == Some(elem) => Some(p),
+        _ => None,
+    });
+    let p = tie.unwrap();
+    // Middle C is far below the treble staff, and just above the bass.
+    assert!(y(Frac::ZERO) - y(half) > 5.0);
+    assert!((p[0].y - y(Frac::ZERO)).abs() < 0.5 && (p[3].y - y(half)).abs() < 0.5, "{p:?}");
 }

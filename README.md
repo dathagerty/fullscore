@@ -18,6 +18,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
   note or between two.
 - Trills, with a line that follows the note through ties and over systems, short trills, mordents and turns, with
   accidentals for the notes they use. Spread chords, glissandos, bowings, harmonics and breaths.
+- Clef changes at any note, not only at barlines.
 - Grace notes before and after a note, singly, in groups or in chords, with or without a stroke and a slur.
 - Percussion without pitch: instruments on one line, or a whole section or drum set on five, with noteheads to tell sounds
   apart. Written by touch, by letter or by name.

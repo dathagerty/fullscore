@@ -229,6 +229,7 @@ fn files_round_trip() {
         t.enter(at(0, 0, 1), d("1/8:3/2"), &[p("C#5"), p("Gb5")]);
         t.set_dynamic(at(0, 0, 1), Some(Dynamic::Ff));
         t.set_clef(V1, 1, Some(Clef::Alto));
+        t.set_clef_from(V1, 1, Frac::new(1, 4), Clef::Treble);
         t.set_info(0, |i| i.tempo = Some(Tempo { text: "Allegro".into(), quarters: 132.0 }));
     });
     let json = to_json(doc.score());
@@ -242,7 +243,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":6"#, r#""version":7"#),
+        (r#""version":7"#, r#""version":8"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -378,8 +379,8 @@ fn a_tremolo_goes_on_over_the_barline_and_ends_with_the_note() {
 fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
-    for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#] {
-        let old = new.replacen(r#""version":6"#, version, 1);
+    for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#] {
+        let old = new.replacen(r#""version":7"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -680,4 +681,67 @@ fn impossible_ornaments_in_a_file_are_refused() {
     let good = to_json(doc.score());
     assert!(from_json(&good.replacen(r#""above":1"#, r#""above":-128"#, 1)).is_err());
     assert!(from_json(&good.replacen(r#""notes":[{"pitch":"C5"}],"#, "", 1)).is_err());
+}
+
+#[test]
+fn a_clef_can_change_inside_a_measure() {
+    let mut doc = doc(4, (4, 4));
+    let (half, three) = (Frac::new(1, 2), Frac::new(3, 4));
+    doc.edit(|t| {
+        t.set_clef_from(V1, 1, three, Clef::Tenor);
+        t.set_clef_from(V1, 1, half, Clef::Bass);
+    });
+    let clef = |doc: &Document, m, at| doc.score().clef_on(V1, m, at);
+    assert_eq!([Frac::new(1, 4), half, Frac::new(5, 8), three].map(|at| clef(&doc, 1, at)), [Clef::Treble, Clef::Bass, Clef::Bass, Clef::Tenor]);
+    assert_eq!((clef(&doc, 0, three), doc.score().clef_at(V1, 1), doc.score().clef_at(V1, 2)), (Clef::Treble, Clef::Treble, Clef::Tenor));
+
+    // The clef that was there before takes a change away, at a barline too.
+    doc.edit(|t| t.set_clef_from(V1, 2, Frac::ZERO, Clef::Alto));
+    doc.edit(|t| t.set_clef_from(V1, 2, Frac::ZERO, Clef::Tenor));
+    assert_eq!(doc.score().staff_measure(V1, 2).clef, None);
+    doc.edit(|t| t.set_clef_from(V1, 1, three, Clef::Bass));
+    assert_eq!(doc.score().clef_changes(V1, 1), [ClefChange { at: half, clef: Clef::Bass }]);
+    doc.undo();
+    assert_eq!(doc.score().clef_at(V1, 3), Clef::Tenor);
+}
+
+#[test]
+fn clef_changes_keep_their_moment_when_barlines_move() {
+    let mut doc = doc(3, (4, 4));
+    doc.edit(|t| {
+        t.set_clef_from(V1, 0, Frac::new(3, 4), Clef::Alto);
+        t.set_clef_from(V1, 1, Frac::ZERO, Clef::Bass);
+        assert!(t.set_time(0, TimeSig::new(3, 4)));
+    });
+    let s = doc.score();
+    assert_eq!((s.clef_on(V1, 0, Frac::new(1, 2)), s.staff_measure(V1, 1).clef), (Clef::Treble, Some(Clef::Alto)));
+    assert_eq!(s.clef_changes(V1, 1), [ClefChange { at: Frac::new(1, 4), clef: Clef::Bass }]);
+    s.check().unwrap();
+}
+
+#[test]
+fn clearing_a_measure_leaves_the_clef_of_the_next() {
+    let mut doc = doc(3, (4, 4));
+    doc.edit(|t| {
+        t.enter(at(0, 0, 1), d("1/4"), &[p("C5")]);
+        t.set_clef_from(V1, 0, Frac::new(1, 2), Clef::Alto);
+    });
+    doc.edit(|t| t.clear(&[V1], 0..1));
+    let s = doc.score();
+    assert_eq!((s.clef_changes(V1, 0), s.clef_on(V1, 0, Frac::new(3, 4)), s.clef_at(V1, 1)), (vec![], Clef::Treble, Clef::Alto));
+}
+
+#[test]
+fn files_with_impossible_clef_changes_are_rejected() {
+    let mut doc = doc(1, (4, 4));
+    doc.edit(|t| {
+        t.set_clef_from(V1, 0, Frac::new(1, 4), Clef::Alto);
+        t.set_clef_from(V1, 0, Frac::new(1, 2), Clef::Bass);
+    });
+    let good = to_json(doc.score());
+    assert_eq!(from_json(&good).unwrap(), *doc.score());
+    for bad in ["0", "1/1", "3/4", "-1/4"] {
+        let text = good.replacen(r#""at":"1/4""#, &format!(r#""at":"{bad}""#), 1);
+        assert!(text != good && matches!(from_json(&text), Err(FileError::Damaged(_))), "{bad}");
+    }
 }

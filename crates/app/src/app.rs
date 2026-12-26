@@ -745,13 +745,19 @@ impl App {
                 }
             }
         }));
-        let staff = self.ed.cursor.staff;
-        let clef = self.ed.score().clef_at(staff, m);
+        let (staff, from, at) = self.ed.clef_place();
+        let clef = self.ed.score().clef_on(staff, from, at);
         let pitched = !self.ed.score().parts[staff.part].instrument.is_kit();
         ui.add_enabled_ui(pitched, |ui| ui.menu_button("Clef", |ui| {
+            let place = match (at.is_zero(), self.ed.writing) {
+                (true, _) => format!("From measure {}", from + 1),
+                (false, true) => "From the next note".into(),
+                (false, false) => "From the selected note".into(),
+            };
+            ui.label(RichText::new(place).small().color(theme::FAINT));
             for c in Clef::PITCHED {
                 if ui.selectable_label(clef == c, c.name()).clicked() {
-                    self.ed.edit(|x| x.set_clef(staff, m, Some(c)));
+                    self.ed.edit(|x| x.set_clef_from(staff, from, at, c));
                     ui.close();
                 }
             }

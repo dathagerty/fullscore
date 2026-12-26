@@ -151,7 +151,7 @@ fn condense(score: &Score, staves: &[StaffId], condense: bool) -> Vec<Range<usiz
                 && !(a.repeat_end.is_some() || a.to_coda || a.fine || a.jump.is_some())
                 && !(b.repeat_start || b.segno || b.coda)
                 && a.ending == b.ending
-                && staves.iter().all(|s| score.staff_measure(*s, m).clef.is_none())
+                && staves.iter().all(|s| score.staff_measure(*s, m).clef.is_none() && score.staff_measure(*s, m - 1).clefs.is_empty())
         };
         match out.last_mut() {
             Some(r) if joins => r.end = m + 1,
@@ -592,9 +592,9 @@ pub struct Place {
 }
 
 impl Place {
-    /// The written staff step here, given the clef.
-    pub fn written_diatonic(&self, score: &Score) -> i32 {
-        score.clef_at(self.staff, self.measure).top_line() - self.pos
+    /// The written staff step here, given the clef at some moment in the measure.
+    pub fn written_diatonic(&self, score: &Score, at: Frac) -> i32 {
+        score.clef_on(self.staff, self.measure, at).top_line() - self.pos
     }
     /// The instant nearest the point at which a note of this length could be written.
     pub fn snap(&self, layout: &Layout, score: &Score, voice: usize, dur: Dur) -> Option<Loc> {

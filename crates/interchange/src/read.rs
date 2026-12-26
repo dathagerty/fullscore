@@ -411,7 +411,9 @@ impl<'a> Reader<'a> {
         let mut bars: Vec<BTreeMap<(usize, String), Vec<Raw>>> = Vec::with_capacity(nodes.len());
         let mut marks = Marks::default();
         let mut slurs = Slurs::default();
-        let mut clefs = st.clefs.clone();
+        // The clef in force on each staff, and what the end of one measure says of the next.
+        let mut clefs = score.parts[part].instrument.clefs.clone();
+        let mut ahead: BTreeMap<(usize, Frac), Clef> = BTreeMap::new();
         let is_kit = self.kits[part].is_some();
 
         for (m, node) in nodes.iter().enumerate() {
@@ -419,13 +421,7 @@ impl<'a> Reader<'a> {
             let full = score.measures[m].len();
             st.clock = Clock::default();
             let mut last = Frac::ZERO;
-            // A change stated part-way through the previous measure takes effect here.
-            for (s, c) in &st.clefs {
-                if clefs.get(s) != Some(c) && *s <= staves && m > 0 && !is_kit {
-                    score.parts[part].staves[s - 1].measures[m].clef = Some(*c);
-                }
-            }
-            clefs = st.clefs.clone();
+            let mut changes = std::mem::take(&mut ahead);
             for n in node.children() {
                 let at = st.clock.at;
                 match n.tag_name().name() {
@@ -436,15 +432,10 @@ impl<'a> Reader<'a> {
                             self.lose("changes of transposition (the notes still sound right)");
                         }
                         all(n, "clef").filter(|c| !is_kit && !plain_clef(*c)).for_each(|_| self.lose("unusual clefs, replaced by the nearest"));
-                        if at.is_zero() {
-                            for (s, c) in &st.clefs {
-                                if m > 0 && clefs.get(s) != Some(c) && *s <= staves && !is_kit {
-                                    score.parts[part].staves[s - 1].measures[m].clef = Some(*c);
-                                }
-                            }
-                            clefs = st.clefs.clone();
-                        } else if at < full && child(n, "clef").is_some() && !is_kit {
-                            self.lose("clef changes inside a measure, moved to the next barline");
+                        for (staff, c) in stated_clefs(n).filter(|(s, _)| (1..=staves).contains(s) && !is_kit) {
+                            // A file can count time more finely than a score does.
+                            let at = if at.den() > 1 << 20 { at.floor_to(Frac::new(1, 1 << 20)) } else { at };
+                            if at < full { changes.insert((staff, at), c) } else { ahead.insert((staff, Frac::ZERO), c) };
                         }
                     }
                     "note" => {
@@ -466,6 +457,12 @@ impl<'a> Reader<'a> {
                 }
             }
             bars.push(bar);
+            for ((staff, at), clef) in changes {
+                if std::mem::replace(&mut clefs[staff - 1], clef) != clef {
+                    let here = &mut score.parts[part].staves[staff - 1].measures[m];
+                    if at.is_zero() { here.clef = Some(clef) } else { here.clefs.push(ClefChange { at, clef }) }
+                }
+            }
         }
         let slurs = self.attach_graces(slurs, &mut bars);
         self.keep_slurs(slurs, &mut bars);
@@ -1282,10 +1279,12 @@ pub fn attributes(n: Node, st: &mut PartState) {
         let chromatic = chromatic + octaves * 12;
         st.transposition = Interval::new(diatonic.clamp(-28, 28) as i8, chromatic.clamp(-48, 48) as i8);
     }
-    for c in all(n, "clef") {
-        let staff = c.attribute("number").and_then(|n| n.parse().ok()).unwrap_or(1);
-        st.clefs.insert(staff, clef(c));
-    }
+    st.clefs.extend(stated_clefs(n));
+}
+
+/// Clefs by staff, counted from 1.
+fn stated_clefs<'a>(n: Node<'a, 'a>) -> impl Iterator<Item = (usize, Clef)> + 'a {
+    all(n, "clef").map(|c| (c.attribute("number").and_then(|n| n.parse().ok()).unwrap_or(1), clef(c)))
 }
 
 fn clef(c: Node) -> Clef {

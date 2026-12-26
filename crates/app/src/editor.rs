@@ -476,7 +476,7 @@ impl Editor {
 
     fn lettered(&self, loc: Loc, grace: Option<GraceId>, step: Step) -> Pitch {
         let near = self.last.map_or_else(
-            || self.score().clef_at(loc.staff, loc.measure).top_line() - 4,
+            || self.score().clef_on(loc.staff, loc.measure, loc.at).top_line() - 4,
             Pitch::diatonic,
         );
         let up = (step as i32 - near).rem_euclid(7);
@@ -1165,6 +1165,25 @@ impl Editor {
     /// The measure that measure-level commands act on.
     pub fn current_measure(&self) -> usize {
         self.block().map_or(self.cursor.measure, |b| b.1.start)
+    }
+
+    /// Where a new clef goes: before the next note while writing, else before the selected one, else
+    /// at the start of the measure.
+    pub fn clef_place(&self) -> (StaffId, usize, Frac) {
+        let c = self.cursor;
+        match self.selection {
+            _ if self.writing => {
+                let over = c.at >= self.score().measures[c.measure].len();
+                let next = over && c.measure + 1 < self.score().measures.len();
+                if over { (c.staff, c.measure + next as usize, Frac::ZERO) } else { (c.staff, c.measure, c.at) }
+            }
+            Selection::Note(Elem { loc, .. }) => (loc.staff, loc.measure, loc.at),
+            Selection::Span { from, to } => {
+                let first = if (to.measure, to.at) < (from.measure, from.at) { to } else { from };
+                (first.staff, first.measure, first.at)
+            }
+            _ => (c.staff, self.current_measure(), Frac::ZERO),
+        }
     }
 }
 

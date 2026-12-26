@@ -79,10 +79,11 @@ pub fn to_musicxml(s: &Score) -> String {
     let hairpins: Vec<Hair> = hairpins(s);
     let marks = s.parts.iter().flat_map(|p| &p.staves).flat_map(|s| &s.measures).flat_map(|m| &m.directions).map(|d| d.at.den());
     let ends = hairpins.iter().map(|h| h.to.1.den());
+    let clefs = s.parts.iter().flat_map(|p| &p.staves).flat_map(|s| &s.measures).flat_map(|m| &m.clefs).map(|c| c.at.den());
     // Marks off a very fine grid are nudged onto it.
     let grid = |a, b| Some(lcm(a, b)).filter(|n| *n <= 1 << 24).unwrap_or(a);
     let whole = events.chain(s.measures.iter().map(|m| m.len().den())).fold(4, lcm);
-    let whole = marks.chain(ends).fold(whole, grid);
+    let whole = marks.chain(ends).chain(clefs).fold(whole, grid);
     for (i, p) in s.parts.iter().enumerate() {
         x.open(&format!("part id=\"P{}\"", i + 1));
         for m in 0..s.measures.len() {
@@ -240,7 +241,7 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
     let clefs: Vec<(usize, Clef)> = ids
         .iter()
         .map(|id| (id.staff, s.clef_at(*id, m)))
-        .filter(|(i, c)| m == 0 || s.clef_at(ids[*i], m - 1) != *c)
+        .filter(|(i, c)| m == 0 || s.clef_on(ids[*i], m - 1, s.measures[m - 1].len()) != *c)
         .collect();
     if new_key || new_time || !clefs.is_empty() {
         x.open("attributes");
@@ -329,16 +330,32 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
                 x.close("note");
             }
             let groups = tuplet_groups(events);
+            let mut clefs = if v == 0 { s.clef_changes(*id, m) } else { vec![] };
+            let change = |c: ClefChange, x: &mut Xml| {
+                x.open("attributes");
+                clef(c.clef, several.then_some(id.staff), x);
+                x.close("attributes");
+            };
             for (i, e) in events.iter().enumerate() {
                 let loc = Loc { staff: *id, measure: m, voice: v, at: events[..i].iter().map(|e| e.dur.len()).sum() };
                 let edge = Edge {
                     start: groups.iter().any(|(r, _)| r.start == i),
                     stop: groups.iter().any(|(r, _)| r.end == i + 1),
                 };
+                clefs.extract_if(.., |c| c.at == loc.at).for_each(|c| change(c, x));
                 mark_until(loc.at, loc.at + e.dur.len(), x);
                 event(s, e, loc, to_written, units(e.dur.len()), voice, staff, edge, x);
             }
             mark_until(info.len(), info.len(), x);
+            // Clefs that come while a note lasts: back to that moment, and on again.
+            for c in clefs {
+                for (way, then) in [("backup", Some(c)), ("forward", None)] {
+                    x.open(way);
+                    x.text("duration", units(info.len()) - units(c.at));
+                    x.close(way);
+                    then.into_iter().for_each(|c| change(c, x));
+                }
+            }
         }
     }
     if part == 0 {

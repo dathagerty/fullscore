@@ -195,6 +195,18 @@ pub struct Fixed {
     pub scale: f32,
 }
 
+/// A clef among the notes, `dx` from its column.
+pub struct SmallClef {
+    pub at: Frac,
+    pub col: usize,
+    pub glyph: char,
+    pub dx: f32,
+    pub y: f32,
+}
+
+/// How much smaller a clef is where it changes.
+pub const CLEF_CHANGE: f32 = 0.75;
+
 #[derive(Default)]
 pub struct StaffEng {
     pub chords: Vec<Chord>,
@@ -203,6 +215,8 @@ pub struct StaffEng {
     pub lead: Vec<Fixed>,
     /// A clef change for the next measure; `x` is measured back from the barline.
     pub tail: Vec<Fixed>,
+    /// Clef changes among the notes.
+    pub clefs: Vec<SmallClef>,
     /// Lines the staff has.
     pub lines: u8,
     /// Silent: centre a whole rest.
@@ -278,6 +292,7 @@ fn space_for(len: f32) -> f32 {
     3.3 * (len * 4.0).powf(0.58)
 }
 
+#[derive(Clone, Copy)]
 struct Reading<'a> {
     of: &'a Instrument,
     clef: Clef,
@@ -303,10 +318,14 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
     let half = |c: &Chord| c.at + c.dur.len() / Frac::new(2, 1);
     let mut ats: Vec<Frac> = out.iter().flat_map(|e| e.chords.iter().map(|c| c.at)).collect();
     ats.extend(out.iter().flat_map(|e| &e.chords).filter(|c| c.other.is_some()).map(half));
+    ats.extend(out.iter().flat_map(|e| &e.clefs).map(|c| c.at));
     ats.push(Frac::ZERO);
     ats.sort();
     ats.dedup();
     for e in &mut out {
+        for c in &mut e.clefs {
+            c.col = ats.binary_search(&c.at).unwrap_or(0);
+        }
         for c in &mut e.chords {
             c.col = ats.binary_search(&c.at).unwrap_or(0);
             let col = ats.binary_search(&half(c)).unwrap_or(0);
@@ -343,7 +362,8 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
     // stays valid because justification only ever widens gaps.
     let left_at = |e: &StaffEng, col: usize| {
         let here = e.chords.iter().flat_map(Chord::all).filter(|c| c.col == col);
-        here.map(|c| c.left - c.dx).reduce(f32::max)
+        let clefs = e.clefs.iter().filter(|c| c.col == col).map(|c| -c.dx);
+        here.map(|c| c.left - c.dx).chain(clefs).reduce(f32::max)
     };
     let first_left = out.iter().filter_map(|e| left_at(e, 0));
     lead += first_left.fold(0.0, f32::max);
@@ -493,10 +513,13 @@ fn tail(s: &Score, staves: &[StaffId], m: usize, out: &mut [StaffEng]) -> f32 {
     let mut width = sign;
     if m + 1 < s.measures.len() {
         for (id, e) in staves.iter().zip(out) {
+            // Nothing in a silent measure shows where its clef changes, so that waits until the end.
+            let silent = s.staff_measure(*id, m).is_silent();
+            let now = if silent { s.clef_at(*id, m) } else { s.clef_on(*id, m, s.measures[m].len()) };
             let next = s.clef_at(*id, m + 1);
-            if next != s.clef_at(*id, m) {
+            if next != now {
                 let (glyph, y) = smufl::clef(next);
-                e.tail.push(Fixed { glyph, x: sign + 2.5, y, scale: 0.75 });
+                e.tail.push(Fixed { glyph, x: sign + 2.5, y, scale: CLEF_CHANGE });
                 width = sign + 2.9;
             }
         }
@@ -511,6 +534,12 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
     let top_line = r.clef.top_line();
     let both = content.voices.iter().all(|v| !v.is_empty());
     out.full_rest = content.is_silent();
+    if !out.full_rest {
+        out.clefs.extend(s.clef_changes(id, m).iter().map(|c| {
+            let (glyph, y) = smufl::clef(c.clef);
+            SmallClef { at: c.at, col: 0, glyph, dx: 0.0, y }
+        }));
+    }
     for d in &content.directions {
         let DirectionKind::Hairpin { len, .. } = d.kind else { continue };
         let end = d.at + len;
@@ -571,6 +600,7 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
             let mut show = |side| shown.remove(&(v, i, side)).unwrap_or_default();
             let (first, other) = (show(Side::First), show(Side::Second));
             let place = (id, v, at);
+            let r = Reading { clef: s.clef_on(id, m, at), ..r };
             let mut c = chord(e, place, &r, both, None, &first);
             if !e.alternate.is_empty() {
                 // Both stems point one way, chosen for all the notes together.
@@ -602,7 +632,7 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
     if both {
         separate_voices(&mut out.chords);
     }
-    place_graces(&mut out.chords);
+    place_beside(&mut out.chords, &mut out.clefs);
     group_beams(&mut out, s.measures[m].time);
     group_tuplets(&mut out, content);
     out
@@ -617,8 +647,9 @@ enum Side {
     Grace(GraceId),
 }
 
-/// Lines up graces to the left of their note, or of what follows it, and beams them.
-fn place_graces(chords: &mut [Chord]) {
+/// Lines up graces to the left of their note, or of what follows it, and beams them. A new clef
+/// goes between: after what is written in the old one.
+fn place_beside(chords: &mut [Chord], clefs: &mut [SmallClef]) {
     const GAP: f32 = 0.3;
     // The room each instant needs to its left, before any graces after the previous note.
     let mut lefts: HashMap<Frac, f32> = HashMap::new();
@@ -627,6 +658,11 @@ fn place_graces(chords: &mut [Chord]) {
         *l = l.max(c.left);
     }
     for after in [false, true] {
+        for c in clefs.iter_mut().filter(|_| after) {
+            let l = lefts.entry(c.at).or_default();
+            *l += 0.5 + music_bounds(c.glyph).max.x * CLEF_CHANGE;
+            c.dx = -*l;
+        }
         for c in chords.iter_mut() {
             let at = if after { c.at + c.dur.len() } else { c.at };
             let mut x = -lefts.get(&at).map_or(0.0, |l| if after { l + GAP } else { *l });

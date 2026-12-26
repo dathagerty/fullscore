@@ -216,12 +216,23 @@ pub struct StaffMeasure {
     /// A clef taking effect at the start of this measure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clef: Option<Clef>,
+    /// Clefs taking effect later in the measure, in time order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clefs: Vec<ClefChange>,
     /// Each voice is either empty (silent) or its events exactly fill the measure.
     #[serde(default, skip_serializing_if = "voices_empty")]
     pub voices: [Vec<Event>; VOICES],
     /// Marks that belong to the staff at a moment, whatever is played then. In time order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub directions: Vec<Direction>,
+}
+
+/// A new clef for what starts at `at` or later.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct ClefChange {
+    /// Offset from the barline: after it, and before the end of the measure.
+    pub at: Frac,
+    pub clef: Clef,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -275,6 +286,9 @@ fn voices_empty(v: &[Vec<Event>; VOICES]) -> bool {
 }
 
 impl StaffMeasure {
+    pub fn changes_clef(&self) -> bool {
+        self.clef.is_some() || !self.clefs.is_empty()
+    }
     pub fn is_silent(&self) -> bool {
         voices_empty(&self.voices)
     }
@@ -695,16 +709,35 @@ impl Score {
         let whole: Frac = self.measures[from.0..to.0.max(from.0)].iter().map(MeasureInfo::len).sum();
         whole + to.1 - from.1
     }
-    /// The clef in force in a measure.
+    /// The clef in force at a moment, by the offset from a measure's start.
+    pub fn clef_on(&self, staff: StaffId, measure: usize, at: Frac) -> Clef {
+        let later = self.staff_measure(staff, measure).clefs.iter().rev().find(|c| c.at <= at);
+        let later = later.filter(|_| !self.parts[staff.part].instrument.is_kit());
+        later.map_or_else(|| self.clef_at(staff, measure), |c| c.clef)
+    }
+    /// The clefs that differ from the one before within a measure, after its start.
+    pub fn clef_changes(&self, staff: StaffId, measure: usize) -> Vec<ClefChange> {
+        let mut changes = self.staff_measure(staff, measure).clefs.clone();
+        if self.parts[staff.part].instrument.is_kit() {
+            changes.clear();
+        }
+        if !changes.is_empty() {
+            let mut now = self.clef_at(staff, measure);
+            changes.retain(|c| std::mem::replace(&mut now, c.clef) != c.clef);
+        }
+        changes
+    }
+    /// The clef in force at the start of a measure.
     pub fn clef_at(&self, staff: StaffId, measure: usize) -> Clef {
         let part = &self.parts[staff.part];
         if part.instrument.is_kit() {
             return Clef::Percussion;
         }
-        part.staves[staff.staff].measures[..=measure]
-            .iter()
-            .rev()
-            .find_map(|m| m.clef)
+        let measures = &part.staves[staff.staff].measures;
+        let before = || measures[..measure].iter().rev().find_map(|m| m.clefs.last().map(|c| c.clef).or(m.clef));
+        measures[measure]
+            .clef
+            .or_else(before)
             .unwrap_or(part.instrument.clefs[staff.staff])
     }
     /// The key a player reads, and the interval from sounding to written pitch.

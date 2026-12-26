@@ -6,8 +6,9 @@ use std::fmt;
 
 const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
-/// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing.
-const VERSION: u32 = 6;
+/// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing;
+/// 7 added clef changes inside a measure.
+const VERSION: u32 = 7;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -124,6 +125,10 @@ impl Score {
                         if !fine || !bounded(d.at) || d.at < Frac::ZERO || d.at >= self.measures[i].len() {
                             return Err(format!("{name}, measure {}: an impossible mark", i + 1));
                         }
+                    }
+                    let inside = |at: Frac| bounded(at) && at > Frac::ZERO && at < self.measures[i].len();
+                    if !m.clefs.iter().all(|c| inside(c.at)) || !m.clefs.is_sorted_by(|a, b| a.at < b.at) {
+                        return Err(format!("{name}, measure {}: an impossible clef change", i + 1));
                     }
                     if !m.directions.is_sorted_by_key(|d| d.at) {
                         return Err(format!("{name}, measure {}: marks out of order", i + 1));

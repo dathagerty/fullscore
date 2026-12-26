@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 6,
+  "version": 7,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -35,7 +35,7 @@ Fields at their default (empty, false, none) may be left out. Readers must refus
 Version 2 added `directions`, `tremolo` and `alternate`. Version 3 added repeats, endings and jumps to
 `measures`. Version 4 added `before` and `after` to events. Version 5 added `kit` and `lines` to
 instruments, and the `percussion` clef. Version 6 added `ornament`, `arpeggio` and `gliss` to
-events, and the last four `artics`. Older files are valid version 6 files without them.
+events, and the last four `artics`. Version 7 added `clefs` to a staff's measures. Older files are valid version 7 files without them.
 
 `style`, beside `header`, says how the score looks. Its only field is `hide_empty`: when true, printed pages leave out
 instruments that rest for a whole system, but for the first system. It changes no music, so it needed no new version:
@@ -89,7 +89,8 @@ its `program` is a General MIDI kit: 0, or 48 for an orchestra's. `lines` is 5 (
 have. The one line is where `B4` is written.
 
 Clefs are `treble`, `treble8vb`, `alto`, `tenor`, `bass` and `percussion`. A staff's measure may have a `clef`, which takes effect at its start
-and lasts until the next.
+and lasts until the next. Changes inside the measure are in `clefs`, a list in time order such as
+`[{ "at": "1/2", "clef": "tenor" }]`: `at` is the time since the barline, more than zero and less than the measure's length.
 
 `voices` holds two lists of events. An event has:
 

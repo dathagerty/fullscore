@@ -1,4 +1,4 @@
-use crate::{Clef, Direction, Event, Header, MeasureInfo, Part, Score, StaffId, StaffMeasure, Style};
+use crate::{Clef, ClefChange, Direction, Event, Header, MeasureInfo, Part, Score, StaffId, StaffMeasure, Style};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The primitive changes. Applying one yields the one that undoes it, so undo needs no
@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Clone, Debug)]
 pub enum Op {
     Voice { staff: StaffId, measure: usize, voice: usize, events: Vec<Event> },
-    Clef { staff: StaffId, measure: usize, clef: Option<Clef> },
+    /// The clef at the start of a measure, and those later in it.
+    Clefs { staff: StaffId, measure: usize, clef: Option<Clef>, clefs: Vec<ClefChange> },
     Directions { staff: StaffId, measure: usize, directions: Vec<Direction> },
     Info { measure: usize, info: MeasureInfo },
     InsertMeasures { at: usize, columns: Vec<Column> },
@@ -27,7 +28,7 @@ pub struct Column {
 
 impl Column {
     fn changes_clef(&self) -> bool {
-        self.staves.iter().flatten().any(|m| m.clef.is_some())
+        self.staves.iter().flatten().any(StaffMeasure::changes_clef)
     }
 }
 
@@ -143,10 +144,15 @@ impl Tx<'_> {
                 self.touch(measure..measure + 1);
                 Op::Voice { staff, measure, voice, events }
             }
-            Op::Clef { staff, measure, clef } => {
-                let old = std::mem::replace(&mut self.staff_measure(staff, measure).clef, clef);
+            Op::Clefs { staff, measure, clef, clefs } => {
+                let slot = self.staff_measure(staff, measure);
+                if slot.clef == clef && slot.clefs == clefs {
+                    return;
+                }
+                let clef = std::mem::replace(&mut slot.clef, clef);
+                let clefs = std::mem::replace(&mut slot.clefs, clefs);
                 self.touch(measure..n);
-                Op::Clef { staff, measure, clef: old }
+                Op::Clefs { staff, measure, clef, clefs }
             }
             Op::Directions { staff, measure, directions } => {
                 let slot = &mut self.staff_measure(staff, measure).directions;

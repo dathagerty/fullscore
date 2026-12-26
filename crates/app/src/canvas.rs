@@ -537,14 +537,14 @@ fn target(ed: &mut Editor, width: f32, p: Pt) -> Option<Target> {
     if grace {
         let (g, x) = ed.grace_place(width, place.staff, place.measure, p.x)?;
         let (layout, score) = ed.laid_out(width);
-        let (top, step) = (layout.staff_top(place.staff, place.measure)?, place.written_diatonic(score));
+        let (top, step) = (layout.staff_top(place.staff, place.measure)?, place.written_diatonic(score, g.loc.at));
         let written = ed.written_at(g.loc, Some(g.id), step);
         let pos = shown_at(ed, g.loc, place.pos, step, written);
         return Some(Target { loc: g.loc, written, at: engrave::pt(x - 0.4, top + pos as f32 / 2.0), pos, grace: Some(g) });
     }
     let loc = place.snap(layout, score, voice, dur)?;
     let (x, top) = (layout.x_of(loc.measure, loc.at)?, layout.staff_top(loc.staff, loc.measure)?);
-    let step = place.written_diatonic(score);
+    let step = place.written_diatonic(score, loc.at);
     let written = ed.written_at(loc, None, step);
     let pos = if ed.rest { place.pos } else { shown_at(ed, loc, place.pos, step, written) };
     Some(Target { loc, written, at: engrave::pt(x, top + pos as f32 / 2.0), pos, grace: None })

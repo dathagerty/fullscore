@@ -605,7 +605,8 @@ impl Tx<'_> {
         }
     }
 
-    /// Silences whole measures on the given staves, in every voice, and removes their marks.
+    /// Silences whole measures on the given staves, in every voice, and removes their marks. A clef
+    /// change among the notes moves to the next barline, so that what follows looks the same.
     pub fn clear(&mut self, staves: &[StaffId], measures: std::ops::Range<usize>) {
         for &s in staves {
             for m in measures.clone() {
@@ -613,6 +614,13 @@ impl Tx<'_> {
                     self.set_voice(s, m, v, vec![]);
                 }
                 self.set_directions(s, m, vec![]);
+                let here = self.score.staff_measure(s, m);
+                if let Some(last) = here.clefs.last().map(|c| c.clef) {
+                    self.apply(Op::Clefs { staff: s, measure: m, clef: here.clef, clefs: vec![] });
+                    if m + 1 < self.score.measures.len() && self.score.staff_measure(s, m + 1).clef.is_none() {
+                        self.set_clef_from(s, m + 1, Frac::ZERO, last);
+                    }
+                }
             }
         }
     }
@@ -672,7 +680,29 @@ impl Tx<'_> {
     }
 
     pub fn set_clef(&mut self, staff: StaffId, measure: usize, clef: Option<Clef>) {
-        self.apply(Op::Clef { staff, measure, clef });
+        let clefs = self.score.staff_measure(staff, measure).clefs.clone();
+        self.apply(Op::Clefs { staff, measure, clef, clefs });
+    }
+
+    /// Puts a clef before what starts at a moment, up to the next change. The clef that was in force
+    /// before that moment takes away a change there.
+    pub fn set_clef_from(&mut self, staff: StaffId, measure: usize, at: Frac, clef: Clef) {
+        if at.is_zero() {
+            self.set_clef(staff, measure, None);
+            if self.score.clef_at(staff, measure) != clef {
+                self.set_clef(staff, measure, Some(clef));
+            }
+            return;
+        }
+        let here = self.score.staff_measure(staff, measure);
+        let (start, mut clefs) = (here.clef, here.clefs.clone());
+        clefs.retain(|c| c.at != at);
+        let i = clefs.partition_point(|c| c.at < at);
+        let before = i.checked_sub(1).map_or_else(|| self.score.clef_at(staff, measure), |i| clefs[i].clef);
+        if before != clef {
+            clefs.insert(i, ClefChange { at, clef });
+        }
+        self.apply(Op::Clefs { staff, measure, clef: start, clefs });
     }
 
     pub fn set_header(&mut self, header: Header) {
@@ -880,17 +910,24 @@ impl Tx<'_> {
         let mut columns: Vec<Column> = infos.into_iter().map(|i| self.silent_column(i)).collect();
 
         for id in self.score.staff_ids().collect::<Vec<_>>() {
-            for (m, column) in columns.iter_mut().enumerate().take(end - from) {
-                column.staves[id.part][id.staff].clef = self.score.staff_measure(id, from + m).clef;
-            }
-            // Marks keep their moment, whichever measure that now falls in.
+            // Marks and clefs keep their moment, whichever measure that now falls in.
             let mut before = Frac::ZERO;
             for m in from..end {
-                for d in &self.score.staff_measure(id, m).directions {
-                    let now = before + d.at;
+                let place = |at: Frac| {
+                    let now = before + at;
                     let start = now.floor_to(time.len());
-                    let i = (start / time.len()).num() as usize;
-                    columns[i].staves[id.part][id.staff].directions.push(Direction { at: now - start, kind: d.kind.clone() });
+                    ((start / time.len()).num() as usize, now - start)
+                };
+                let old = self.score.staff_measure(id, m);
+                for d in &old.directions {
+                    let (i, at) = place(d.at);
+                    columns[i].staves[id.part][id.staff].directions.push(Direction { at, kind: d.kind.clone() });
+                }
+                let first = old.clef.map(|clef| ClefChange { at: Frac::ZERO, clef });
+                for c in first.iter().chain(&old.clefs) {
+                    let (i, at) = place(c.at);
+                    let new = &mut columns[i].staves[id.part][id.staff];
+                    if at.is_zero() { new.clef = Some(c.clef) } else { new.clefs.push(ClefChange { at, ..*c }) }
                 }
                 before += self.score.measures[m].len();
             }
