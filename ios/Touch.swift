@@ -8,6 +8,7 @@ final class Touch: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
+        app.launchEnvironment["FULLSCORE_TRACE"] = name
         app.launch()
     }
 

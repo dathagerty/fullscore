@@ -16,6 +16,7 @@ use objc2_ui_kit::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
+use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -110,6 +111,27 @@ pub fn keep_clear(ctx: &Context, input: &mut RawInput) {
         TURNING.set(Some(Instant::now() + Duration::from_secs(1)));
     }
     input.safe_area_insets = Some(now);
+    let v = VIEW.with_borrow(|v| v.as_ref().map(|v| (v.frame(), v.safeAreaInsets())));
+    let menu = eframe::egui::Popup::is_any_open(ctx);
+    trace(format!("rect {:?} window {:?} edges {now:?} view {v:?} menu {menu}", input.screen_rect, window.frame()));
+    for e in &input.events {
+        trace(format!("event {e:?}"));
+    }
+}
+
+/// For tests on simulated devices: notes down what iOS says and what comes of it.
+fn trace(what: String) {
+    thread_local!(static LAST: RefCell<(String, Option<Instant>)> = const { RefCell::new((String::new(), None)) });
+    let Some(path) = std::env::var_os("FULLSCORE_TRACE").and(std::env::home_dir()).map(|h| h.join("Library/trace.txt")) else { return };
+    LAST.with_borrow_mut(|(last, begun)| {
+        if *last != what {
+            let t = begun.get_or_insert_with(Instant::now).elapsed().as_millis();
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(path) {
+                let _ = writeln!(f, "{t:6} {what}");
+            }
+            *last = what;
+        }
+    });
 }
 
 /// Goes on drawing while the screen turns, as nothing tells when its edges have changed. To be
