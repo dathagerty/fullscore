@@ -97,6 +97,8 @@ fn ensemble(i: usize) -> Vec<Instrument> {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::install(&cc.egui_ctx);
+        #[cfg(target_os = "ios")]
+        cc.egui_ctx.add_plugin(crate::reach::Reach);
         // A two-finger pinch belongs to the score; shortcuts must not zoom the whole interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let saved = cc.storage.and_then(|s| s.get_string(SAVED)).and_then(|t| from_json(&t).ok());
