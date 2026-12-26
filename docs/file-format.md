@@ -41,7 +41,8 @@ staff's `directions`, and `n`, `pppp`, `ffff`, `sfp`, `sffz`, `fz`, `rf` and `rf
 and `mix` to a part. Version 11 allows more than two `voices`; it leaves out empty ones at the end, where older files always
 have two. Version 12 added
 `chord` to `directions`. Version 13 added `tempos` and
-`turn` to `measures`, `turn` to a staff's measures, and `pages`. Older files are valid version 13 files.
+`turn` to `measures`, `turn` to a staff's measures, `octave`
+to `directions`, and `pages`. Older files are valid version 13 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -164,3 +165,4 @@ fraction of a whole note. Each has one of:
 | `chord` | A chord symbol such as `"F#m7/C#"`: the root, what is written after it, and after a stroke the bass. Like notes, it is kept as it sounds. |
 | `expression` | Words such as `"dolce"`, written in italics below the staff. |
 | `hairpin` | `shape` is `crescendo` or `diminuendo`; `len` is how long it lasts, as a fraction of a whole note, and may cross into later measures. |
+| `octave` | An octave line: `octaves` is how many octaves higher than written its notes sound, one of 1 (8va), -1 (8vb), 2 (15ma) and -2 (15mb); `len` is how long it lasts, as for a hairpin. It covers the notes that start in that time. Their pitches are as they sound, as always. |

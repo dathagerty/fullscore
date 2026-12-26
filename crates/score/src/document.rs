@@ -1,4 +1,4 @@
-use crate::{Pages, Turn, 
+use crate::{DirectionKind, Pages, Turn, 
     Clef, ClefChange, Direction, Event, Header, Instrument, InstrumentChange, MeasureInfo, Mix, Part, Score, StaffId,
     StaffMeasure, Style,
 };
@@ -37,7 +37,7 @@ pub struct Column {
 impl Column {
     /// Whether what follows is read differently for it.
     fn governs(&self) -> bool {
-        !self.changes.is_empty() || self.staves.iter().flatten().any(StaffMeasure::changes_clef)
+        !self.changes.is_empty() || self.staves.iter().flatten().any(|m| m.changes_clef() || m.octave_lines().next().is_some())
     }
 }
 
@@ -182,7 +182,9 @@ impl Tx<'_> {
                     return;
                 }
                 let directions = std::mem::replace(slot, directions);
-                self.touch(measure..measure + 1);
+                let now = self.score.staff_measure(staff, measure).octave_lines();
+                let same = now.eq(directions.iter().filter(|d| matches!(d.kind, DirectionKind::Octave { .. })));
+                self.touch(measure..if same { measure + 1 } else { n });
                 Op::Directions { staff, measure, directions }
             }
             Op::Info { measure, info } => {
@@ -227,7 +229,7 @@ impl Tx<'_> {
                         }
                     }
                 }
-                // A change of clef or instrument governs everything after it.
+                // A change of clef or instrument, or an octave line, governs everything after it.
                 if governs {
                     self.touch(at..n + count);
                 }

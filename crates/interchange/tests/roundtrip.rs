@@ -999,3 +999,20 @@ fn words_about_the_speed_are_for_everyone_and_last_until_the_next() {
     assert!(got[3].is_empty());
     assert!(i.score.parts.iter().flat_map(|p| &p.staves[0].measures).all(|m| m.directions.is_empty()));
 }
+
+#[test]
+fn octave_lines_keep_the_notes_that_sound() {
+    let shift = |t: &str| format!("<direction><direction-type><octave-shift {t}/></direction-type></direction>");
+    let one = [note("C", 4, "half", ""), shift("type=\"down\" size=\"8\""), note("D", 4, "half", "")];
+    let two = [note("E", 4, "half", ""), shift("type=\"stop\" size=\"8\""), shift("type=\"up\" size=\"15\""), note("F", 4, "half", ""), shift("type=\"stop\" size=\"15\"")];
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{}</measure><measure number=\"2\">{}</measure>", one.concat(), two.concat())).as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let id = StaffId { part: 0, staff: 0 };
+    let on = |s: &Score| [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(m, h)| s.octave_on(id, m, Frac::new(h, 2)));
+    assert_eq!(on(&i.score), [0, 1, 1, -2]);
+    let xml = to_musicxml(&i.score);
+    assert_eq!(xml.matches("<octave-shift type=\"down\" size=\"8\"").count(), 1);
+    assert_eq!(xml.matches("<octave-shift type=\"up\" size=\"15\"").count(), 1);
+    let again = from_musicxml(xml.as_bytes()).unwrap().score;
+    assert_eq!(again.parts[0].staves, i.score.parts[0].staves);
+}

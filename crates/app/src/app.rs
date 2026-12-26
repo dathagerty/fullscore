@@ -726,10 +726,10 @@ impl App {
             if tool(ui, "⏷", false, any).on_hover_text("Down a step").clicked() {
                 self.ed.step(-1);
             }
-            if tool(ui, "8va", false, any).on_hover_text("Up an octave").clicked() {
+            if tool(ui, "Oct ⏶", false, any).on_hover_text("Up an octave").clicked() {
                 self.ed.octave(1);
             }
-            if tool(ui, "8vb", false, any).on_hover_text("Down an octave").clicked() {
+            if tool(ui, "Oct ⏷", false, any).on_hover_text("Down an octave").clicked() {
                 self.ed.octave(-1);
             }
             ui.separator();
@@ -900,6 +900,19 @@ impl App {
         if ui.add_enabled(self.ed.chord_place().is_some(), Button::new("Chord symbols…")).on_hover_text("Over the staff (Ctrl+K)").clicked() {
             self.chord_symbols();
             ui.close();
+        }
+        if !self.ed.on_kit() {
+            let now = self.ed.octave_selected();
+            ui.label(RichText::new("Octave lines").small().color(theme::FAINT));
+            ui.horizontal_wrapped(|ui| {
+                for o in OCTAVES {
+                    let way = format!("{} octave{} {} than written. The notes sound the same as before.", o.abs(), if o.abs() > 1 { "s" } else { "" }, if o > 0 { "higher" } else { "lower" });
+                    if tool(ui, octave_name(o), now == Some(o), true).on_hover_text(way).clicked() {
+                        self.ed.octave_line(o);
+                        ui.close();
+                    }
+                }
+            });
         }
         let words = self.ed.selected_words().cloned();
         if ui.button(if words.is_some() { "Edit words…" } else { "Your own words…" }).clicked() {

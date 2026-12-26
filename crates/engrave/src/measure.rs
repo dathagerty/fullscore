@@ -322,11 +322,13 @@ struct Reading<'a> {
     clef: Clef,
     key: Key,
     to_written: Interval,
+    /// How many octaves lower than they are read for the staff notes stand, under an octave line.
+    octaves: i8,
 }
 
 fn reading(s: &Score, id: StaffId, m: usize, concert: bool) -> Reading<'_> {
     let (key, to_written) = s.written_key(id.part, m, concert);
-    Reading { of: s.parts[id.part].at(m), clef: s.clef_at(id, m), key, to_written }
+    Reading { of: s.parts[id.part].at(m), clef: s.clef_at(id, m), key, to_written, octaves: 0 }
 }
 
 pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool) -> MeasureEng {
@@ -619,14 +621,15 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
     }
 
     // Accidentals depend on order of sounding across voices.
-    let mut order: Vec<(Moment, usize, usize, Side)> = Vec::new();
+    let lines = s.octaves(id, m);
+    let mut order: Vec<(Moment, usize, usize, Side, Frac)> = Vec::new();
     for (v, events) in content.voices.iter().enumerate() {
         for (i, (at, e)) in with_onsets(events).enumerate() {
-            order.push((e.moment(at, None), v, i, Side::First));
+            order.push((e.moment(at, None), v, i, Side::First, at));
             if !e.alternate.is_empty() {
-                order.push((e.moment(at + e.dur.len() / Frac::new(2, 1), None), v, i, Side::Second));
+                order.push((e.moment(at + e.dur.len() / Frac::new(2, 1), None), v, i, Side::Second, at));
             }
-            order.extend(e.all_graces().map(|(id, _)| (e.moment(at, Some(id)), v, i, Side::Grace(id))));
+            order.extend(e.all_graces().map(|(id, _)| (e.moment(at, Some(id)), v, i, Side::Grace(id), at)));
         }
     }
     order.sort();
@@ -638,7 +641,8 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
             .map(|e| e.notes.iter().filter(|n| n.tie).map(|n| n.pitch).collect())
             .unwrap_or_default()
     };
-    for &(_, v, i, side) in &order {
+    for &(_, v, i, side, at) in &order {
+        let octaves = in_octaves(&lines, at);
         let e = &content.voices[v][i];
         let tied_in: Vec<Pitch> = if i == 0 && side == Side::First { tied_before(v) } else { vec![] };
         let pitches: Vec<Pitch> = match side {
@@ -647,7 +651,7 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
             Side::Grace(id) => e.grace(id).map(|g| g.pitches.clone()).unwrap_or_default(),
         };
         for pitch in pitches {
-            let p = pitch.transpose(r.to_written);
+            let p = down(pitch.transpose(r.to_written), octaves);
             let d = p.diatonic();
             let current = state.get(&d).copied().unwrap_or_else(|| r.key.alter(p.step));
             let from_tie = tied_in.contains(&pitch);
@@ -665,7 +669,7 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
             let mut show = |side| shown.remove(&(v, i, side)).unwrap_or_default();
             let (first, other) = (show(Side::First), show(Side::Second));
             let place = (id, v, at);
-            let r = Reading { clef: s.clef_on(id, m, at), ..r };
+            let r = Reading { clef: s.clef_on(id, m, at), octaves: in_octaves(&lines, at), ..r };
             let mut c = chord(e, place, &r, among, None, &first);
             if !e.alternate.is_empty() {
                 // Both stems point one way, chosen for all the notes together.
@@ -701,6 +705,10 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
     group_beams(&mut out, content, s.measures[m].time);
     group_tuplets(&mut out, content);
     out
+}
+
+fn down(p: Pitch, octaves: i8) -> Pitch {
+    Pitch { octave: p.octave - octaves, ..p }
 }
 
 /// The notes of an event that share a stem.
@@ -833,7 +841,7 @@ fn chord(
     let mut notes: Vec<(i32, Pitch, bool)> = e
         .notes
         .iter()
-        .map(|n| (top_line - n.pitch.transpose(r.to_written).diatonic(), n.pitch, n.tie))
+        .map(|n| (top_line - down(n.pitch.transpose(r.to_written), r.octaves).diatonic(), n.pitch, n.tie))
         .collect();
     notes.sort_by_key(|n| n.0);
     let (hi, lo) = (notes[0].0, notes[notes.len() - 1].0);

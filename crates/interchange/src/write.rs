@@ -77,9 +77,9 @@ pub fn to_musicxml(s: &Score) -> String {
     let lengths = s.parts.iter().flat_map(|p| &p.staves).flat_map(|s| &s.measures).flat_map(|m| m.voices.iter().flatten());
     let half = |e: &Event| if e.alternate.is_empty() { 1 } else { 2 };
     let events = lengths.map(|e| e.dur.len().den() * half(e));
-    let hairpins: Vec<Hair> = hairpins(s);
+    let lines = lines(s);
     let marks = s.parts.iter().flat_map(|p| &p.staves).flat_map(|s| &s.measures).flat_map(|m| &m.directions).map(|d| d.at.den());
-    let ends = hairpins.iter().map(|h| h.to.1.den());
+    let ends = lines.iter().map(|h| h.to.1.den());
     let clefs = s.parts.iter().flat_map(|p| &p.staves).flat_map(|s| &s.measures).flat_map(|m| &m.clefs).map(|c| c.at.den());
     // Marks off a very fine grid are nudged onto it.
     let grid = |a, b| Some(lcm(a, b)).filter(|n| *n <= 1 << 24).unwrap_or(a);
@@ -90,7 +90,7 @@ pub fn to_musicxml(s: &Score) -> String {
     for (i, p) in s.parts.iter().enumerate() {
         x.open(&format!("part id=\"P{}\"", i + 1));
         for m in 0..s.measures.len() {
-            measure(s, i, p, m, whole, &hairpins, &mut x);
+            measure(s, i, p, m, whole, &lines, &mut x);
         }
         x.close("part");
     }
@@ -98,20 +98,21 @@ pub fn to_musicxml(s: &Score) -> String {
     x.out
 }
 
+/// A hairpin or octave line.
 struct Hair {
     staff: StaffId,
     from: (usize, Frac),
     to: (usize, Frac),
-    shape: Hairpin,
+    kind: DirectionKind,
 }
 
-fn hairpins(s: &Score) -> Vec<Hair> {
+fn lines(s: &Score) -> Vec<Hair> {
     let mut out = Vec::new();
     for staff in s.staff_ids() {
         for m in 0..s.measures.len() {
             for d in &s.staff_measure(staff, m).directions {
-                if let DirectionKind::Hairpin { shape, len } = d.kind {
-                    out.push(Hair { staff, from: (m, d.at), to: s.later((m, d.at), len), shape });
+                if let Some(len) = d.kind.len() {
+                    out.push(Hair { staff, from: (m, d.at), to: s.later((m, d.at), len), kind: d.kind.clone() });
                 }
             }
         }
@@ -120,20 +121,27 @@ fn hairpins(s: &Score) -> Vec<Hair> {
 }
 
 /// What is printed by a staff's marks in one measure: when, and the element that says it, in
-/// order, with the ends of hairpins before the starts of others.
+/// order, with the ends of lines before the starts of others.
 /// Chord symbols have elements of their own, and here no placement.
-fn staff_marks(s: &Score, id: StaffId, m: usize, hairpins: &[Hair]) -> Vec<(Frac, &'static str, String)> {
+fn staff_marks(s: &Score, id: StaffId, m: usize, lines: &[Hair]) -> Vec<(Frac, &'static str, String)> {
     let number = id.staff + 1;
     let mut out = Vec::new();
-    for h in hairpins.iter().filter(|h| h.staff == id && h.to.0 == m) {
-        out.push((h.to.1, "below", format!("<wedge type=\"stop\" number=\"{number}\"/>")));
+    for h in lines.iter().filter(|h| h.staff == id && h.to.0 == m) {
+        out.push(match h.kind {
+            DirectionKind::Octave { octaves, .. } => (h.to.1, side(octaves), format!("<octave-shift type=\"stop\" size=\"{}\" number=\"{number}\"/>", size(octaves))),
+            _ => (h.to.1, "below", format!("<wedge type=\"stop\" number=\"{number}\"/>")),
+        });
     }
-    for h in hairpins.iter().filter(|h| h.staff == id && h.from.0 == m) {
-        let kind = match h.shape {
-            Hairpin::Crescendo => "crescendo",
-            Hairpin::Diminuendo => "diminuendo",
-        };
-        out.push((h.from.1, "below", format!("<wedge type=\"{kind}\" number=\"{number}\"/>")));
+    for h in lines.iter().filter(|h| h.staff == id && h.from.0 == m) {
+        out.push(match h.kind {
+            // Which way the notes are moved from where they sound.
+            DirectionKind::Octave { octaves, .. } => {
+                let way = if octaves > 0 { "down" } else { "up" };
+                (h.from.1, side(octaves), format!("<octave-shift type=\"{way}\" size=\"{}\" number=\"{number}\"/>", size(octaves)))
+            }
+            DirectionKind::Hairpin { shape: Hairpin::Crescendo, .. } => (h.from.1, "below", format!("<wedge type=\"crescendo\" number=\"{number}\"/>")),
+            _ => (h.from.1, "below", format!("<wedge type=\"diminuendo\" number=\"{number}\"/>")),
+        });
     }
     for d in &s.staff_measure(id, m).directions {
         match &d.kind {
@@ -143,11 +151,20 @@ fn staff_marks(s: &Score, id: StaffId, m: usize, hairpins: &[Hair]) -> Vec<(Frac
                 out.push((d.at, "below", format!("<words font-style=\"italic\">{}</words>", escape(t))));
             }
             DirectionKind::Chord(h) => out.push((d.at, "", harmony(&h.transpose(s.written_key(id.part, m, false).1)))),
-            DirectionKind::Hairpin { .. } => {}
+            DirectionKind::Hairpin { .. } | DirectionKind::Octave { .. } => {}
         }
     }
     out.sort_by_key(|d| d.0);
     out
+}
+
+/// Where an octave line stands, and how it is measured in steps.
+fn side(octaves: i8) -> &'static str {
+    if octaves > 0 { "above" } else { "below" }
+}
+
+fn size(octaves: i8) -> i8 {
+    octaves.abs() * 7 + 1
 }
 
 /// What is inside a `harmony` element.
@@ -238,7 +255,7 @@ fn clef(c: Clef, staff: Option<usize>, x: &mut Xml) {
     x.close("clef");
 }
 
-fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[Hair], x: &mut Xml) {
+fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair], x: &mut Xml) {
     let info = &s.measures[m];
     let units = |f: Frac| f.num() * whole / f.den();
     let implicit = if info.actual.is_some() { " implicit=\"yes\"" } else { "" };
@@ -357,7 +374,7 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
             let voice = id.staff * VOICES + v + 1;
             let staff = several.then_some(id.staff + 1);
             // Marks go with the first voice, each before the note it falls on or in.
-            let mut marks = if v == 0 { staff_marks(s, *id, m, hairpins) } else { vec![] }.into_iter().peekable();
+            let mut marks = if v == 0 { staff_marks(s, *id, m, lines) } else { vec![] }.into_iter().peekable();
             let mut mark_until = |from: Frac, to: Frac, x: &mut Xml| {
                 while let Some((at, placement, what)) = marks.next_if(|k| k.0 < to || to == from) {
                     let chord = placement.is_empty();

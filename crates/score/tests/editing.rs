@@ -273,6 +273,7 @@ fn marks(doc: &Document) -> Vec<String> {
         DirectionKind::Hairpin { len, .. } => format!("{m}:{} < {len}", d.at),
         DirectionKind::Technique(t) | DirectionKind::Expression(t) => format!("{m}:{} {t}", d.at),
         DirectionKind::Chord(h) => format!("{m}:{} {h}", d.at),
+        DirectionKind::Octave { octaves, len } => format!("{m}:{} {octaves} {len}", d.at),
     };
     (0..s.measures.len())
         .flat_map(|m| s.staff_measure(V1, m).directions.iter().map(move |d| show(m, d)))
@@ -1243,4 +1244,37 @@ fn page_breaks_stay_with_their_measures() {
         doc.undo();
     }
     assert_eq!(*doc.score(), before);
+}
+
+#[test]
+fn an_octave_line_changes_where_notes_are_written_and_not_how_they_sound() {
+    let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap()], 4, TimeSig::new(4, 4), Key::new(0)));
+    let id = StaffId { part: 0, staff: 0 };
+    let line = |octaves, len| DirectionKind::Octave { octaves, len };
+    let half = Frac::new(1, 2);
+    doc.edit(|t| t.add_direction(id, 0, Direction { at: half, kind: line(1, Frac::new(3, 2)) }));
+    let on = |d: &Document, m, n, of| d.score().octave_on(id, m, Frac::new(n, of));
+    assert_eq!([on(&doc, 0, 1, 4), on(&doc, 0, 1, 2), on(&doc, 1, 3, 4), on(&doc, 2, 0, 1)], [0, 1, 1, 0]);
+    // It grows with what is put into it, and takes the place of another it would overlap.
+    doc.edit(|t| t.insert_measures(1, 1));
+    assert_eq!([on(&doc, 1, 3, 4), on(&doc, 2, 3, 4), on(&doc, 3, 0, 1)], [1, 1, 0]);
+    let hairpin = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::ONE };
+    doc.edit(|t| {
+        t.add_direction(id, 1, Direction { at: Frac::ZERO, kind: hairpin });
+        t.add_direction(id, 1, Direction { at: Frac::ZERO, kind: line(-2, Frac::ONE) });
+    });
+    assert_eq!([on(&doc, 0, 1, 2), on(&doc, 1, 0, 1), on(&doc, 2, 0, 1)], [0, -2, 0]);
+    assert_eq!(doc.score().staff_measure(id, 1).directions.len(), 2);
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+    // An accidental counts for its line of the staff, whichever octave that is.
+    let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap()], 1, TimeSig::new(4, 4), Key::new(0)));
+    let quarter = Dur::new(Base::Quarter);
+    let loc = |n| Loc { staff: id, measure: 0, voice: 0, at: Frac::new(n, 4) };
+    doc.edit(|t| {
+        t.add_direction(id, 0, Direction { at: half, kind: line(1, half) });
+        t.enter(loc(0), quarter, &["F#5".parse().unwrap()]);
+    });
+    let f = |n: &str| n.parse::<Pitch>().unwrap().diatonic();
+    let implied = |n, at| doc.score().implied_alter(loc(n), None, f(at), true);
+    assert_eq!([implied(1, "F5"), implied(1, "F6"), implied(2, "F5"), implied(2, "F6")], [1, 0, 0, 1]);
 }

@@ -1171,3 +1171,40 @@ fn lines_and_pages_end_where_they_are_told_to() {
     assert_eq!(place(&full(&doc), Flow::Continuous).1, 0);
     assert_eq!(place(&one(1), Flow::Wrapped { width: 60.0 }).1, 0);
 }
+
+#[test]
+fn an_octave_line_brings_high_notes_down_onto_the_staff() {
+    let id = StaffId { part: 0, staff: 0 };
+    let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap()], 30, TimeSig::new(4, 4), Key::new(0)));
+    doc.edit(|t| {
+        for m in 0..30 {
+            let loc = Loc { staff: id, measure: m, voice: 0, at: Frac::ZERO };
+            t.enter(loc, Dur::new(Base::Whole), &["C7".parse().unwrap()]);
+        }
+    });
+    let flow = Flow::Wrapped { width: 60.0 };
+    let mut engraver = Engraver::default();
+    let heights = |doc: &Document, engraver: &mut Engraver| -> Vec<f32> {
+        let l = engraver.layout(doc, &full(doc), flow);
+        (0..30).map(|m| {
+            let loc = Loc { staff: id, measure: m, voice: 0, at: Frac::ZERO };
+            l.position(Elem::new(loc, Some("C7".parse().unwrap()))).unwrap().y - l.staff_top(id, m).unwrap()
+        }).collect()
+    };
+    let before = heights(&doc, &mut engraver);
+    let kind = DirectionKind::Octave { octaves: 1, len: Frac::new(20, 1) };
+    doc.edit(|t| t.add_direction(id, 2, Direction { at: Frac::ZERO, kind }));
+    // Measures laid out before are not used again where the line changes them.
+    let after = heights(&doc, &mut engraver);
+    let moved: Vec<usize> = (0..30).filter(|m| after[*m] == before[*m] + 3.5).collect();
+    assert_eq!(moved, (2..22).collect::<Vec<_>>());
+    assert!((0..30).all(|m| moved.contains(&m) || after[m] == before[m]));
+    let l = engraver.layout(&doc, &full(&doc), flow);
+    // A point there means the note that sounds.
+    let at = l.position(Elem::new(Loc { staff: id, measure: 5, voice: 0, at: Frac::ZERO }, Some("C7".parse().unwrap()))).unwrap();
+    assert_eq!(l.locate(at).unwrap().written_diatonic(doc.score(), Frac::ZERO), "C7".parse::<Pitch>().unwrap().diatonic());
+    // Said again on each system it goes on in, in brackets.
+    let glyphs = |c: char| l.draw(doc.score(), Rect::EVERYTHING).items.iter().filter(|i| matches!(i.shape, Shape::Glyph { ch, .. } if ch == c)).count();
+    assert!(glyphs('\u{E511}') > 2);
+    assert_eq!(glyphs('\u{E51A}'), glyphs('\u{E511}') - 1);
+}

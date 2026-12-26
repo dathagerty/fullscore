@@ -174,6 +174,8 @@ struct Marks {
     dynamics: Vec<Loud>,
     /// Hairpins begun and not ended, with the file's number for each, latest last.
     wedges: Vec<(String, (usize, Frac, usize, Hairpin))>,
+    /// Octave lines, likewise, with how many octaves higher they say to play.
+    shifts: Vec<(String, (usize, Frac, usize, i8))>,
     /// Dashes after words about the speed, not ended yet: the file's number, and where they start.
     dashes: Vec<(String, Moment)>,
     /// Where the last note under a trill ends, in each voice of a staff.
@@ -643,6 +645,7 @@ impl<'a> Reader<'a> {
         let slurs = self.attach_graces(slurs, &mut bars);
         self.keep_slurs(slurs, &mut bars);
         marks.wedges.iter().for_each(|_| self.lose("hairpins without an end"));
+        marks.shifts.iter().for_each(|_| self.lose("octave lines without an end (the notes are at true pitch)"));
         self.voices(part, bars, marks.dynamics, score);
         // Words that only say what is shown for every change of instrument.
         let Part { changes, staves, .. } = &mut score.parts[part];
@@ -1149,7 +1152,25 @@ impl<'a> Reader<'a> {
                     }
                 }
                 "pedal" if d.attribute("type") == Some("start") => self.lose("pedal marks"),
-                "octave-shift" if d.attribute("type") != Some("stop") => self.lose("octave lines (the notes are at true pitch)"),
+                "octave-shift" => {
+                    let key = d.attribute("number").unwrap_or("1").to_string();
+                    let far = if d.attribute("size").is_some_and(|s| s != "8") { 2 } else { 1 };
+                    let octaves = match d.attribute("type") {
+                        Some("down") => far,
+                        Some("up") => -far,
+                        Some("stop") => 0,
+                        _ => continue,
+                    };
+                    if octaves != 0 {
+                        marks.shifts.push((key, (m, moment, staff, octaves)));
+                        continue;
+                    }
+                    let open = marks.shifts.iter().rposition(|(k, w)| *k == key && (w.0, w.1) < (m, moment));
+                    match open.map(|i| marks.shifts.remove(i).1) {
+                        Some(from) => self.octave_line(from, (m, moment), part, score),
+                        None => self.lose("octave lines without a start (the notes are at true pitch)"),
+                    }
+                }
                 "segno" => self.signs.segno(moment, m, score),
                 "coda" => coda = true,
                 "dashes" => {
@@ -1265,7 +1286,7 @@ impl<'a> Reader<'a> {
         let from = (m, at);
         // One hairpin at a time on a staff: where two overlap, the later cuts the earlier short.
         let mut to = to;
-        for id in score.hairpins_during(staff, from, score.between(from, to)).into_iter().rev() {
+        for id in score.lines_during(staff, from, &DirectionKind::Hairpin { shape, len: score.between(from, to) }).into_iter().rev() {
             let Some(old) = score.direction(id).cloned() else { continue };
             let DirectionKind::Hairpin { shape: other, len } = old.kind else { continue };
             let start = (id.measure, old.at);
@@ -1288,6 +1309,20 @@ impl<'a> Reader<'a> {
         let len = tidy(score.between(from, to));
         if len > Frac::ZERO {
             self.mark(from, staff, DirectionKind::Hairpin { shape, len }, score);
+        }
+    }
+
+    fn octave_line(&mut self, (m, at, staff, octaves): (usize, Frac, usize, i8), to: Moment, part: usize, score: &mut Score) {
+        let (staff, from) = (StaffId { part, staff }, (m, at));
+        let kind = DirectionKind::Octave { octaves, len: tidy(score.between(from, to)) };
+        if score.parts[part].at(m).is_kit() || kind.len() <= Some(Frac::ZERO) {
+            return;
+        }
+        match score.lines_during(staff, from, &kind)[..] {
+            [] => self.mark(from, staff, kind, score),
+            // The same one again, written for another voice.
+            [id] if score.direction(id).is_some_and(|d| (id.measure, d.at) == from && d.kind == kind) => {}
+            _ => self.lose("overlapping octave lines (the notes are at true pitch)"),
         }
     }
 

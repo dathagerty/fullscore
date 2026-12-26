@@ -636,9 +636,10 @@ pub struct Place {
 }
 
 impl Place {
-    /// The written staff step here, given the clef at some moment in the measure.
+    /// The written staff step here, given the clef at some moment in the measure. Under an octave
+    /// line, that is as if there were none.
     pub fn written_diatonic(&self, score: &Score, at: Frac) -> i32 {
-        score.clef_on(self.staff, self.measure, at).top_line() - self.pos
+        score.clef_on(self.staff, self.measure, at).top_line() - self.pos + 7 * i32::from(score.octave_on(self.staff, self.measure, at))
     }
     /// The instant nearest the point at which a note of this length could be written.
     pub fn snap(&self, layout: &Layout, score: &Score, voice: usize, dur: Dur) -> Option<Loc> {

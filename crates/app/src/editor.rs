@@ -496,7 +496,8 @@ impl Editor {
 
     fn lettered(&self, loc: Loc, grace: Option<GraceId>, step: Step) -> Pitch {
         let near = self.last.map_or_else(
-            || self.score().clef_on(loc.staff, loc.measure, loc.at).top_line() - 4,
+            || self.score().clef_on(loc.staff, loc.measure, loc.at).top_line() - 4
+                + 7 * i32::from(self.score().octave_on(loc.staff, loc.measure, loc.at)),
             Pitch::diatonic,
         );
         let up = (step as i32 - near).rem_euclid(7);
@@ -1208,10 +1209,37 @@ impl Editor {
     /// Puts a hairpin under the selection, or takes away the one that is there. A selected
     /// hairpin changes shape.
     pub fn hairpin(&mut self, shape: Hairpin) {
+        self.line(|len| DirectionKind::Hairpin { shape, len });
+    }
+
+    /// Writes the selection so many octaves lower than it sounds, under a line that says so, or
+    /// takes that line away. A selected octave line changes.
+    pub fn octave_line(&mut self, octaves: i8) {
+        self.line(|len| DirectionKind::Octave { octaves, len });
+    }
+
+    /// What the octave line that is selected says, or the one over the first selected note.
+    pub fn octave_selected(&self) -> Option<i8> {
         if let Selection::Direction(id) = self.selection {
-            if let Some(DirectionKind::Hairpin { len, .. }) = self.score().direction(id).map(|d| &d.kind) {
-                let len = *len;
-                self.edit(|t| t.set_direction(id, DirectionKind::Hairpin { shape, len }));
+            return match self.score().direction(id)?.kind {
+                DirectionKind::Octave { octaves, .. } => Some(octaves),
+                _ => None,
+            };
+        }
+        let first = *self.events().first()?;
+        Some(self.score().octave_on(first.staff, first.measure, first.at)).filter(|o| *o != 0)
+    }
+
+    /// Puts a line of some kind at the selection, or takes away the one that is there.
+    fn line(&mut self, kind: impl Fn(Frac) -> DirectionKind) {
+        if let Selection::Direction(id) = self.selection {
+            let Some(old) = self.score().direction(id).map(|d| d.kind.clone()) else { return };
+            if let Some(new) = old.len().map(&kind).filter(|k| k.is_like(&old)) {
+                if new == old {
+                    self.edit(|t| t.remove_direction(id));
+                } else {
+                    self.edit(|t| t.set_direction(id, new));
+                }
             }
             return;
         }
@@ -1220,7 +1248,7 @@ impl Editor {
             .into_iter()
             .map(|(staff, from, to)| {
                 let len = self.score().between(from, to);
-                (staff, from.0, Direction { at: from.1, kind: DirectionKind::Hairpin { shape, len } })
+                (staff, from.0, Direction { at: from.1, kind: kind(len) })
             })
             .collect();
         let place = |s: &Score, (staff, measure, d): &(StaffId, usize, Direction)| {

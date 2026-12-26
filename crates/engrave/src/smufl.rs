@@ -154,6 +154,17 @@ pub fn ornament(o: OrnamentKind) -> char {
     }
 }
 /// One wave of the line after a trill, and how far the next is from it.
+/// The numeral and letters that start an octave line, in brackets where it goes on from the line before.
+pub fn octave(octaves: i8, again: bool) -> Vec<char> {
+    let sign = match octaves {
+        2.. => '\u{E515}',
+        0..2 => '\u{E511}',
+        -1 => '\u{E51C}',
+        _ => '\u{E51D}',
+    };
+    if again { vec!['\u{E51A}', sign, '\u{E51B}'] } else { vec![sign] }
+}
+
 pub const WAVE: char = '\u{EAA4}';
 pub const WAVE_STEP: f32 = 0.95;
 /// Size of accidentals on ornaments.

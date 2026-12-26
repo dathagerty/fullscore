@@ -24,6 +24,9 @@ pub enum Sign {
     Chord(String),
     /// Half the opening at the left and right ends.
     Hairpin(f32, f32),
+    /// How many octaves higher to play, whether that was said on the line before, and whether it
+    /// ends here.
+    Octave { octaves: i8, again: bool, ends: bool },
     Ornament(Ornate),
     Breath,
     /// Words sung to the note at a place, in a verse.
@@ -62,12 +65,23 @@ pub struct Mark {
     pub id: Option<DirectionId>,
 }
 
+/// Room for the numeral of an octave line.
+pub fn octave_width(octaves: i8, again: bool) -> f32 {
+    smufl::octave(octaves, again).into_iter().map(|c| music_bounds(c).max.x + 0.1).sum()
+}
+
+/// How far that numeral reaches over its baseline.
+pub fn octave_height(octaves: i8) -> f32 {
+    smufl::octave(octaves, false).into_iter().map(|c| -music_bounds(c).min.y).fold(0.0, f32::max)
+}
+
 impl Mark {
     fn overlaps(&self, o: &Mark) -> bool {
         self.x0 < o.x1 + GAP * 0.5 && o.x0 < self.x1 + GAP * 0.5
     }
     pub fn top(&self) -> f32 {
         match self.sign {
+            Sign::Octave { octaves, .. } => self.y - octave_height(octaves),
             Sign::Ornament(o) => self.y - o.reach().0,
             Sign::Breath => self.y - 1.0,
             Sign::Rule => self.y,
@@ -77,6 +91,7 @@ impl Mark {
     }
     pub fn bottom(&self) -> f32 {
         match self.sign {
+            Sign::Octave { .. } => self.y + 0.1,
             Sign::Ornament(o) => self.y + o.reach().1,
             Sign::Breath => self.y,
             _ => self.y + 0.6,
@@ -201,6 +216,33 @@ fn hairpins(score: &Score, staves: &[StaffId]) -> Vec<Pin> {
     out
 }
 
+/// An octave line on a visible staff.
+struct Shift {
+    from: (usize, Frac),
+    to: (usize, Frac),
+    octaves: i8,
+    id: DirectionId,
+}
+
+fn shifts(score: &Score, staves: &[StaffId]) -> Vec<Shift> {
+    let mut out = Vec::new();
+    for &staff in staves {
+        for measure in 0..score.measures.len() {
+            // Drums have no octaves.
+            if score.parts[staff.part].at(measure).is_kit() {
+                continue;
+            }
+            for (index, d) in score.staff_measure(staff, measure).directions.iter().enumerate() {
+                if let DirectionKind::Octave { octaves, len } = d.kind {
+                    let from = (measure, d.at);
+                    out.push(Shift { from, to: score.later(from, len), octaves, id: DirectionId { staff, measure, index } });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// What joins two syllables of a verse, or holds one: from its note to that of the next, or the last
 /// it is held through.
 pub struct Join {
@@ -256,6 +298,7 @@ fn joins(score: &Score, staff: StaffId, out: &mut Vec<Join>) {
 /// What may go on from one system to the next.
 pub struct Spans {
     pub pins: Vec<Pin>,
+    shifts: Vec<Shift>,
     arcs: Vec<Arc>,
     joins: Vec<Join>,
     /// Staves with words under them and all other marks above.
@@ -274,7 +317,7 @@ impl Spans {
                 arcs.extend(slurs.map(|(from, to)| Arc { staff, voice, phrase, from, to }));
             }
         }
-        Spans { pins: hairpins(score, staves), arcs, joins: all, sung }
+        Spans { pins: hairpins(score, staves), shifts: shifts(score, staves), arcs, joins: all, sung }
     }
 }
 
@@ -311,6 +354,7 @@ impl Line<'_> {
             for voice in 0..VOICES {
                 self.ornaments(row, voice, &xs, slurs, &mut ornaments);
             }
+            self.octave_lines(row, &xs, &spans.shifts, slurs, &mut ornaments);
             let around = Around { slurs, ornaments: &ornaments };
             let sung = spans.sung.contains(&self.staves[row]);
             self.loudness(row, &xs, around, (&spans.pins, sung), &mut out.marks);
@@ -570,6 +614,37 @@ impl Line<'_> {
         (top, bottom)
     }
 
+    /// Puts a mark over or under whatever is drawn on its staff.
+    fn beside(&self, mut m: Mark, xs: &[Vec<f32>], around: Around, gap: f32, under: bool) -> Mark {
+        let across = (m.x0, m.x1);
+        let (mut roof, floor) = self.reach(m.row, across, xs, around);
+        if self.numbered && m.row == 0 {
+            roof = roof.min(self.over_numbers((self.unit_at(m.x0), self.unit_at(m.x1)), across));
+        }
+        m.y = if under { floor + gap + (m.y - m.top()) } else { roof - gap - m.bottom() };
+        m
+    }
+
+    /// Octave lines, over the staff or, for lower octaves, under it.
+    fn octave_lines(&self, row: usize, xs: &[Vec<f32>], shifts: &[Shift], slurs: &[Slur], out: &mut Vec<Mark>) {
+        let (first, last) = (&self.units[0], &self.units[self.units.len() - 1]);
+        let (start, end) = ((first.measure, Frac::ZERO), (last.measure + last.eng.span, Frac::ZERO));
+        for s in shifts.iter().filter(|s| s.id.staff == self.staves[row] && s.from < end && s.to > start) {
+            let (again, ends) = (s.from < start, s.to < end);
+            let x0 = if again { self.x[0] + first.eng.lead - 0.6 } else { self.x_of(s.from, xs).unwrap_or(self.x[0]) - 0.2 };
+            // To the end of the last note, even if that lasts longer.
+            let notes = self.units.iter().enumerate().flat_map(|(u, unit)| unit.eng.staves[row].chords.iter().map(move |c| (u, unit, c)));
+            let under = notes.filter(|(_, unit, c)| !c.heads.is_empty() && (unit.measure, c.at) < s.to && (unit.measure, c.at) >= s.from);
+            let reached = under.map(|(u, _, c)| self.x[u] + xs[u][c.col] + c.right + 0.3).reduce(f32::max);
+            let edge = self.x[self.x.len() - 1] - 0.3;
+            let x1 = if ends { reached.or_else(|| Some(self.x_of(s.to, xs)? - 0.5)).unwrap_or(edge) } else { edge };
+            let sign = Sign::Octave { octaves: s.octaves, again, ends };
+            let x1 = x1.max(x0 + octave_width(s.octaves, again) + 0.2);
+            let m = Mark { row, x0, x1, y: 0.0, sign, id: Some(s.id) };
+            out.push(self.beside(m, xs, Around { slurs, ornaments: out }, 0.6, s.octaves < 0));
+        }
+    }
+
     /// Ornaments and breaths of one voice, over the staff or, for the lower of two voices, under it.
     fn ornaments(&self, row: usize, voice: usize, xs: &[Vec<f32>], slurs: &[Slur], out: &mut Vec<Mark>) {
         let edge = self.x[self.x.len() - 1] - 0.4;
@@ -586,13 +661,8 @@ impl Line<'_> {
             let chords = &unit.eng.staves[row].chords;
             let under = !goes_up(voice) && chords.iter().any(|c| c.voice != voice);
             let mut put = |x0: f32, x1: f32, sign: Sign, gap: f32, under: bool| {
-                let mut m = Mark { row, x0, x1, y: 0.0, sign, id: None };
-                let (mut roof, floor) = self.reach(row, (x0, x1), xs, Around { slurs, ornaments: out });
-                if self.numbered && row == 0 {
-                    roof = roof.min(self.over_numbers((self.unit_at(x0), self.unit_at(x1)), (x0, x1)));
-                }
-                m.y = if under { floor + gap + (m.y - m.top()) } else { roof - gap - m.bottom() };
-                out.push(m);
+                let m = Mark { row, x0, x1, y: 0.0, sign, id: None };
+                out.push(self.beside(m, xs, Around { slurs, ornaments: out }, gap, under));
             };
             for c in chords.iter().filter(|c| c.voice == voice && !c.heads.is_empty()) {
                 let loc = c.loc(unit.measure);

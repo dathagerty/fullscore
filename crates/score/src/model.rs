@@ -1,4 +1,4 @@
-use crate::{Clef, Dur, Frac, Harmony, Instrument, Interval, Key, Pace, Pages, Pitch, Step, TempoChange, Turn};
+use crate::{in_octaves, Clef, Dur, Frac, Harmony, Instrument, Interval, Key, Pace, Pages, Pitch, Step, TempoChange, Turn};
 use serde::{Deserialize, Serialize};
 
 /// Independent rhythmic layers per staff. Where several are used, stems of the first and third go up.
@@ -337,10 +337,33 @@ pub enum DirectionKind {
     Chord(Harmony),
     /// Lasts for `len`, which may run over barlines.
     Hairpin { shape: Hairpin, len: Frac },
+    /// Notes that start within `len` are written so many octaves lower than they sound, or higher if
+    /// negative.
+    Octave { octaves: i8, len: Frac },
+}
+
+impl DirectionKind {
+    /// How long it lasts, if it is a line of some kind.
+    pub fn len(&self) -> Option<Frac> {
+        match self {
+            DirectionKind::Hairpin { len, .. } | DirectionKind::Octave { len, .. } => Some(*len),
+            _ => None,
+        }
+    }
+    pub fn len_mut(&mut self) -> Option<&mut Frac> {
+        match self {
+            DirectionKind::Hairpin { len, .. } | DirectionKind::Octave { len, .. } => Some(len),
+            _ => None,
+        }
+    }
+    /// Whether both are the same kind of mark, whatever they say.
+    pub fn is_like(&self, other: &DirectionKind) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
 }
 
 impl Direction {
-    /// The order marks are kept in: by time, then hairpins last.
+    /// The order marks are kept in: by time, then lines last.
     pub fn order(&self) -> (Frac, u8) {
         let kind = match self.kind {
             DirectionKind::Chord(_) => 0,
@@ -348,6 +371,7 @@ impl Direction {
             DirectionKind::Dynamic(_) => 2,
             DirectionKind::Expression(_) => 3,
             DirectionKind::Hairpin { .. } => 4,
+            DirectionKind::Octave { .. } => 5,
         };
         (self.at, kind)
     }
@@ -395,6 +419,10 @@ impl StaffMeasure {
     }
     pub fn changes_clef(&self) -> bool {
         self.clef.is_some() || !self.clefs.is_empty()
+    }
+    /// The octave lines that start here.
+    pub fn octave_lines(&self) -> impl Iterator<Item = &Direction> {
+        self.directions.iter().filter(|d| matches!(d.kind, DirectionKind::Octave { .. }))
     }
     pub fn is_silent(&self) -> bool {
         voices_empty(&self.voices)
@@ -1001,6 +1029,10 @@ impl Score {
     pub fn implied_alter(&self, loc: Loc, grace: Option<GraceId>, written_diatonic: i32, concert: bool) -> i8 {
         let (key, to_written) = self.written_key(loc.staff.part, loc.measure, concert);
         let here = self.event(loc).map_or((loc.at, 2, 0), |e| e.moment(loc.at, grace));
+        // What counts is the place on the staff.
+        let lines = self.octaves(loc.staff, loc.measure);
+        let place = |diatonic: i32, at: Frac| diatonic - 7 * i32::from(in_octaves(&lines, at));
+        let written = place(written_diatonic, loc.at);
         let mut best: Option<(Moment, i8)> = None;
         for voice in 0..VOICES {
             for (at, e) in with_onsets(self.voice(loc.staff, loc.measure, voice)) {
@@ -1008,7 +1040,7 @@ impl Score {
                 let graces = e.all_graces().flat_map(|(id, g)| g.pitches.iter().map(move |p| (e.moment(at, Some(id)), *p)));
                 for (when, pitch) in notes.chain(graces) {
                     let p = pitch.transpose(to_written);
-                    if when < here && p.diatonic() == written_diatonic && best.is_none_or(|(b, _)| when >= b) {
+                    if when < here && place(p.diatonic(), at) == written && best.is_none_or(|(b, _)| when >= b) {
                         best = Some((when, p.alter));
                     }
                 }

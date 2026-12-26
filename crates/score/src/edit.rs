@@ -25,13 +25,14 @@ impl Score {
 }
 
 impl Score {
-    /// Hairpins on a staff that share any time with a span.
-    pub fn hairpins_during(&self, staff: StaffId, from: (usize, Frac), len: Frac) -> Vec<DirectionId> {
+    /// Lines of the same kind on a staff that share any time with one.
+    pub fn lines_during(&self, staff: StaffId, from: (usize, Frac), like: &DirectionKind) -> Vec<DirectionId> {
+        let Some(len) = like.len() else { return vec![] };
         let to = self.later(from, len);
         let mut out = Vec::new();
         for measure in 0..=to.0 {
             for (index, d) in self.staff_measure(staff, measure).directions.iter().enumerate() {
-                let DirectionKind::Hairpin { len, .. } = d.kind else { continue };
+                let Some(len) = d.kind.len().filter(|_| d.kind.is_like(like)) else { continue };
                 let start = (measure, d.at);
                 if start < to && self.later(start, len) > from {
                     out.push(DirectionId { staff, measure, index });
@@ -656,17 +657,15 @@ impl Tx<'_> {
         self.apply(Op::Directions { staff, measure, directions });
     }
 
-    /// Adds a mark to a staff. A hairpin takes the place of any it would overlap, and a dynamic that
-    /// or chord symbol that of another at the same moment.
+    /// Adds a mark to a staff. A hairpin or octave line takes the place of any it would overlap, and a
+    /// dynamic or chord symbol that of another at the same moment.
     pub fn add_direction(&mut self, staff: StaffId, measure: usize, d: Direction) {
-        if let DirectionKind::Hairpin { len, .. } = d.kind {
-            for id in self.score.hairpins_during(staff, (measure, d.at), len).into_iter().rev() {
-                self.remove_direction(id);
-            }
+        for id in self.score.lines_during(staff, (measure, d.at), &d.kind).into_iter().rev() {
+            self.remove_direction(id);
         }
         let mut all = self.score.staff_measure(staff, measure).directions.clone();
         if matches!(d.kind, DirectionKind::Dynamic(_) | DirectionKind::Chord(_)) {
-            all.retain(|o| o.at != d.at || std::mem::discriminant(&o.kind) != std::mem::discriminant(&d.kind));
+            all.retain(|o| o.at != d.at || !o.kind.is_like(&d.kind));
         }
         if !all.contains(&d) {
             all.push(d);
@@ -895,7 +894,7 @@ impl Tx<'_> {
         }
         let col = self.silent_column(info);
         let more = col.info.len() * Frac::new(count as i64, 1);
-        self.resize_hairpins_across(at, |_| more);
+        self.resize_lines_across(at, |_| more);
         self.apply(Op::InsertMeasures { at, columns: vec![col; count] });
     }
 
@@ -908,7 +907,7 @@ impl Tx<'_> {
         }
         let barline = self.score.measures[total - 1].barline;
         let gone = self.score.between((measures.start, Frac::ZERO), (measures.start + count, Frac::ZERO));
-        self.resize_hairpins_across(measures.start, |after| Frac::ZERO - after.min(gone));
+        self.resize_lines_across(measures.start, |after| Frac::ZERO - after.min(gone));
         let next = self.playing(measures.start + count);
         self.apply(Op::RemoveMeasures { at: measures.start, count });
         self.go_on_playing(measures.start, next);
@@ -924,9 +923,9 @@ impl Tx<'_> {
         }
     }
 
-    /// Changes the length of every hairpin and gradual change of tempo that runs over the barline
+    /// Changes the length of every line and gradual change of tempo that runs over the barline
     /// before a measure, given how much of it lies after.
-    fn resize_hairpins_across(&mut self, measure: usize, change: impl Fn(Frac) -> Frac) {
+    fn resize_lines_across(&mut self, measure: usize, change: impl Fn(Frac) -> Frac) {
         for m in 0..measure.min(self.score.measures.len()) {
             let mut info = self.score.measures[m].clone();
             for t in &mut info.tempos {
@@ -943,7 +942,7 @@ impl Tx<'_> {
             for m in 0..measure.min(self.score.measures.len()) {
                 let mut all = self.score.staff_measure(staff, m).directions.clone();
                 for d in &mut all {
-                    if let DirectionKind::Hairpin { len, .. } = &mut d.kind {
+                    if let Some(len) = d.kind.len_mut() {
                         let before = self.score.between((m, d.at), (measure, Frac::ZERO));
                         if *len > before {
                             *len += change(*len - before);

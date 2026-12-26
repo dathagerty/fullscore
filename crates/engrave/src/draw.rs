@@ -2,7 +2,7 @@
 
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::{Flow, Layout, NAME_SIZE, System, Unit};
-use crate::marks::{DASH, SPEED, Above, HOOK, Mark, Ornate, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height};
+use crate::marks::{DASH, SPEED, Above, HOOK, Mark, Ornate, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height, octave_height};
 use crate::measure::{Beam, CHORD, CLEF_CHANGE, Chord, SUNG, Spread, StaffEng, self};
 use crate::scene::{Elem, MUSIC, Pt, Rect, Scene, Shape, pt};
 use crate::smufl::*;
@@ -152,6 +152,26 @@ impl Layout {
                 Sign::Rule => out.line(pt(m.x0, y), pt(m.x1, y), STEM),
                 Sign::Breath => out.music(articulation(Articulation::Breath, true), m.x0, y, 1.0, None),
                 Sign::Ornament(o) => ornament(o, m, y, out),
+                Sign::Octave { octaves, again, ends } => {
+                    let mut x = m.x0;
+                    for g in octave(*octaves, *again) {
+                        out.music(g, x, y, 1.0, None);
+                        x += music_bounds(g).max.x + 0.1;
+                    }
+                    // Along the top of the numeral above the staff, and along its foot below it.
+                    let (line, toward) = if *octaves > 0 { (y - octave_height(*octaves) + HAIRPIN / 2.0, 1.0) } else { (y, -1.0) };
+                    x += 0.2;
+                    let count = ((m.x1 - x + DASH) / (DASH * 2.0)).floor().max(0.0);
+                    // Whole dashes, the last of them at the end.
+                    let step = if count > 1.0 { (m.x1 - x - DASH) / (count - 1.0) } else { 0.0 };
+                    for i in 0..count as usize {
+                        let a = if count > 1.0 { x + i as f32 * step } else { m.x1 - DASH };
+                        out.line(pt(a, line), pt(a + DASH, line), HAIRPIN);
+                    }
+                    if *ends && count > 0.0 {
+                        out.line(pt(m.x1, line), pt(m.x1, line + 0.9 * toward), HAIRPIN);
+                    }
+                }
                 Sign::Hairpin(a, b) => {
                     // Level with the middle of the dynamics.
                     let mid = y - 0.45;
