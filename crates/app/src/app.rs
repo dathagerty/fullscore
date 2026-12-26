@@ -78,6 +78,8 @@ enum Dialog {
     Header(Header),
     /// Where to go in the score, as typed.
     GoTo(String),
+    /// The whole score, by one of the named intervals.
+    Transpose { by: usize, up: bool },
     /// How long a measure is, in notes of a value.
     Length { measure: usize, beats: u8, unit: u8 },
     /// A time signature: from which measure, how it is written and how its beats go together, as typed.
@@ -788,6 +790,34 @@ impl App {
             if tool(ui, "Oct ⏷", false, any).on_hover_text("Down an octave").clicked() {
                 self.ed.octave(-1);
             }
+            ui.menu_button("Transpose ⏷", |ui| {
+                ui.set_min_width(230.0);
+                let tip = "The other name of the same note, as A♭ for G♯ (J)";
+                if ui.add_enabled(any, Button::new("Respell")).on_hover_text(tip).clicked() {
+                    self.ed.respell();
+                    ui.close();
+                }
+                ui.separator();
+                for (name, way) in [("Up a", 1), ("Down a", -1)] {
+                    ui.add_enabled_ui(any, |ui| {
+                        ui.menu_button(name, |ui| {
+                            tall(ui, |ui| {
+                                for (by, name) in Interval::NAMED {
+                                    if ui.button(name.to_lowercase()).clicked() {
+                                        self.ed.transpose(if way > 0 { by } else { by.inverse() });
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        });
+                    });
+                }
+                ui.separator();
+                if ui.button("The whole score…").clicked() {
+                    self.dialog = Dialog::Transpose { by: 1, up: true };
+                    ui.close();
+                }
+            });
             if self.ed.mark_moved().is_some_and(|m| m != [0, 0])
                 && tool(ui, "Put back", false, true).on_hover_text("Where it would be if it had not been moved by hand").clicked()
             {
@@ -1444,6 +1474,7 @@ impl App {
             Dialog::Mixer => "Mixer",
             Dialog::Header(_) => "Title and composer",
             Dialog::GoTo(_) => "Go to",
+            Dialog::Transpose { .. } => "Transpose the score",
             Dialog::Length { .. } => "Length of the measure",
             Dialog::Time { .. } => "Time signature",
             Dialog::Tempo { .. } => "Tempo",
@@ -1618,6 +1649,29 @@ impl App {
                         self.canvas.go = true;
                         open = false;
                     }
+                }
+                Dialog::Transpose { by, up } => {
+                    ui.horizontal(|ui| {
+                        for (way, name) in [(true, "Up"), (false, "Down")] {
+                            ui.selectable_value(up, way, name);
+                        }
+                        egui::ComboBox::from_id_salt("interval").width(190.0).selected_text(Interval::NAMED[*by].1).show_ui(ui, |ui| {
+                            for (i, (_, name)) in Interval::NAMED.iter().enumerate() {
+                                ui.selectable_value(by, i, *name);
+                            }
+                        });
+                    });
+                    let interval = if *up { Interval::NAMED[*by].0 } else { Interval::NAMED[*by].0.inverse() };
+                    let key = self.ed.score().measures[0].key;
+                    let says = format!("From {} to {}, with every change of key and chord symbol", key.name(), key.transpose(interval).0.name());
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(says).small().color(theme::FAINT));
+                    let done = confirm(ui, "Transpose");
+                    if done == Some(true) {
+                        self.ed.selection = Selection::None;
+                        self.ed.edit(|t| t.transpose_score(interval));
+                    }
+                    open = done.is_none();
                 }
                 Dialog::Length { measure, beats, unit } => {
                     ui.horizontal(|ui| time_fields(ui, beats, unit));

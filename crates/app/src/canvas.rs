@@ -739,6 +739,9 @@ fn shortcut(ui: &Ui, ed: &mut Editor, canvas: &mut Canvas) {
     if hit(M::NONE, Key::Period) {
         ed.toggle_dot();
     }
+    if hit(M::NONE, Key::J) {
+        ed.respell();
+    }
     if hit(M::NONE, Key::T) {
         ed.tie();
     }

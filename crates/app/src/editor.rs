@@ -1077,6 +1077,30 @@ impl Editor {
         self.repitch(|e, l, p| if e.instrument(l).is_kit() { p } else { Pitch { octave: p.octave + by as i8, ..p } });
     }
 
+    /// Moves what is selected by an interval, spelled as that interval is. Whole measures take their
+    /// chord symbols with them.
+    pub fn transpose(&mut self, by: Interval) {
+        match (self.selection, self.block()) {
+            (Selection::Measures { .. }, Some((staves, span))) => {
+                self.edit(|t| t.transpose(&staves, span, by));
+                self.repair();
+            }
+            _ => self.repitch(|e, l, p| if e.instrument(l).is_kit() { p } else { p.transpose(by) }),
+        }
+    }
+
+    /// Gives the selected notes their other name, as A flat for G sharp. Those without an accidental
+    /// change only when nothing else is selected.
+    pub fn respell(&mut self) {
+        let one = self.notes().len() == 1;
+        self.repitch(|e, l, p| {
+            let (_, w) = e.score().written_key(l.staff.part, l.measure, e.view.concert);
+            let written = p.transpose(w);
+            let other = written.respelled().filter(|_| !e.instrument(l).is_kit() && (one || written.alter != 0));
+            other.map_or(p, |o| o.transpose(w.inverse()))
+        });
+    }
+
     /// Sets the accidental of the next note when writing, else of the selected notes.
     pub fn accidental(&mut self, alter: i8) {
         if self.writing {
@@ -2093,6 +2117,23 @@ mod tests {
         e.undo();
         e.undo();
         assert_eq!(pitches(&e, 0, 0), ["C5", "D5", "E5", "F5"]);
+    }
+
+    #[test]
+    fn a_selection_is_transposed_by_an_interval_and_respelled() {
+        let mut e = editor();
+        e.start_writing();
+        for s in [Step::C, Step::D, Step::E, Step::F] {
+            e.type_step(s);
+        }
+        e.stop_writing();
+        e.select_measure(staff(0), 0, false);
+        e.transpose(Interval::new(2, 4));
+        assert_eq!(pitches(&e, 0, 0), ["E5", "F#5", "G#5", "A5"]);
+        e.respell();
+        assert_eq!(pitches(&e, 0, 0), ["E5", "Gb5", "Ab5", "A5"]);
+        e.respell();
+        assert_eq!(pitches(&e, 0, 0), ["E5", "F#5", "G#5", "A5"]);
     }
 
     #[test]

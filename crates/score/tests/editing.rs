@@ -1559,3 +1559,31 @@ fn a_measure_is_found_by_its_mark_before_its_number() {
     let find = |w: &str| x.score().find_measure(w);
     assert_eq!((find(" a "), find("3"), find("4")), (Some(2), Some(5), Some(3)));
 }
+
+#[test]
+fn a_note_has_another_name() {
+    let other = |s: &str| p(s).respelled().map(|p| p.to_string());
+    let names = |s: &[&str]| s.iter().map(|s| other(s).unwrap_or("-".into())).collect::<Vec<_>>();
+    assert_eq!(names(&["G#4", "Ab4", "B3", "Cb4", "C4", "D4", "F##4"]), ["Ab4", "G#4", "Cb4", "B3", "B#3", "-", "G4"]);
+}
+
+#[test]
+fn a_score_is_transposed_with_its_keys_and_ties() {
+    let mut x = doc(3, (4, 4));
+    x.edit(|t| {
+        t.set_key(0, Key::new(2));
+        t.enter(at(0, 0, 1), d("1/1"), &[p("F#4")]);
+        t.enter(at(1, 0, 1), d("1/1"), &[p("F#4")]);
+        t.set_info(1, |_| ());
+        t.set_key(1, Key::new(5));
+        t.toggle_tie(at(0, 0, 1), p("F#4"))
+    });
+    assert_eq!(show(&x, V1, 0), "F#4~ 1/1 | F#4 1/1 | -");
+    x.edit(|t| t.transpose_score(Interval::new(2, 3)));
+    let keys = |x: &Document| x.score().measures.iter().map(|m| m.key.fifths).collect::<Vec<_>>();
+    assert_eq!((show(&x, V1, 0).as_str(), keys(&x)), ("A4~ 1/1 | A4 1/1 | -", vec![-1, 2, 2]));
+    x.undo();
+    // From B up a semitone is C; from D, E flat. As seconds they fit; as unisons B would be B sharp.
+    x.edit(|t| t.transpose_score(Interval::new(0, 1)));
+    assert_eq!((show(&x, V1, 0).as_str(), keys(&x)), ("G4~ 1/1 | G4 1/1 | -", vec![-3, 0, 0]));
+}

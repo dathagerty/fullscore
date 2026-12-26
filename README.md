@@ -31,6 +31,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
   accidentals for the notes they use. Spread chords, glissandos, bowings, harmonics and breaths.
 - Lyrics in up to twelve verses, with hyphens and lines that follow the notes. Type them straight through, or paste a whole
   verse. Dynamics move above a staff that is sung.
+- Transposing a passage or the whole score by any interval, key signatures and chord symbols included, and respelling notes.
 - Pickups, and measures divided by a repeat, numbered as in print. *Go to* finds a measure, rehearsal mark or tempo.
 - Clef changes at any note, not only at barlines.
 - Grace notes before and after a note, singly, in groups or in chords, with or without a stroke and a slur.

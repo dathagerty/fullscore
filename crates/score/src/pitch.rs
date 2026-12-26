@@ -71,6 +71,12 @@ impl Pitch {
         p.octave += ((midi - p.midi()) / 12) as i8;
         p
     }
+    /// The same sound by the name of the step beside, with one accidental at most: A flat for G sharp.
+    pub fn respelled(self) -> Option<Self> {
+        let beside = [1, -1].map(|d| Pitch::from_diatonic(self.diatonic() + d, 0));
+        let named = beside.map(|p| (p, self.midi() - p.midi()));
+        named.into_iter().filter(|(_, a)| a.abs() <= 1).min_by_key(|(_, a)| a.abs()).map(|(p, a)| Pitch { alter: a as i8, ..p }).filter(|p| p.is_valid())
+    }
     /// Moves by an interval, or respells if the result would need a triple accidental.
     pub fn transpose(self, by: Interval) -> Self {
         let target = self.midi() + by.chromatic as i32;
@@ -135,6 +141,22 @@ pub struct Interval {
 }
 
 impl Interval {
+    /// Those to choose from, up to an octave.
+    pub const NAMED: [(Interval, &str); 13] = [
+        (Interval::new(1, 1), "Minor second"),
+        (Interval::new(1, 2), "Major second"),
+        (Interval::new(2, 3), "Minor third"),
+        (Interval::new(2, 4), "Major third"),
+        (Interval::new(3, 5), "Fourth"),
+        (Interval::new(3, 6), "Augmented fourth"),
+        (Interval::new(4, 6), "Diminished fifth"),
+        (Interval::new(4, 7), "Fifth"),
+        (Interval::new(5, 8), "Minor sixth"),
+        (Interval::new(5, 9), "Major sixth"),
+        (Interval::new(6, 10), "Minor seventh"),
+        (Interval::new(6, 11), "Major seventh"),
+        (Interval::new(7, 12), "Octave"),
+    ];
     pub const UNISON: Interval = Interval { diatonic: 0, chromatic: 0 };
     pub const fn new(diatonic: i8, chromatic: i8) -> Self {
         Interval { diatonic, chromatic }

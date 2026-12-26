@@ -841,6 +841,27 @@ impl Tx<'_> {
         }
     }
 
+    /// Transposes everything, and the key signatures with it. Where that would take a key past seven
+    /// accidentals, all of it goes to the other name of the same place.
+    pub fn transpose_score(&mut self, by: Interval) {
+        let keys: Vec<Key> = self.score.measures.iter().map(|m| m.key).collect();
+        let staves: Vec<StaffId> = self.score.staff_ids().collect();
+        let other = |d: i8| Interval::new(by.diatonic + d, by.chromatic);
+        let fits = |by: &Interval| keys.iter().all(|k| k.transpose(*by).1 == *by);
+        let one = [by, other(1), other(-1)].into_iter().find(fits);
+        // Few scores go so far that no one interval does. Each stretch in a key then has its own.
+        let mut from = 0;
+        for stretch in keys.chunk_by(|a, b| one.is_some() || a == b) {
+            let to = from + stretch.len();
+            self.transpose(&staves, from..to, one.unwrap_or(stretch[0].transpose(by).1));
+            from = to;
+        }
+        for (measure, key) in keys.iter().enumerate() {
+            let info = MeasureInfo { key: key.transpose(one.unwrap_or(by)).0, ..self.score.measures[measure].clone() };
+            self.apply(Op::Info { measure, info });
+        }
+    }
+
     pub fn set_clef(&mut self, staff: StaffId, measure: usize, clef: Option<Clef>) {
         let clefs = self.score.staff_measure(staff, measure).clefs.clone();
         self.apply(Op::Clefs { staff, measure, clef, clefs });
