@@ -47,7 +47,8 @@ to `directions`, and `pages`. Version 14 added `pedal` to `directions`, and
 `directions`. Version 16 added `moved` to
 `directions`, `dynamic_moved` to events, and `look` and `groups` to `time`. Version 17 added `reminder` to
 notes, `leaps` to events, the last seven `artics`, and `remind` to `style`.
-Version 18 added `set` to events and `way` to `leaps`. Version 19 added `slur_bend` and `phrase_bend` to `set`, `bend` to `leaps`, and `moved` to `measures`.
+Version 18 added `set` to events and `way` to `leaps`. Version 19 added `slur_bend` and `phrase_bend` to `set`, `bend` to `leaps`, `moved` to `measures`,
+and `room` to staves and their measures.
 Older files are valid version 19 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
@@ -74,6 +75,10 @@ A measure of a part's first staff can have a `turn`, as `measures` do, for where
 A measure in `measures` can have `moved`, a list of what stands above its staves and was moved by hand: `what` that is and `by` how far, as for
 `moved` in `directions`. `what` is `segno`, `coda`, `rehearsal`, `tempo`, `jump`, `fine`, `to-coda`, or for one of the `tempos`
 `{"pace": {"at": "1/2", "gradual": true}}`.
+
+A staff can have `room`: how much more space there is above it than it needs, in the full `score` and in the `part` by itself, in tenths
+of a staff space from -500 to 500. A measure of a staff can have `room` too, for the line of the printed page which it is on; the first
+in a line that has some counts, on top of the staff's own.
 
 A measure of a staff can have a `cue`, such as `{"part": 1, "staff": 0}`: the staff whose notes the part shows, small, while its
 own player rests. Both count from 0. It is always another part. Cues are not shown in the full score and are never played.

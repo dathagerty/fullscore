@@ -250,7 +250,7 @@ impl Part {
         let staves = instrument
             .clefs
             .iter()
-            .map(|_| Staff { measures: vec![StaffMeasure::default(); measures] })
+            .map(|_| Staff { room: Room::default(), measures: vec![StaffMeasure::default(); measures] })
             .collect();
         Part { instrument, changes: vec![], mix: Mix::default(), pages: Pages::default(), staves }
     }
@@ -283,7 +283,32 @@ impl Part {
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Staff {
+    /// More room above it on every line.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub room: Room,
     pub measures: Vec<StaffMeasure>,
+}
+
+/// Room above a staff beyond what it needs, or less, in tenths of a staff space. The score and the
+/// parts each have their own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Room {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub score: i16,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub part: i16,
+}
+
+impl Room {
+    pub fn of(&self, part: bool) -> i16 {
+        if part { self.part } else { self.score }
+    }
+    pub fn of_mut(&mut self, part: bool) -> &mut i16 {
+        if part { &mut self.part } else { &mut self.score }
+    }
+    pub fn is_near(&self) -> bool {
+        [self.score, self.part].iter().all(|x| (-FURTHEST..=FURTHEST).contains(x))
+    }
 }
 
 /// One staff's content in one measure.
@@ -307,6 +332,9 @@ pub struct StaffMeasure {
     /// The staff to show in the part while this one rests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cue: Option<StaffId>,
+    /// More room above the staff on the line of the page that this measure is on.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub room: Room,
 }
 
 /// A new clef for what starts at `at` or later.
@@ -1123,6 +1151,11 @@ impl Score {
             }
         }
         out
+    }
+    /// Room given above a staff everywhere, or on the line of a measure.
+    pub fn room(&self, staff: StaffId, measure: Option<usize>) -> Room {
+        let s = &self.parts[staff.part].staves[staff.staff];
+        measure.map_or(s.room, |m| s.measures[m].room)
     }
     /// What was chosen by hand about a slur.
     pub fn slur_shape(&self, id: SlurId) -> SlurShape {

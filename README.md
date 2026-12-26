@@ -15,6 +15,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
   pinches instead.
 - Keyboard and on-screen piano entry. Up to four voices per staff, chords, ties, slurs and phrase marks over them, any tuplet, dynamics, articulations.
 - Slurs between the staves of a piano or harp, and between voices.
+- Staves, dynamics, text, tempo and rehearsal marks dragged to where you want them, in the score and in each part apart. Select a measure of a staff to move the staff: on pages that is for one line, and otherwise for all.
 - Stems, beams and the sides of slurs set by hand where the usual rules don't suit. Slurs can be pulled into shape by their ends and middle.
 - Octave lines (8va, 8vb, 15ma, 15mb), which move notes on the page and never change how they sound.
 - Dynamics, hairpins, words and other marks find places of their own, clear of the notes and each other. Any of them can be dragged elsewhere,
@@ -65,7 +66,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Recording from a MIDI keyboard in time: notes from one are written one after another
 - A real tam-tam: a slowed cymbal stands in for it
 - Groups of beats in MusicXML, unless the time signature shows them
-- Moving staves by hand. Marks and slurs can be moved, but MusicXML leaves that out, as every program has its own usual places
+- Reading where things were moved by hand from other programs. Here staves, marks and slurs can be moved, but MusicXML leaves that out, as every program has its own usual places
 - An iPhone and iPad app in the App Store: you have to build it yourself, on a Mac
 
 ## Getting it

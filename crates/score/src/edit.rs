@@ -806,6 +806,16 @@ impl Tx<'_> {
         }
     }
 
+    /// Moves a staff down by giving it more room above, everywhere or on the line of a measure, in
+    /// the score or in its part.
+    pub fn set_room(&mut self, staff: StaffId, measure: Option<usize>, part: bool, to: i16) {
+        let mut room = self.score.room(staff, measure);
+        if room.of(part) != to {
+            *room.of_mut(part) = to.clamp(-FURTHEST, FURTHEST);
+            self.apply(Op::Room { staff, measure, room });
+        }
+    }
+
     /// Moves a mark from where it would be placed, in the score or in its part.
     pub fn move_mark(&mut self, id: MarkId, part: bool, to: [i16; 2]) {
         let to = to.map(|x| x.clamp(-FURTHEST, FURTHEST));
@@ -1392,6 +1402,9 @@ impl Tx<'_> {
                     let bars = (before + self.score.measures[m].len()) / time.len();
                     let last = ((bars.num() - 1) / bars.den()) as usize;
                     columns[last].staves[id.part][id.staff].turn = old.turn;
+                }
+                if old.room != Room::default() {
+                    columns[place(Frac::ZERO).0].staves[id.part][id.staff].room = old.room;
                 }
                 if old.cue.is_some() {
                     let bars = (before + self.score.measures[m].len()) / time.len();

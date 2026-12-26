@@ -28,7 +28,7 @@ impl Unfolded {
             first[m].get_or_insert(i);
             measures.push(info);
         }
-        let staff = |s: &Staff| Staff { measures: order.iter().map(|m| s.measures[*m].clone()).collect() };
+        let staff = |s: &Staff| Staff { room: s.room, measures: order.iter().map(|m| s.measures[*m].clone()).collect() };
         let part = |p: &Part| {
             let changed = |i: &usize| *i > 0 && p.at(order[*i]) != p.at(order[*i - 1]);
             let change = |i| InstrumentChange { measure: i, instrument: p.at(order[i]).clone() };

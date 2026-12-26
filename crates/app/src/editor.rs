@@ -1074,13 +1074,41 @@ impl Editor {
         self.slur_bend() != Some(old)
     }
 
+    /// The staff that can be moved, with whole measures of it alone selected: by one of them for the
+    /// line it is on, or on what isn't pages everywhere.
+    pub fn staff_to_move(&self) -> Option<(StaffId, usize)> {
+        match self.selection {
+            Selection::Measures { from, to } if from.0 == to.0 => Some((from.0, from.1.min(to.1))),
+            _ => None,
+        }
+    }
+
+    fn room_at(&self, measure: usize) -> Option<usize> {
+        (self.paper == Paper::Pages).then_some(measure)
+    }
+
+    /// How far it was moved down.
+    pub fn staff_moved(&self) -> Option<i16> {
+        let (staff, m) = self.staff_to_move()?;
+        Some(self.score().room(staff, self.room_at(m)).of(self.view.part().is_some()))
+    }
+
+    /// Moves it. As for [`Editor::move_mark_to`].
+    pub fn move_staff_to(&mut self, to: i16, on: bool) -> bool {
+        let (Some((staff, m)), Some(old)) = (self.staff_to_move(), self.staff_moved()) else { return false };
+        let (at, part) = (self.room_at(m), self.view.part().is_some());
+        let f = |t: &mut Tx| t.set_room(staff, at, part, to);
+        if on { self.doc.edit_on(f) } else { self.doc.edit(f) }
+        self.staff_moved() != Some(old)
+    }
+
     /// Whether what is selected was moved by hand.
     pub fn is_moved(&self) -> bool {
-        self.mark_moved().is_some_and(|m| m != [0, 0]) || self.slur_bend().is_some_and(|b| b != Bend::default())
+        self.staff_moved().is_some_and(|r| r != 0) || self.mark_moved().is_some_and(|m| m != [0, 0]) || self.slur_bend().is_some_and(|b| b != Bend::default())
     }
 
     pub fn put_back(&mut self) {
-        if !self.bend_slur_to(Bend::default(), false) {
+        if !self.bend_slur_to(Bend::default(), false) && !self.move_staff_to(0, false) {
             self.move_mark_to([0, 0], false);
         }
     }

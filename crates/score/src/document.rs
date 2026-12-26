@@ -1,4 +1,4 @@
-use crate::{DirectionKind, Pages, Turn, 
+use crate::{Room, DirectionKind, Pages, Turn, 
     Clef, ClefChange, Direction, Event, Header, Instrument, InstrumentChange, MeasureInfo, Mix, Part, Score, StaffId,
     StaffMeasure, Style,
 };
@@ -18,6 +18,8 @@ pub enum Op {
     Pages { part: usize, pages: Pages },
     /// Which staff is shown as a cue.
     Cue { staff: StaffId, measure: usize, cue: Option<StaffId> },
+    /// The room above a staff everywhere, or on the line of a measure.
+    Room { staff: StaffId, measure: Option<usize>, room: Room },
     InsertMeasures { at: usize, columns: Vec<Column> },
     RemoveMeasures { at: usize, count: usize },
     /// Cues from the parts after it are renumbered, in the others. Its own must be right already.
@@ -208,6 +210,14 @@ impl Tx<'_> {
                 let info = std::mem::replace(&mut self.score.measures[measure], info);
                 self.touch(measure..measure + 1);
                 Op::Info { measure, info }
+            }
+            Op::Room { staff, measure, room } => {
+                let staves = &mut self.score.parts[staff.part].staves[staff.staff];
+                let slot = match measure {
+                    Some(m) => &mut staves.measures[m].room,
+                    None => &mut staves.room,
+                };
+                Op::Room { staff, measure, room: std::mem::replace(slot, room) }
             }
             Op::Turn { part, measure, turn } => {
                 let slot = &mut self.score.parts[part].staves[0].measures[measure].turn;

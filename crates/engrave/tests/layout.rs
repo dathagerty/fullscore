@@ -1471,3 +1471,35 @@ fn headings_move_one_by_one_and_go_by_themselves() {
     }
     assert_eq!(boxes(&doc), before);
 }
+
+#[test]
+fn staves_moved_by_hand_take_those_below_along() {
+    let names = ["flute", "oboe", "violin"].map(|i| instrument(i).unwrap()).to_vec();
+    let mut doc = Document::new(Score::new("", names, 40, TimeSig::new(4, 4), Key::new(0)));
+    let oboe = StaffId { part: 1, staff: 0 };
+    let pages = Flow::Pages { width: 200.0, height: 280.0, margin: 12.0 };
+    // How far down each staff is at a measure, from the first.
+    let gaps = |doc: &Document, flow, m| {
+        let l = Engraver::default().layout(doc, &full(doc), flow);
+        let y = [0, 1, 2].map(|part| l.staff_handle(StaffId { part, staff: 0 }, m).unwrap().y);
+        [y[1] - y[0], y[2] - y[1]]
+    };
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() < 1e-3;
+    let [a, b] = gaps(&doc, pages, 0);
+    doc.edit(|t| t.set_room(oboe, None, false, 25));
+    for (flow, m) in [(pages, 0), (pages, 39), (Flow::Continuous, 0)] {
+        assert!(near(gaps(&doc, flow, m), [a + 2.5, b]));
+    }
+    // On one line of the page only, wherever on that line the measure is.
+    doc.edit(|t| t.set_room(oboe, Some(1), false, 10));
+    assert!(near(gaps(&doc, pages, 0), [a + 3.5, b]) && near(gaps(&doc, pages, 39), [a + 2.5, b]));
+    assert!(near(gaps(&doc, Flow::Continuous, 0), [a + 2.5, b]));
+    // It doesn't go over the one before.
+    doc.edit(|t| t.set_room(oboe, None, false, -9999));
+    assert_eq!(doc.score().room(oboe, None).score, -500);
+    assert!(near(gaps(&doc, pages, 0), [5.0, b]));
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+    // The part doesn't know of it, and undoing puts it back.
+    (0..3).for_each(|_| assert!(doc.undo()));
+    assert!(near(gaps(&doc, pages, 0), [a, b]));
+}

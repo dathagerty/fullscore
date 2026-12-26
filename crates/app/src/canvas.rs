@@ -25,6 +25,8 @@ enum Gesture {
     Mark { start: Pos2, from: [i16; 2], begun: bool },
     /// Pulling the selected slur by its start, middle or end: how it was before.
     Bend { start: Pos2, from: Bend, by: usize, begun: bool },
+    /// Moving a staff down or up: how far down it was before.
+    Staff { start: Pos2, from: i16, begun: bool },
     /// Two fingers, until all are lifted.
     Pinch,
 }
@@ -220,6 +222,14 @@ impl Canvas {
             }
         }
 
+        if let Some(p) = ed.staff_to_move().and_then(|(s, m)| ed.layout(width).staff_handle(s, m)) {
+            let (c, k) = (cam.to_screen(p), if self.touch { 11.0 } else { 8.0 });
+            painter.circle(c, k, theme::PAPER, (1.5, theme::ACCENT));
+            for up in [-1.0, 1.0] {
+                let arrow = [vec2(-0.35, 0.2), vec2(0.0, 0.6), vec2(0.35, 0.2)].map(|v| c + vec2(v.x, v.y * up) * k).to_vec();
+                painter.add(Shape::line(arrow, (1.5, theme::ACCENT)));
+            }
+        }
         for (_, p) in handles(ed, width) {
             painter.circle(cam.to_screen(p), if self.touch { 6.0 } else { 4.0 }, theme::PAPER, (1.5, theme::ACCENT));
         }
@@ -365,6 +375,16 @@ impl Canvas {
                 }
                 None
             }
+            Gesture::Staff { start, from, begun } => {
+                let to = (f32::from(from) + (at.y - start.y) / self.zoom * 10.0).round().clamp(-9999.0, 9999.0) as i16;
+                let begun = ed.move_staff_to(if to.abs() < 3 { 0 } else { to }, begun) || begun;
+                self.gesture = Gesture::Staff { start, from, begun };
+                if released {
+                    self.gesture = Gesture::Idle;
+                    self.tap = None;
+                }
+                None
+            }
             Gesture::Idle | Gesture::Pan => {
                 let start = self.tap.or((self.gesture == Gesture::Pan).then_some(at))?;
                 if released {
@@ -383,7 +403,10 @@ impl Canvas {
                     let own = matches!((hit, ed.selection), (Some(h), Selection::Note(s)) if h == s && s.pitch.is_some());
                     let mark = ed.mark().filter(|m| ed.layout(width).pick_mark(p, reach) == Some(*m)).and_then(|_| ed.mark_moved());
                     let pulled = ed.slur_bend().and_then(|from| Some((from, handle(ed, width, p, reach.max(8.0 / self.zoom))?)));
+                    let held = ed.staff_to_move().and_then(|(s, m)| ed.layout(width).staff_handle(s, m));
+                    let held = held.filter(|h| (h.x - p.x).hypot(h.y - p.y) <= reach.max(8.0 / self.zoom)).and_then(|_| ed.staff_moved());
                     self.gesture = match mark {
+                        _ if let Some(from) = held => Gesture::Staff { start, from, begun: false },
                         _ if let Some((from, by)) = pulled => Gesture::Bend { start, from, by, begun: false },
                         Some(from) => Gesture::Mark { start, from, begun: false },
                         None if own => Gesture::Pitch { start, moved: 0 },

@@ -276,7 +276,14 @@ impl Layout {
     }
 
     /// Heights of the staves from the first one's top line, wide enough apart for their music.
-    fn stack(score: &Score, staves: &[StaffId], Marks { top, bottom, top_most, .. }: &Marks) -> (f32, Vec<f32>, f32) {
+    fn stack(&self, score: &Score, staves: &[StaffId], units: &[Unit], Marks { top, bottom, top_most, .. }: &Marks) -> (f32, Vec<f32>, f32) {
+        let part = self.view.part().is_some();
+        let paged = matches!(self.flow, Flow::Pages { .. });
+        let measures = units.first().map_or(0, |u| u.measure)..units.last().map_or(0, |u| u.measure + u.eng.span);
+        let room = |i: usize| {
+            let here = measures.clone().filter(|_| paged).map(|m| score.room(staves[i], Some(m)).of(part)).find(|r| *r != 0);
+            f32::from(score.room(staves[i], None).of(part) + here.unwrap_or(0)) / 10.0
+        };
         let n = staves.len();
         let edges = |i: usize| barline(score.parts[staves[i].part].most_lines());
         let mut y = 0.0;
@@ -290,11 +297,13 @@ impl Layout {
             } else {
                 7.5
             };
-            y += (edges(i - 1).1 + base - edges(i).0).max(bottom[i - 1] - top[i] + 1.0);
+            let down = (edges(i - 1).1 + base - edges(i).0).max(bottom[i - 1] - top[i] + 1.0);
+            // Never over the staff before.
+            y += (down + room(i)).max(edges(i - 1).1 - edges(i).0 + 1.0);
             out.push(y);
         }
         // Room above for measure numbers, tempo and rehearsal marks.
-        ((top[0].min(-1.0) - 4.0).min(top_most - 2.5), out, y + bottom[n - 1])
+        ((top[0].min(-1.0) - 4.0).min(top_most - 2.5) - room(0).max(-3.0), out, y + bottom[n - 1])
     }
 
     fn continuous(&mut self, pass: &mut Pass) {
@@ -305,7 +314,7 @@ impl Layout {
         let mut x = vec![left];
         units.iter().for_each(|u| x.push(x[x.len() - 1] + u.eng.width(1.0)));
         let marks = self.marks(pass.score, &self.staves, &units, &x, 1.0, &Spans::new(pass.score, &self.staves));
-        let (above, ys, below) = Self::stack(pass.score, &self.staves, &marks);
+        let (above, ys, below) = self.stack(pass.score, &self.staves, &units, &marks);
         let top = 2.0;
         let y0 = top - above;
         self.size = pt(x[x.len() - 1] + 4.0, y0 + below + 3.0);
@@ -386,7 +395,7 @@ impl Layout {
                 }
             }
             let marks = self.marks(pass.score, &staves, &units, &x, stretch, &spans);
-            let (above, ys, below) = Self::stack(pass.score, &staves, &marks);
+            let (above, ys, below) = self.stack(pass.score, &staves, &units, &marks);
             let bottom_edge = page_top(page) + height - margin;
             let on_fresh_page = y == page_top(page) + margin || (page == 0 && self.systems.is_empty());
             if paged && y - above + below > bottom_edge && !on_fresh_page {
@@ -595,6 +604,13 @@ impl Layout {
             }
         }
         best.map(|b| b.1)
+    }
+
+    /// Where a staff can be taken hold of to move it: at the barline before a measure.
+    pub fn staff_handle(&self, staff: StaffId, measure: usize) -> Option<Pt> {
+        let (s, u) = self.find(measure)?;
+        let row = s.staves.iter().position(|x| *x == staff)?;
+        Some(pt(s.x[u], s.staff_y[row] + 2.0))
     }
 
     /// What stands above the staves for everyone, and the box around each.
