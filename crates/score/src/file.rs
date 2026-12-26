@@ -8,8 +8,8 @@ const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
 /// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing;
 /// 7 added clef changes inside a measure; 8 added lyrics, and notes
-/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`, `pages`, `turn` and octave lines; 14 added pedals, cues and marks for the upper voices.
-const VERSION: u32 = 14;
+/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`, `pages`, `turn` and octave lines; 14 added pedals and cues; 15 added marks for the upper voices alone.
+const VERSION: u32 = 15;
 
 #[derive(Serialize)]
 struct Out<'a> {

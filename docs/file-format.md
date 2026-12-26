@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 14,
+  "version": 15,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -43,8 +43,8 @@ have two. Version 12 added
 `chord` to `directions`. Version 13 added `tempos` and
 `turn` to `measures`, `turn` to a staff's measures, `octave`
 to `directions`, and `pages`. Version 14 added `pedal` to `directions`, and
-`cue` to a staff's measures, and `above` to those `directions` that can have it. Older
-files are valid version 14 files.
+`cue` to a staff's measures. Version 15 added `above` to
+`directions`. Older files are valid version 15 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
