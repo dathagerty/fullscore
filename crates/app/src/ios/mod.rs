@@ -15,14 +15,16 @@ use objc2_ui_kit::{
     UIWindowSceneDelegate,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 thread_local! {
     /// What winit draws into, and the scene that should show it: whichever comes first waits here.
     static VIEW: RefCell<Option<Retained<UIView>>> = const { RefCell::new(None) };
     static SCENE: RefCell<Option<Retained<UIWindowScene>>> = const { RefCell::new(None) };
+    /// Until when the screen may still be turning.
+    static TURNING: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 define_class!(
@@ -105,9 +107,17 @@ pub fn keep_clear(ctx: &Context, input: &mut RawInput) {
     let i = window.safeAreaInsets();
     let now = SafeAreaInsets(MarginF32 { left: i.left as f32, right: i.right as f32, top: i.top as f32, bottom: i.bottom as f32 });
     if input.screen_rect.is_some_and(|r| r != ctx.viewport_rect()) {
-        ctx.request_repaint_after(Duration::from_millis(500));
+        TURNING.set(Some(Instant::now() + Duration::from_secs(1)));
     }
     input.safe_area_insets = Some(now);
+}
+
+/// Goes on drawing while the screen turns, as nothing tells when its edges have changed. To be
+/// called while drawing: egui forgets what is asked for before.
+pub fn settle(ctx: &Context) {
+    if TURNING.get().is_some_and(|end| Instant::now() < end) {
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
 }
 
 /// Plays even when the device is set to silent, as music apps do, and along with other apps, so

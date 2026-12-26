@@ -1097,6 +1097,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
+        #[cfg(target_os = "ios")]
+        crate::ios::settle(&ctx);
         if !self.fitted && ctx.content_rect().width() < PHONE && self.ed.view.parts.len() > 1 && self.stored == self.ed.doc.version() && self.canvas.zoom == 8.0 {
             // A full score is unreadable on a phone: open on the first violins, or the first part.
             let first = self.ed.score().parts.iter().position(|p| p.instrument.id == "violin").unwrap_or(0);

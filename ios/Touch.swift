@@ -13,14 +13,21 @@ final class Touch: XCTestCase {
 
     func find(_ name: String, _ wait: TimeInterval = 10) -> XCUIElement {
         let all = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name))
-        XCTAssert(all.firstMatch.waitForExistence(timeout: wait), "No \(name) in: \(app.debugDescription.prefix(6000))")
+        XCTAssert(all.firstMatch.waitForExistence(timeout: wait), "No \(name) in: \(seen())")
         return all.firstMatch
+    }
+
+    /// Everything on the screen that has a name, and where.
+    func seen() -> String {
+        app.debugDescription.split(separator: "\n").filter { $0.contains("label:") }.map { line in
+            line.replacingOccurrences(of: "0x[0-9a-f]+, ", with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        }.joined(separator: "\n")
     }
 
     func until(_ what: String, _ seconds: Double = 15, _ happened: () -> Bool) {
         let end = Date().addingTimeInterval(seconds)
         while !happened() {
-            if Date() > end { return XCTFail("\(what) didn't happen: \(app.debugDescription.prefix(6000))") }
+            if Date() > end { return XCTFail("\(what) didn't happen: \(seen())") }
             Thread.sleep(forTimeInterval: 0.3)
         }
     }
@@ -69,7 +76,7 @@ final class Touch: XCTestCase {
         find("Score menu").tap()
         find("Save a copy…").tap()
         let save = app.buttons["Save"]
-        XCTAssert(save.waitForExistence(timeout: 30), "No picker: \(app.debugDescription.prefix(6000))")
+        XCTAssert(save.waitForExistence(timeout: 30), "No picker: \(seen())")
         save.tap()
         let saved = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Saved '"))
         until("Saving") { saved.count > 0 }
