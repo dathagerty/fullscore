@@ -37,6 +37,12 @@ MINGW* | MSYS*)
   ;;
 Linux)
   cargo build --locked --release -p fullscore
+  # cargo-packager fetches this for itself, but so that only whoever made the AppImage could run it.
+  run=${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage/AppRun-x86_64
+  mkdir -p "$(dirname "$run")"
+  curl -sSfL -o "$run" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+  echo "f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  $run" | sha256sum --check --quiet
+  chmod 755 "$run"
   pack deb,appimage --binaries-dir "$PWD/target/release"
   keep '*.deb' linux.deb
   keep '*.AppImage' linux.AppImage
