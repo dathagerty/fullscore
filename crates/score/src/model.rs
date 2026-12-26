@@ -328,6 +328,47 @@ pub struct Direction {
     /// Over the staff, and for its upper voices alone. Only for what [`DirectionKind::is_loudness`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub above: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub moved: Moved,
+}
+
+/// How far a mark was moved by hand from where it would be placed: to the right and up, in tenths
+/// of a staff space. The score and the parts are laid out differently, so each has its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Moved {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub score: [i16; 2],
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub part: [i16; 2],
+}
+
+/// The furthest a mark can be moved, in tenths of a staff space.
+pub const FURTHEST: i16 = 500;
+
+impl Moved {
+    pub fn of(&self, part: bool) -> [i16; 2] {
+        if part { self.part } else { self.score }
+    }
+    pub fn is_near(&self) -> bool {
+        self.score.iter().chain(&self.part).all(|x| (-FURTHEST..=FURTHEST).contains(x))
+    }
+    pub fn of_mut(&mut self, part: bool) -> &mut [i16; 2] {
+        if part { &mut self.part } else { &mut self.score }
+    }
+}
+
+/// A mark that can be moved.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum MarkId {
+    Direction(DirectionId),
+    /// The dynamic of the note or rest there.
+    Dynamic(Loc),
+}
+
+impl From<DirectionId> for MarkId {
+    fn from(id: DirectionId) -> MarkId {
+        MarkId::Direction(id)
+    }
 }
 
 /// Whether a voice is one of those with stems up when a staff is shared.
@@ -381,6 +422,13 @@ impl DirectionKind {
 }
 
 impl Direction {
+    pub fn new(at: Frac, kind: DirectionKind) -> Direction {
+        Direction { at, kind, above: false, moved: Moved::default() }
+    }
+    /// Whether two say the same, wherever they were moved to.
+    pub fn is_same(&self, o: &Direction) -> bool {
+        (self.at, self.above) == (o.at, o.above) && self.kind == o.kind
+    }
     /// The order marks are kept in: by time, then lines last.
     pub fn order(&self) -> (Frac, u8) {
         let kind = match self.kind {
@@ -680,6 +728,9 @@ pub struct Event {
     pub artics: Vec<Articulation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic: Option<Dynamic>,
+    /// Where that was moved to.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub dynamic_moved: Moved,
     #[serde(default, skip_serializing_if = "is_default")]
     pub slur_start: bool,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -725,6 +776,7 @@ impl Event {
             notes,
             artics: vec![],
             dynamic: None,
+            dynamic_moved: Moved::default(),
             slur_start: false,
             slur_end: false,
             phrase_start: false,
@@ -993,6 +1045,13 @@ impl Score {
     pub fn direction(&self, id: DirectionId) -> Option<&Direction> {
         let staff = self.parts.get(id.staff.part)?.staves.get(id.staff.staff)?;
         staff.measures.get(id.measure)?.directions.get(id.index)
+    }
+    /// How far a mark was moved, if there is one.
+    pub fn moved(&self, id: MarkId) -> Option<Moved> {
+        match id {
+            MarkId::Direction(id) => self.direction(id).map(|d| d.moved),
+            MarkId::Dynamic(loc) => self.event(loc).filter(|e| e.dynamic.is_some()).map(|e| e.dynamic_moved),
+        }
     }
     /// The moment `len` after another, staying before a barline rather than after it. Stops at the
     /// end of the score.

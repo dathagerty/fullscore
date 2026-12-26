@@ -6,7 +6,7 @@ use crate::playback::Playhead;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Ui, pos2, vec2};
 use engrave::{Layout, Pt, Scene};
-use score::{Base, Dur, Frac, Head, Loc, Pitch, Score, Tuplet, Turn};
+use score::{Base, Dur, Frac, Head, Loc, MarkId, Pitch, Score, Tuplet, Turn};
 use std::sync::Arc;
 
 /// Width of the frozen instrument names, in points.
@@ -21,6 +21,8 @@ enum Gesture {
     Place { start: Pt },
     /// Dragging the selected note: its written step at the start, and steps moved so far.
     Pitch { start: Pos2, moved: i32 },
+    /// Dragging the selected mark: how far it was moved before, and whether it has been since.
+    Mark { start: Pos2, from: [i16; 2], begun: bool },
     /// Two fingers, until all are lifted.
     Pinch,
 }
@@ -308,6 +310,19 @@ impl Canvas {
                 }
                 None
             }
+            Gesture::Mark { start, from, begun } => {
+                let by = (at - start) / self.zoom * 10.0;
+                // It is drawn to the place it would have by itself.
+                let near = |x: f32| if x.abs() < 2.5 { 0 } else { x.round().clamp(-9999.0, 9999.0) as i16 };
+                let to = [near(f32::from(from[0]) + by.x), near(f32::from(from[1]) - by.y)];
+                let begun = ed.move_mark_to(to, begun) || begun;
+                self.gesture = Gesture::Mark { start, from, begun };
+                if released {
+                    self.gesture = Gesture::Idle;
+                    self.tap = None;
+                }
+                None
+            }
             Gesture::Idle | Gesture::Pan => {
                 let start = self.tap.or((self.gesture == Gesture::Pan).then_some(at))?;
                 if released {
@@ -324,7 +339,12 @@ impl Canvas {
                     let reach = self.reach();
                     let hit = ed.layout(width).pick(p, reach);
                     let own = matches!((hit, ed.selection), (Some(h), Selection::Note(s)) if h == s && s.pitch.is_some());
-                    self.gesture = if own { Gesture::Pitch { start, moved: 0 } } else { Gesture::Pan };
+                    let mark = ed.mark().filter(|m| ed.layout(width).pick_mark(p, reach) == Some(*m)).and_then(|_| ed.mark_moved());
+                    self.gesture = match mark {
+                        Some(from) => Gesture::Mark { start, from, begun: false },
+                        None if own => Gesture::Pitch { start, moved: 0 },
+                        None => Gesture::Pan,
+                    };
                     self.tap = None;
                 }
                 if self.gesture == Gesture::Pan {
@@ -353,12 +373,15 @@ impl Canvas {
         let one = !extend && !ed.extend;
         let layout = ed.layout(width);
         // A note right under the pointer comes first, then marks, then notes nearby.
-        let mark = layout.pick_direction(p, reach * 0.5).filter(|_| one);
+        let mark = layout.pick_mark(p, reach * 0.5).filter(|_| one);
         let words = layout.pick_syllable(p, reach * 0.3).filter(|_| one && mark.is_none());
         let hit = layout.pick(p, if mark.is_some() || words.is_some() { 0.8 } else { reach });
         let place = layout.locate(p);
         if let (None, Some(id)) = (hit, mark) {
-            ed.selection = Selection::Direction(id);
+            ed.selection = match id {
+                MarkId::Direction(id) => Selection::Direction(id),
+                MarkId::Dynamic(l) => Selection::Dynamic(l),
+            };
         } else if let (None, Some((loc, verse))) = (hit, words) {
             // The first tap selects the note, and the next opens its words.
             if matches!(ed.selection, Selection::Note(e) if e.loc == loc) {
@@ -585,8 +608,13 @@ fn shown_at(ed: &Editor, loc: Loc, pos: i32, step: i32, written: Pitch) -> i32 {
 }
 
 fn ink(item: &engrave::Item, selected: Selection) -> Color32 {
-    if let (Selection::Direction(id), Some(d)) = (selected, item.direction) {
-        return if id == d { theme::ACCENT } else { theme::INK };
+    if let Some(m) = item.mark {
+        let on = match selected {
+            Selection::Direction(id) => m == id.into(),
+            Selection::Dynamic(l) => m == MarkId::Dynamic(l),
+            _ => false,
+        };
+        return if on { theme::ACCENT } else { theme::INK };
     }
     let Some(e) = item.elem else { return theme::INK };
     let on = match selected {

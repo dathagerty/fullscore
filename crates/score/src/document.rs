@@ -89,6 +89,16 @@ impl Document {
             self.mixed = fresh();
         }
     }
+    /// Runs an edit as part of the undo step before it, as while something is dragged.
+    pub fn edit_on<R>(&mut self, f: impl FnOnce(&mut Tx) -> R) -> R {
+        let steps = self.undo.len();
+        let r = self.edit(f);
+        if steps > 0 && self.undo.len() > steps {
+            let more = self.undo.pop().unwrap_or_default();
+            self.undo[steps - 1].extend(more);
+        }
+        r
+    }
     /// Runs an edit as one undo step.
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut Tx) -> R) -> R {
         let mut tx = Tx { score: &mut self.score, revs: &mut self.revs, inverse: vec![] };

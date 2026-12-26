@@ -1,5 +1,5 @@
 use crate::font::{self, Face};
-use score::{DirectionId, GraceId, Loc, Pitch};
+use score::{GraceId, Loc, MarkId, Pitch};
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Pt {
@@ -58,8 +58,8 @@ pub enum Shape {
 pub struct Item {
     pub shape: Shape,
     pub elem: Option<Elem>,
-    /// The hairpin or words this belongs to.
-    pub direction: Option<DirectionId>,
+    /// The dynamic, hairpin or words this belongs to.
+    pub mark: Option<MarkId>,
 }
 
 /// Shapes in painting order.
@@ -84,7 +84,7 @@ impl Scene {
         }
     }
     pub(crate) fn push(&mut self, shape: Shape, elem: Option<Elem>) {
-        self.items.push(Item { shape, elem, direction: None });
+        self.items.push(Item { shape, elem, mark: None });
     }
     pub(crate) fn music(&mut self, ch: char, x: f32, y: f32, scale: f32, elem: Option<Elem>) {
         let size = MUSIC * scale;

@@ -55,11 +55,7 @@ fn incremental_layout_matches_layout_from_scratch() {
         Box::new(|t| { t.enter(at(1), Dur::new(Base::Whole), &["C5".parse().unwrap()]); }),
         Box::new(|t| t.set_clef(VIOLIN, 3, Some(Clef::Bass))),
         Box::new(|t| t.set_key(2, Key::new(-5))),
-        Box::new(|t| t.add_direction(VIOLIN, 1, Direction {
-            at: Frac::new(1, 4),
-            kind: DirectionKind::Hairpin { shape: Hairpin::Diminuendo, len: Frac::new(9, 4) },
-            above: false,
-        })),
+        Box::new(|t| t.add_direction(VIOLIN, 1, Direction::new(Frac::new(1, 4), DirectionKind::Hairpin { shape: Hairpin::Diminuendo, len: Frac::new(9, 4) }))),
         Box::new(|t| t.insert_measures(4, 2)),
         Box::new(|t| t.remove_measures(2..5)),
         Box::new(|t| { t.set_time(0, TimeSig::new(3, 4)); }),
@@ -209,15 +205,15 @@ fn hairpins_and_words_touch_neither_notes_nor_each_other() {
     let doc = Document::new(demo());
     for flow in FLOWS {
         let scene = Engraver::default().layout(&doc, &full(&doc), flow).draw(doc.score(), Rect::EVERYTHING);
-        let (marks, rest): (Vec<&Item>, Vec<&Item>) = scene.items.iter().partition(|i| i.direction.is_some());
+        let (marks, rest): (Vec<&Item>, Vec<&Item>) = scene.items.iter().partition(|i| i.mark.is_some());
         let notes: Vec<_> = rest.into_iter().filter(|i: &&Item| i.elem.is_some()).collect();
         assert!(marks.len() > 40);
         for m in &marks {
             for n in &notes {
-                assert!(!bounds(m).intersects(&bounds(n)), "{:?} on {:?} in {flow:?}", m.direction, n.elem);
+                assert!(!bounds(m).intersects(&bounds(n)), "{:?} on {:?} in {flow:?}", m.mark, n.elem);
             }
-            for o in marks.iter().filter(|o| o.direction != m.direction) {
-                assert!(!bounds(m).intersects(&bounds(o)), "{:?} on {:?} in {flow:?}", m.direction, o.direction);
+            for o in marks.iter().filter(|o| o.mark != m.mark) {
+                assert!(!bounds(m).intersects(&bounds(o)), "{:?} on {:?} in {flow:?}", m.mark, o.mark);
             }
         }
     }
@@ -233,9 +229,9 @@ fn every_mark_can_be_touched_where_it_is_drawn() {
             for measure in 0..doc.score().measures.len() {
                 for index in 0..doc.score().staff_measure(staff, measure).directions.len() {
                     let id = DirectionId { staff, measure, index };
-                    let r = layout.direction_rect(id).unwrap();
+                    let r = layout.mark_rect(id).unwrap();
                     let middle = pt((r.min.x + r.max.x) / 2.0, (r.min.y + r.max.y) / 2.0);
-                    assert_eq!(layout.pick_direction(middle, 0.5), Some(id));
+                    assert_eq!(layout.pick_mark(middle, 0.5), Some(id.into()));
                     count += 1;
                 }
             }
@@ -255,16 +251,12 @@ fn a_hairpin_stops_short_of_dynamics_and_goes_on_over_a_system_break() {
             t.set_dynamic(l, Some(d));
         }
         // Begins on the p and ends at the barline, which is where the f begins.
-        t.add_direction(v, 0, Direction {
-            at: Frac::ZERO,
-            kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::ONE },
-            above: false,
-        });
+        t.add_direction(v, 0, Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::ONE }));
     });
     let place = |doc: &Document, flow| {
         let scene = Engraver::default().layout(doc, &full(doc), flow).draw(doc.score(), Rect::EVERYTHING);
         let dynamic = |d| scene.items.iter().find(|i| matches!(i.shape, Shape::Glyph { ch, .. } if ch == dynamic_glyph(d))).map(bounds).unwrap();
-        let lines: Vec<Rect> = scene.items.iter().filter(|i| i.direction.is_some()).map(bounds).collect();
+        let lines: Vec<Rect> = scene.items.iter().filter(|i| matches!(i.mark, Some(MarkId::Direction(_)))).map(bounds).collect();
         (dynamic(Dynamic::P), lines, dynamic(Dynamic::F))
     };
     let (p, lines, f) = place(&doc, Flow::Continuous);
@@ -273,7 +265,7 @@ fn a_hairpin_stops_short_of_dynamics_and_goes_on_over_a_system_break() {
 
     doc.edit(|t| {
         let kind = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(3, 2) };
-        t.add_direction(v, 0, Direction { at: Frac::ZERO, kind, above: false });
+        t.add_direction(v, 0, Direction::new(Frac::ZERO, kind));
     });
     let (_, lines, _) = place(&doc, Flow::Wrapped { width: 24.0 });
     assert_eq!(lines.len(), 4, "two lines on each system");
@@ -319,7 +311,7 @@ fn dynamics_during_a_note_or_rest_have_room_and_can_be_touched() {
         t.set_dynamic(l, Some(Dynamic::Sffz));
         for measure in 0..2 {
             for (beat, d) in [(1, Dynamic::Pppp), (2, Dynamic::Mf), (3, Dynamic::Ffff)] {
-                t.add_direction(v, measure, Direction { at: Frac::new(beat, 4), kind: DirectionKind::Dynamic(d), above: false });
+                t.add_direction(v, measure, Direction::new(Frac::new(beat, 4), DirectionKind::Dynamic(d)));
             }
         }
     });
@@ -329,7 +321,7 @@ fn dynamics_during_a_note_or_rest_have_room_and_can_be_touched() {
     let mut end = sffz.max.x;
     for measure in 0..2 {
         for index in 0..3 {
-            let r = layout.direction_rect(DirectionId { staff: v, measure, index }).unwrap();
+            let r = layout.mark_rect(DirectionId { staff: v, measure, index }).unwrap();
             assert!(r.min.x > end, "{index} of measure {measure} starts at {} before {end}", r.min.x);
             end = r.max.x;
         }
@@ -345,11 +337,11 @@ fn long_words_do_not_squash_a_short_hairpin() {
             t.enter(Loc { staff: v, measure: 0, voice: 0, at: Frac::new(n, 4) }, Dur::new(Base::Quarter), &["C5".parse().unwrap()]);
         }
         let at = Frac::ZERO;
-        t.add_direction(v, 0, Direction { at, kind: DirectionKind::Expression("molto cantando".into()), above: false });
-        t.add_direction(v, 0, Direction { at, kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2) }, above: false });
+        t.add_direction(v, 0, Direction::new(at, DirectionKind::Expression("molto cantando".into())));
+        t.add_direction(v, 0, Direction::new(at, DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2) }));
     });
     let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
-    let rect = |index| layout.direction_rect(DirectionId { staff: v, measure: 0, index }).unwrap();
+    let rect = |index| layout.mark_rect(DirectionId { staff: v, measure: 0, index }).unwrap();
     let (words, pin) = (rect(0), rect(1));
     assert!(pin.max.x - pin.min.x > 3.0 && words.min.y >= pin.max.y, "{pin:?} {words:?}");
 }
@@ -675,8 +667,8 @@ fn words_and_hairpins_keep_an_empty_staff() {
     doc.edit(|t| {
         t.set_style(Style { hide_empty: true, ..Style::default() });
         t.enter(Loc { staff: all[4], measure: 40, voice: 0, at: Frac::ZERO }, Dur::new(Base::Quarter), &["A2".parse().unwrap()]);
-        t.add_direction(all[0], 30, Direction { at: Frac::ZERO, kind: hairpin, above: false });
-        t.add_direction(all[1], 40, Direction { at: Frac::ZERO, kind: DirectionKind::Technique("tacet".into()), above: false });
+        t.add_direction(all[0], 30, Direction::new(Frac::ZERO, hairpin));
+        t.add_direction(all[1], 40, Direction::new(Frac::ZERO, DirectionKind::Technique("tacet".into())));
     });
     let layout = Engraver::default().layout(&doc, &full(&doc), PAPER);
     for (staff, there) in [(all[0], true), (all[1], true), (all[2], false), (all[4], true)] {
@@ -1073,7 +1065,7 @@ fn chord_symbols_stand_on_one_line_with_room_between() {
             for q in 0..4 {
                 let at = Frac::new(q, 4);
                 let kind = DirectionKind::Chord("Ebmaj7#11/Bb".parse().unwrap());
-                t.add_direction(staff, measure, Direction { at, kind, above: false });
+                t.add_direction(staff, measure, Direction::new(at, kind));
                 // Low and high notes, a long one, and then nothing at all.
                 if measure == 0 || measure == 1 && q == 0 {
                     let dur = Dur::new(if measure == 0 { Base::Quarter } else { Base::Whole });
@@ -1081,12 +1073,12 @@ fn chord_symbols_stand_on_one_line_with_room_between() {
                 }
             }
         }
-        t.add_direction(staff, 0, Direction { at: Frac::ZERO, kind: DirectionKind::Technique("solo".into()), above: false });
+        t.add_direction(staff, 0, Direction::new(Frac::ZERO, DirectionKind::Technique("solo".into())));
     });
     let scene = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous).draw(doc.score(), Rect::EVERYTHING);
     let mut marks: BTreeMap<(usize, usize), Rect> = BTreeMap::new();
     for i in &scene.items {
-        let Some(id) = i.direction else { continue };
+        let Some(MarkId::Direction(id)) = i.mark else { continue };
         let b = bounds(i);
         let r = marks.entry((id.measure, id.index)).or_insert(b);
         *r = Rect::new(r.min.x.min(b.min.x), r.min.y.min(b.min.y), r.max.x.max(b.max.x), r.max.y.max(b.max.y));
@@ -1099,7 +1091,7 @@ fn chord_symbols_stand_on_one_line_with_room_between() {
     let heads = scene.items.iter().filter(|i| i.elem.is_some()).map(bounds);
     assert!(heads.clone().all(|h| all.iter().all(|m| !m.intersects(&h))));
     // As a clarinet reads them, a tone higher: F.
-    let first = scene.items.iter().find(|i| i.direction.is_some_and(|d| (d.measure, d.index) == (0, 0))).unwrap();
+    let first = scene.items.iter().find(|i| matches!(i.mark, Some(MarkId::Direction(d)) if (d.measure, d.index) == (0, 0))).unwrap();
     assert!(matches!(first.shape, Shape::Glyph { ch: 'F', .. }));
 }
 
@@ -1195,7 +1187,7 @@ fn an_octave_line_brings_high_notes_down_onto_the_staff() {
     };
     let before = heights(&doc, &mut engraver);
     let kind = DirectionKind::Octave { octaves: 1, len: Frac::new(20, 1) };
-    doc.edit(|t| t.add_direction(id, 2, Direction { at: Frac::ZERO, kind, above: false }));
+    doc.edit(|t| t.add_direction(id, 2, Direction::new(Frac::ZERO, kind)));
     // Measures laid out before are not used again where the line changes them.
     let after = heights(&doc, &mut engraver);
     let moved: Vec<usize> = (0..30).filter(|m| after[*m] == before[*m] + 3.5).collect();
@@ -1268,19 +1260,61 @@ fn marks_for_the_upper_voice_stand_over_the_staff() {
         t.set_dynamic(at(0, 0), Some(Dynamic::P));
         t.set_dynamic(at(1, 0), Some(Dynamic::F));
         for (shape, above) in [(Hairpin::Crescendo, true), (Hairpin::Diminuendo, false)] {
-            t.add_direction(id, 0, Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape, len: Frac::new(3, 4) }, above });
+            t.add_direction(id, 0, Direction { above, ..Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape, len: Frac::new(3, 4) }) });
         }
     });
     let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
     let top = layout.staff_top(id, 0).unwrap();
     let scene = layout.draw(doc.score(), Rect::EVERYTHING);
     let dynamic = |d| scene.items.iter().find(|i| matches!(i.shape, Shape::Glyph { ch, .. } if ch == dynamic_glyph(d))).map(bounds).unwrap();
-    let hair = |index| layout.direction_rect(DirectionId { staff: id, measure: 0, index }).unwrap();
+    let hair = |index| layout.mark_rect(DirectionId { staff: id, measure: 0, index }).unwrap();
     for (index, loud) in [Dynamic::P, Dynamic::F].into_iter().enumerate() {
         let (h, d) = (hair(index), dynamic(loud));
         let over = index == 0;
         assert!(if over { h.max.y < top && d.max.y < top } else { h.min.y > top + 4.0 && d.min.y > top + 4.0 });
         // It starts after its own dynamic.
         assert!(h.min.x > d.max.x && h.min.x < d.max.x + 2.0);
+    }
+}
+
+#[test]
+fn a_mark_moved_by_hand_leaves_the_rest_alone() {
+    let mut doc = Document::new(demo());
+    let ids: Vec<MarkId> = {
+        let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
+        let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+        let mut all: Vec<MarkId> = scene.items.iter().filter_map(|i| i.mark).collect();
+        all.dedup();
+        all
+    };
+    // A dynamic that belongs to a note, and a mark of the staff.
+    let note = *ids.iter().find(|i| matches!(i, MarkId::Dynamic(_))).unwrap();
+    let staff = *ids.iter().find(|i| matches!(i, MarkId::Direction(_))).unwrap();
+    for id in [note, staff] {
+        let rects = |doc: &Document, view: &View| {
+            let layout = Engraver::default().layout(doc, view, Flow::Continuous);
+            ids.iter().map(|i| layout.mark_rect(*i)).collect::<Vec<_>>()
+        };
+        let part = match id {
+            MarkId::Dynamic(l) => l.staff.part,
+            MarkId::Direction(d) => d.staff.part,
+        };
+        let alone = View { parts: vec![part], concert: false };
+        let (before, before_alone) = (rects(&doc, &full(&doc)), rects(&doc, &alone));
+        doc.edit(|t| t.move_mark(id, false, [15, 5]));
+        for (i, (a, b)) in before.iter().zip(rects(&doc, &full(&doc))).enumerate() {
+            let (a, b) = (a.unwrap(), b.unwrap());
+            let (dx, dy) = (b.min.x - a.min.x, b.min.y - a.min.y);
+            let expected = if ids[i] == id { (1.5, -0.5) } else { (0.0, 0.0) };
+            assert!((dx - expected.0).abs() < 1e-3 && (dy - expected.1).abs() < 1e-3, "{:?} {dx} {dy}", ids[i]);
+        }
+        // The part has a place of its own for it.
+        assert_eq!(before_alone, rects(&doc, &alone));
+        doc.edit(|t| t.move_mark(id, true, [0, -20]));
+        let i = ids.iter().position(|x| *x == id).unwrap();
+        let (a, b) = (before_alone[i].unwrap(), rects(&doc, &alone)[i].unwrap());
+        assert!((b.min.y - a.min.y - 2.0).abs() < 1e-3 && (b.min.x - a.min.x).abs() < 1e-3);
+        assert_eq!(doc.score().moved(id), Some(Moved { score: [15, 5], part: [0, -20] }));
+        assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
     }
 }

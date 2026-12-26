@@ -16,6 +16,8 @@ pub enum Selection {
     Measures { from: (StaffId, usize), to: (StaffId, usize) },
     /// A hairpin or words.
     Direction(DirectionId),
+    /// The dynamic of a note or rest.
+    Dynamic(Loc),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -196,6 +198,7 @@ impl Editor {
                 staff_ok(from.0) && staff_ok(to.0) && from.1.max(to.1) < s.measures.len()
             }
             Selection::Direction(id) => staff_ok(id.staff) && s.direction(id).is_some(),
+            Selection::Dynamic(l) => loc_ok(l) && s.moved(MarkId::Dynamic(l)).is_some(),
         };
         if !keep {
             self.selection = Selection::None;
@@ -614,7 +617,7 @@ impl Editor {
 
     pub fn start_writing(&mut self) {
         self.writing = true;
-        if let Selection::Note(Elem { loc, .. }) | Selection::Span { from: loc, .. } = self.selection {
+        if let Selection::Note(Elem { loc, .. }) | Selection::Span { from: loc, .. } | Selection::Dynamic(loc) = self.selection {
             self.cursor = loc;
         } else if let Selection::Measures { from, to } = self.selection {
             let staff = from.0.min(to.0);
@@ -770,6 +773,9 @@ impl Editor {
 
     /// Selects the next or previous event in the same voice.
     pub fn select_beside(&mut self, by: i32) {
+        if self.nudge(by * 5, 0) {
+            return;
+        }
         let Selection::Note(e) = self.selection else { return };
         let s = self.score();
         // Graces and their note, in the order they are read.
@@ -823,6 +829,7 @@ impl Editor {
             Selection::Span { from, to } => ((from.staff, from.measure), (to.staff, to.measure)),
             Selection::Measures { from, to } => (from, to),
             Selection::Direction(id) => ((id.staff, id.measure), (id.staff, id.measure)),
+            Selection::Dynamic(l) => ((l.staff, l.measure), (l.staff, l.measure)),
         };
         let (a, b) = (from.0.min(to.0), from.0.max(to.0));
         let staves = self.view.staves(self.score()).into_iter().filter(|s| (a..=b).contains(s)).collect();
@@ -854,7 +861,7 @@ impl Editor {
     pub(crate) fn events(&self) -> Vec<Loc> {
         let s = self.score();
         match self.selection {
-            Selection::None | Selection::Direction(_) => vec![],
+            Selection::None | Selection::Direction(_) | Selection::Dynamic(_) => vec![],
             Selection::Note(e) => vec![e.loc],
             Selection::Span { from, to } => {
                 let mut out = vec![from];
@@ -932,6 +939,10 @@ impl Editor {
                 // Another mark may have moved into its place.
                 self.selection = Selection::None;
             }
+            Selection::Dynamic(l) => {
+                self.edit(|t| t.set_dynamic(l, None));
+                self.selection = Selection::None;
+            }
             _ => {
                 let locs = self.events();
                 self.edit(|t| locs.iter().for_each(|l| { t.delete(*l); }));
@@ -980,8 +991,44 @@ impl Editor {
         self.repair();
     }
 
-    /// Moves notes along the staff, staying in the key, or to the next sound of a kit.
+    /// The mark that is selected.
+    pub fn mark(&self) -> Option<MarkId> {
+        match self.selection {
+            Selection::Direction(id) => Some(MarkId::Direction(id)),
+            Selection::Dynamic(l) => Some(MarkId::Dynamic(l)),
+            _ => None,
+        }
+    }
+
+    /// How far the selected mark was moved by hand, where it is shown now.
+    pub fn mark_moved(&self) -> Option<[i16; 2]> {
+        Some(self.score().moved(self.mark()?)?.of(self.view.part().is_some()))
+    }
+
+    /// Moves the selected mark so far from its own place. `on` says that this goes on from the edit
+    /// before, as part of one step. Returns whether anything changed.
+    pub fn move_mark_to(&mut self, to: [i16; 2], on: bool) -> bool {
+        let (Some(id), Some(old)) = (self.mark(), self.mark_moved()) else { return false };
+        let part = self.view.part().is_some();
+        let f = |t: &mut Tx| t.move_mark(id, part, to);
+        if on { self.doc.edit_on(f) } else { self.doc.edit(f) }
+        self.mark_moved() != Some(old)
+    }
+
+    /// Moves the selected mark a little, in tenths of a space to the right and up. Returns whether
+    /// there is one.
+    pub fn nudge(&mut self, right: i32, up: i32) -> bool {
+        let Some([x, y]) = self.mark_moved() else { return false };
+        self.move_mark_to([x + right as i16, y + up as i16], false);
+        true
+    }
+
+    /// Moves notes along the staff, staying in the key, or to the next sound of a kit. Marks move
+    /// half a space.
     pub fn step(&mut self, by: i32) {
+        if self.nudge(0, by * 5) {
+            return;
+        }
         self.repitch(|e, l, p| {
             if let Some(d) = e.instrument(l).drum_beside(p, by) {
                 return d.at;
@@ -993,6 +1040,9 @@ impl Editor {
         });
     }
     pub fn semitone(&mut self, by: i32) {
+        if self.nudge(0, by * 5) {
+            return;
+        }
         self.repitch(|e, l, p| {
             if let Some(d) = e.instrument(l).drum_beside(p, by) {
                 return d.at;
@@ -1002,6 +1052,9 @@ impl Editor {
         });
     }
     pub fn octave(&mut self, by: i32) {
+        if self.nudge(0, by * 20) {
+            return;
+        }
         self.repitch(|e, l, p| if e.instrument(l).is_kit() { p } else { Pitch { octave: p.octave + by as i8, ..p } });
     }
 
@@ -1141,6 +1194,10 @@ impl Editor {
             });
             return;
         }
+        if let Selection::Dynamic(l) = self.selection {
+            self.edit(|t| t.set_dynamic(l, d));
+            return self.repair();
+        }
         let under = |at: Loc| {
             let there = self.score().staff_measure(at.staff, at.measure).directions.iter();
             let index = there.clone().position(|o| o.at == at.at && matches!(o.kind, DirectionKind::Dynamic(_)));
@@ -1156,7 +1213,7 @@ impl Editor {
             self.edit(|t| {
                 for (l, old) in places {
                     match (d, old) {
-                        (Some(d), _) => t.add_direction(l.staff, l.measure, Direction { at: l.at, kind: DirectionKind::Dynamic(d), above: false }),
+                        (Some(d), _) => t.add_direction(l.staff, l.measure, Direction::new(l.at, DirectionKind::Dynamic(d))),
                         (None, Some(id)) => t.remove_direction(id),
                         (None, None) => {}
                     }
@@ -1216,7 +1273,8 @@ impl Editor {
     fn stretches(&self) -> Vec<Stretch> {
         let s = self.score();
         let mut out: Vec<Stretch> = Vec::new();
-        for l in self.events() {
+        let mark = if let Selection::Dynamic(l) = self.selection { Some(l) } else { None };
+        for l in self.events().into_iter().chain(mark) {
             let Some(e) = s.event(l).filter(|e| !e.is_rest()) else { continue };
             let (from, to) = ((l.measure, l.at), (l.measure, l.at + e.dur.len()));
             match out.iter_mut().find(|x| x.0 == l.staff) {
@@ -1298,11 +1356,11 @@ impl Editor {
             .into_iter()
             .map(|(staff, from, to)| {
                 let len = self.score().between(from, to);
-                (staff, from.0, Direction { at: from.1, kind: kind(len), above: false })
+                (staff, from.0, Direction::new(from.1, kind(len)))
             })
             .collect();
         let place = |s: &Score, (staff, measure, d): &(StaffId, usize, Direction)| {
-            let index = s.staff_measure(*staff, *measure).directions.iter().position(|x| x == d)?;
+            let index = s.staff_measure(*staff, *measure).directions.iter().position(|x| x.is_same(d))?;
             Some(DirectionId { staff: *staff, measure: *measure, index })
         };
         let there = new.iter().all(|n| place(self.score(), n).is_some());
@@ -1330,7 +1388,7 @@ impl Editor {
         let places = self.stretches();
         self.edit(|t| {
             for (staff, (measure, at), _) in places {
-                t.add_direction(staff, measure, Direction { at, kind: kind.clone(), above: false });
+                t.add_direction(staff, measure, Direction::new(at, kind.clone()));
             }
         });
     }
@@ -1341,7 +1399,7 @@ impl Editor {
         let s = self.score();
         match self.selection {
             Selection::Direction(id) => s.direction(id).filter(|d| d.kind.is_loudness() && !s.is_sung(id.staff)).map(|d| d.above),
-            Selection::Note(Elem { loc, grace: None, .. }) => {
+            Selection::Note(Elem { loc, grace: None, .. }) | Selection::Dynamic(loc) => {
                 let plain = s.event(loc)?.dynamic.is_some_and(|d| !d.passes());
                 (plain && is_upper(loc.voice) && !s.is_sung(loc.staff)).then(|| s.dynamic_is_above(loc, &s.ends_above(loc.staff)))
             }
@@ -1354,26 +1412,26 @@ impl Editor {
         let Some(above) = self.side_selected() else { return };
         match self.selection {
             Selection::Direction(id) => {
-                let Some(new) = self.score().direction(id).map(|d| Direction { above: !above, ..d.clone() }) else { return };
+                let Some(new) = self.score().direction(id).map(|d| Direction { above: !above, moved: Moved::default(), ..d.clone() }) else { return };
                 self.edit(|t| t.set_above(id, !above));
                 self.select_mark(id.staff, id.measure, &new);
             }
-            Selection::Note(e) if !above => {
+            Selection::Note(Elem { loc, .. }) | Selection::Dynamic(loc) if !above => {
                 // Set apart from its note, which is for all.
-                let Some(d) = self.score().event(e.loc).and_then(|e| e.dynamic) else { return };
-                let new = Direction { at: e.loc.at, kind: DirectionKind::Dynamic(d), above: true };
+                let Some(d) = self.score().event(loc).and_then(|e| e.dynamic) else { return };
+                let new = Direction { above: true, ..Direction::new(loc.at, DirectionKind::Dynamic(d)) };
                 self.edit(|t| {
-                    t.set_dynamic(e.loc, None);
-                    t.add_direction(e.loc.staff, e.loc.measure, new.clone());
+                    t.set_dynamic(loc, None);
+                    t.add_direction(loc.staff, loc.measure, new.clone());
                 });
-                self.select_mark(e.loc.staff, e.loc.measure, &new);
+                self.select_mark(loc.staff, loc.measure, &new);
             }
             _ => self.notice = Some("It goes with a hairpin over the staff, or another voice has its own here.".into()),
         }
     }
 
     fn select_mark(&mut self, staff: StaffId, measure: usize, d: &Direction) {
-        let index = self.score().staff_measure(staff, measure).directions.iter().position(|o| o == d);
+        let index = self.score().staff_measure(staff, measure).directions.iter().position(|o| o.is_same(d));
         self.selection = index.map_or(Selection::None, |index| Selection::Direction(DirectionId { staff, measure, index }));
     }
 
@@ -1427,7 +1485,7 @@ impl Editor {
                 t.remove_direction(DirectionId { staff, measure, index });
             }
             if let Ok(h) = new {
-                t.add_direction(staff, measure, Direction { at, kind: DirectionKind::Chord(h), above: false });
+                t.add_direction(staff, measure, Direction::new(at, DirectionKind::Chord(h)));
             }
         });
         if matches!(self.selection, Selection::Direction(_)) {
@@ -1625,7 +1683,7 @@ mod tests {
         enter(&mut e, 0, &[Step::C, Step::D, Step::E]);
         select_measures(&mut e, (0, 0), (2, 1));
         e.hairpin(Hairpin::Crescendo);
-        let pin = |shape| Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape, len: Frac::new(3, 4) }, above: false };
+        let pin = |shape| Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape, len: Frac::new(3, 4) });
         assert_eq!(directions(&e, 0, 0), [pin(Hairpin::Crescendo)]);
         assert!(directions(&e, 1, 0).is_empty() && directions(&e, 2, 0).is_empty());
         // The other shape takes its place, and the same again removes it.
@@ -1642,7 +1700,7 @@ mod tests {
         enter(&mut e, 0, &[Step::C]);
         let start = Loc { staff: staff(0), measure: 0, voice: 0, at: Frac::ZERO };
         let beat = |n| Frac::new(n, 4);
-        let at = |n, d| Direction { at: beat(n), kind: DirectionKind::Dynamic(d), above: false };
+        let at = |n, d| Direction::new(beat(n), DirectionKind::Dynamic(d));
         e.selection = Selection::Span { from: start, to: start };
         assert_eq!(e.beats_within(), [beat(1)]);
         e.dynamic(Some(Dynamic::F), None);
@@ -2116,5 +2174,36 @@ mod tests {
         assert_eq!(starts.len(), n);
         assert!(starts.is_sorted() && starts.iter().all(|s| s % 2 == 0), "{starts:?}");
         assert_eq!(e.view, before);
+    }
+
+    #[test]
+    fn marks_are_moved_apart_in_the_score_and_in_a_part() {
+        let mut e = Editor::new(demo());
+        let at = e.score().staff_ids().flat_map(|staff| (0..6).map(move |measure| Loc { staff, measure, voice: 0, at: Frac::ZERO }));
+        let at = at.into_iter().find(|l| e.score().event(*l).is_some_and(|e| e.dynamic.is_some())).unwrap();
+        e.selection = Selection::Dynamic(at);
+        assert_eq!(e.mark_moved(), Some([0, 0]));
+        // A drag is one step to undo.
+        assert!(e.move_mark_to([10, 0], false));
+        assert!(e.move_mark_to([20, -8], true));
+        assert!(!e.move_mark_to([20, -8], true));
+        e.step(1);
+        e.select_beside(-1);
+        assert_eq!(e.mark_moved(), Some([15, -3]));
+        e.view.parts = vec![at.staff.part];
+        assert_eq!(e.mark_moved(), Some([0, 0]));
+        e.view = View::full(e.score(), false);
+        e.undo();
+        e.undo();
+        e.undo();
+        e.selection = Selection::Dynamic(at);
+        assert_eq!(e.mark_moved(), Some([0, 0]));
+        assert!(!e.doc.can_undo());
+        // It is changed and removed like any other mark, and its note stays.
+        e.dynamic(Some(Dynamic::Pp), None);
+        assert_eq!((e.score().event(at).unwrap().dynamic, e.selection), (Some(Dynamic::Pp), Selection::Dynamic(at)));
+        e.delete();
+        let ev = e.score().event(at).unwrap();
+        assert!(ev.dynamic.is_none() && !ev.is_rest() && e.selection == Selection::None);
     }
 }

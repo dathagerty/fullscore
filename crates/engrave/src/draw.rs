@@ -16,7 +16,8 @@ impl Layout {
     pub fn draw(&self, score: &Score, clip: Rect) -> Scene {
         let mut out = Scene::default();
         for (i, s) in self.systems.iter().enumerate() {
-            if s.bottom + 4.0 >= clip.min.y && s.top - 4.0 <= clip.max.y {
+            let more = s.marks.strayed + 4.0;
+            if s.bottom + more >= clip.min.y && s.top - more <= clip.max.y {
                 self.system(score, i, s, clip, &mut out);
             }
         }
@@ -125,8 +126,8 @@ impl Layout {
             let y = s.staff_y[row];
             x1 >= clip.min.x - 2.0
                 && x0 <= clip.max.x + 2.0
-                && y + s.marks.bottom[row] >= clip.min.y - 2.0
-                && y + s.marks.top[row] <= clip.max.y + 2.0
+                && y + s.marks.bottom[row] + s.marks.strayed >= clip.min.y - 2.0
+                && y + s.marks.top[row] - s.marks.strayed <= clip.max.y + 2.0
         };
         for l in s.marks.slurs.iter().filter(|l| seen(l.row, l.curve[0].x, l.curve[3].x)) {
             let p = l.curve.map(|p| pt(p.x, p.y + s.staff_y[l.row]));
@@ -207,7 +208,7 @@ impl Layout {
                     }
                 }
             }
-            out.items[first..].iter_mut().for_each(|i| i.direction = m.id);
+            out.items[first..].iter_mut().for_each(|i| i.mark = m.id);
         }
     }
 

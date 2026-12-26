@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 15,
+  "version": 16,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -44,7 +44,8 @@ have two. Version 12 added
 `turn` to `measures`, `turn` to a staff's measures, `octave`
 to `directions`, and `pages`. Version 14 added `pedal` to `directions`, and
 `cue` to a staff's measures. Version 15 added `above` to
-`directions`. Older files are valid version 15 files.
+`directions`. Version 16 added `moved` to
+`directions` and `dynamic_moved` to events. Older files are valid version 16 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -129,6 +130,7 @@ the second and fourth down. An event has:
 | `notes` | Its pitches, lowest first. None means a rest. |
 | `artics` | Any of `staccato`, `tenuto`, `accent`, `marcato`, `fermata`, `harmonic`, `up-bow`, `down-bow`, `breath`. A breath follows the note. |
 | `dynamic` | `n` (nothing), `pppp` to `ffff`, `fp`, `sfp`, `sf`, `sfz`, `sffz`, `fz`, `rf` or `rfz`, taking effect here. |
+| `dynamic_moved` | How far that dynamic was moved by hand: see `moved` under `directions`. |
 | `slur_start`, `slur_end` | A slur starts or ends here. |
 | `phrase_start`, `phrase_end` | A second slur that lies over or across the others, such as a phrase mark, starts or ends here. |
 | `tremolo` | Strokes through the stem, 1 to 5. |
@@ -171,5 +173,6 @@ fraction of a whole note. Each has one of:
 | `expression` | Words such as `"dolce"`, written in italics below the staff. |
 | `hairpin` | `shape` is `crescendo` or `diminuendo`; `len` is how long it lasts, as a fraction of a whole note, and may cross into later measures. |
 | `above` | Beside `dynamic`, `expression` or `hairpin`, when true: it is written over the staff and is only for the upper voices, the first and third. Others are for every voice, but where an upper one has its own. |
+| `moved` | Beside any of these: how far it was moved by hand from where a program would place it. `score` and `part` are each two whole numbers, tenths of a staff space to the right and up, from -500 to 500. The first is for the full score and the second for the part by itself. |
 | `octave` | An octave line: `octaves` is how many octaves higher than written its notes sound, one of 1 (8va), -1 (8vb), 2 (15ma) and -2 (15mb); `len` is how long it lasts, as for a hairpin. It covers the notes that start in that time. Their pitches are as they sound, as always. |
 | `pedal` | The pedal is down for as long as `len` says, for every staff of the part. It is written on the last of them. One that starts where another ends is a change of pedal. |

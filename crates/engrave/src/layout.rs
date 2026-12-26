@@ -325,7 +325,7 @@ impl Layout {
 
     fn marks(&self, score: &Score, staves: &[StaffId], units: &[Unit], x: &[f32], stretch: f32, spans: &Spans) -> Marks {
         let numbered = matches!(self.flow, Flow::Continuous);
-        Line { score, staves, units, x, stretch, numbered, concert: self.view.concert }.place(spans)
+        Line { score, staves, units, x, stretch, numbered, concert: self.view.concert, part: self.view.part().is_some() }.place(spans)
     }
 
     fn wrapped(&mut self, pass: &mut Pass, width: f32, height: f32, margin: f32) {
@@ -553,10 +553,10 @@ impl Layout {
         best.map(|b| b.1)
     }
 
-    /// The hairpin or words nearest a point, within a radius.
-    pub fn pick_direction(&self, p: Pt, radius: f32) -> Option<DirectionId> {
-        let mut best: Option<(f32, DirectionId)> = None;
-        for s in self.systems.iter().filter(|s| s.top - 4.0 <= p.y && p.y <= s.bottom + 4.0) {
+    /// The dynamic, hairpin or words nearest a point, within a radius.
+    pub fn pick_mark(&self, p: Pt, radius: f32) -> Option<MarkId> {
+        let mut best: Option<(f32, MarkId)> = None;
+        for s in self.systems.iter() {
             for m in &s.marks.marks {
                 let Some(id) = m.id else { continue };
                 let y = s.staff_y[m.row];
@@ -585,7 +585,8 @@ impl Layout {
     }
 
     /// The box around a hairpin or words, or the first piece of one broken over systems.
-    pub fn direction_rect(&self, id: DirectionId) -> Option<Rect> {
+    pub fn mark_rect(&self, id: impl Into<MarkId>) -> Option<Rect> {
+        let id = id.into();
         self.systems.iter().find_map(|s| {
             let m = s.marks.marks.iter().find(|m| m.id == Some(id))?;
             let y = s.staff_y[m.row];

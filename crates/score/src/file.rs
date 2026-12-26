@@ -8,8 +8,8 @@ const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
 /// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing;
 /// 7 added clef changes inside a measure; 8 added lyrics, and notes
-/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`, `pages`, `turn` and octave lines; 14 added pedals and cues; 15 added marks for the upper voices alone.
-const VERSION: u32 = 15;
+/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`, `pages`, `turn` and octave lines; 14 added pedals and cues; 15 added marks for the upper voices alone; 16 added marks moved by hand.
+const VERSION: u32 = 16;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -168,7 +168,7 @@ impl Score {
                             DirectionKind::Dynamic(_) | DirectionKind::Chord(_) => true,
                             DirectionKind::Technique(t) | DirectionKind::Expression(t) => !t.trim().is_empty(),
                         };
-                        let fine = fine && (!d.above || d.kind.is_loudness());
+                        let fine = fine && (!d.above || d.kind.is_loudness()) && d.moved.is_near();
                         if !fine || !bounded(d.at) || d.at < Frac::ZERO || d.at >= self.measures[i].len() {
                             return Err(format!("{name}, measure {}: an impossible mark", i + 1));
                         }
@@ -185,6 +185,9 @@ impl Score {
                         for e in v {
                             if !e.dur.is_valid() {
                                 return Err(format!("{name}, measure {}: an impossible note value", i + 1));
+                            }
+                            if !e.dynamic_moved.is_near() {
+                                return Err(format!("{name}, measure {}: a mark too far away", i + 1));
                             }
                             if e.all_notes().any(|n| !n.pitch.is_valid()) {
                                 return Err(format!("{name}, measure {}: an impossible pitch", i + 1));

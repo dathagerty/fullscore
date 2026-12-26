@@ -1408,7 +1408,7 @@ impl<'a> Reader<'a> {
             return self.lose("marks after the end");
         }
         let list = &mut score.parts[id.part].staves[id.staff].measures[m].directions;
-        let d = Direction { at, kind, above };
+        let d = Direction { above, ..Direction::new(at, kind) };
         if !list.contains(&d) {
             let i = list.partition_point(|o| o.order() <= d.order());
             list.insert(i, d);

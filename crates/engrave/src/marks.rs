@@ -86,7 +86,7 @@ pub struct Mark {
     /// Baseline.
     pub y: f32,
     pub sign: Sign,
-    pub id: Option<DirectionId>,
+    pub id: Option<MarkId>,
 }
 
 /// Room for the numeral of an octave line.
@@ -209,6 +209,8 @@ pub struct Marks {
     pub top_most: f32,
     pub top: Vec<f32>,
     pub bottom: Vec<f32>,
+    /// How far marks may be beyond those, having been moved by hand.
+    pub strayed: f32,
 }
 
 /// A hairpin on a visible staff, with both ends as (measure, offset).
@@ -388,6 +390,8 @@ pub struct Line<'a> {
     pub numbered: bool,
     /// Whether everyone reads concert pitch.
     pub concert: bool,
+    /// Whether this is a part by itself, where marks are moved apart from the score.
+    pub part: bool,
 }
 
 impl Line<'_> {
@@ -447,6 +451,14 @@ impl Line<'_> {
             out.bottom.push(bottom);
         }
         self.over(&xs, &mut out);
+        // All of this went as if nothing had been moved by hand, so that moving one mark leaves the
+        // others alone, and the staves too.
+        for m in &mut out.marks {
+            let Some(moved) = m.id.and_then(|id| self.score.moved(id)) else { continue };
+            let [right, up] = moved.of(self.part).map(|x| f32::from(x) / 10.0);
+            (m.x0, m.x1, m.y) = (m.x0 + right, m.x1 + right, m.y - up);
+            out.strayed = out.strayed.max(up.abs());
+        }
         out
     }
 
@@ -698,7 +710,7 @@ impl Line<'_> {
             let x1 = if ends { reached.or_else(|| Some(self.x_of(s.to, xs)? - 0.5)).unwrap_or(edge) } else { edge };
             let sign = Sign::Octave { octaves: s.octaves, again, ends };
             let x1 = x1.max(x0 + octave_width(s.octaves, again) + 0.2);
-            let m = Mark { row, x0, x1, y: 0.0, sign, id: Some(s.id) };
+            let m = Mark { row, x0, x1, y: 0.0, sign, id: Some(s.id.into()) };
             out.push(self.beside(m, xs, Around { slurs, ornaments: out }, 0.6, s.octaves < 0));
         }
     }
@@ -726,7 +738,7 @@ impl Line<'_> {
                 false => (PedalEnd::Up, self.x_of(p.to, xs).unwrap_or(last_bar) - 0.4),
             };
             let least = if from == PedalStart::Sign { music_bounds(PED).max.x * PEDAL + 0.8 } else { 1.2 };
-            let m = Mark { row, x0, x1: x1.max(x0 + least), y: 0.0, sign: Sign::Pedal(from, to), id: Some(p.id) };
+            let m = Mark { row, x0, x1: x1.max(x0 + least), y: 0.0, sign: Sign::Pedal(from, to), id: Some(p.id.into()) };
             let floor = self.reach(row, (m.x0, m.x1), xs, around).1;
             let floor = louds.iter().filter(|o| o.overlaps(&m)).fold(floor, |f, o| f.max(o.bottom()));
             y = y.max(floor + 0.5 + (m.y - m.top()));
@@ -817,7 +829,7 @@ impl Line<'_> {
                 let text = h.transpose(to_written).text();
                 let x0 = self.x[u] + unit.eng.x_at(d.at, &xs[u]);
                 let x1 = x0 + text_width(Face::Roman, &text, CHORD);
-                let m = Mark { row, x0, x1, y: 0.0, sign: Sign::Chord(text), id: Some(DirectionId { staff, measure: unit.measure, index }) };
+                let m = Mark { row, x0, x1, y: 0.0, sign: Sign::Chord(text), id: Some(DirectionId { staff, measure: unit.measure, index }.into()) };
                 let mut roof = self.reach(row, (x0, x1), xs, around).0;
                 if self.numbered && row == 0 {
                     roof = roof.min(self.over_numbers((self.unit_at(x0), self.unit_at(x1)), (x0, x1)));
@@ -836,7 +848,7 @@ impl Line<'_> {
         let mut done = self.chords(row, xs, around, louds);
         for (u, unit) in self.units.iter().enumerate() {
             let at = |at| self.x[u] + unit.eng.x_at(at, &xs[u]);
-            let mut all: Vec<(f32, String, Option<DirectionId>)> = Vec::new();
+            let mut all: Vec<(f32, String, Option<MarkId>)> = Vec::new();
             // What comes next is told as soon as the player is free.
             all.extend(self.instruments(staff, unit).map(|(t, now)| (if now { at(Frac::ZERO) } else { self.x[u] + 0.8 }, t, None)));
             // Whose notes a cue shows, over the first.
@@ -850,7 +862,7 @@ impl Line<'_> {
             }
             for (index, d) in self.score.staff_measure(staff, unit.measure).directions.iter().enumerate() {
                 if let DirectionKind::Technique(text) = &d.kind {
-                    all.push((at(d.at), text.clone(), Some(DirectionId { staff, measure: unit.measure, index })));
+                    all.push((at(d.at), text.clone(), Some(DirectionId { staff, measure: unit.measure, index }.into())));
                 }
             }
             for (x0, text, id) in all {
@@ -951,12 +963,12 @@ impl Line<'_> {
                 let Some(g) = c.dynamic.filter(|_| mine(self.score.dynamic_is_above(c.loc(unit.measure), &ends))) else { continue };
                 let b = music_bounds(g);
                 let x0 = self.x[u] + xs[u][c.col] + HEAD / 2.0 - (b.max.x - b.min.x) / 2.0;
-                let m = Mark { row, x0, x1: x0 + b.max.x - b.min.x, y: 0.0, sign: Sign::Dynamic(g), id: None };
+                let m = Mark { row, x0, x1: x0 + b.max.x - b.min.x, y: 0.0, sign: Sign::Dynamic(g), id: Some(MarkId::Dynamic(c.loc(unit.measure))) };
                 points.push(((unit.measure, c.at), m));
             }
             for (index, d) in self.score.staff_measure(staff, unit.measure).directions.iter().enumerate().filter(|(_, d)| mine(d.above)) {
                 let moment = (unit.measure, d.at);
-                let id = DirectionId { staff, measure: unit.measure, index };
+                let id = MarkId::from(DirectionId { staff, measure: unit.measure, index });
                 if let DirectionKind::Dynamic(d) = d.kind {
                     let g = smufl::dynamic(d);
                     let b = music_bounds(g);
@@ -1004,7 +1016,7 @@ impl Line<'_> {
                 Hairpin::Crescendo => Sign::Hairpin(narrow, wide),
                 Hairpin::Diminuendo => Sign::Hairpin(if starts { OPENING } else { OPENING * 0.75 }, if ends { 0.0 } else { OPENING * 0.4 }),
             };
-            items.push(Mark { row, x0, x1: x1.max(x0 + 1.2), y: 0.0, sign, id: Some(p.id) });
+            items.push(Mark { row, x0, x1: x1.max(x0 + 1.2), y: 0.0, sign, id: Some(p.id.into()) });
         }
         items.extend(points.into_iter().map(|p| p.1));
 

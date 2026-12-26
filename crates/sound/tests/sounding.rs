@@ -190,7 +190,7 @@ fn held_notes_swell_with_a_hairpin() {
         dynamic(&mut doc, 0, Dynamic::P);
         let steady = play(&mut player(&doc), 4.0);
         let kind = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 1) };
-        doc.edit(|t| t.add_direction(StaffId { part: 0, staff: 0 }, 0, Direction { at: Frac::ZERO, kind, above: false }));
+        doc.edit(|t| t.add_direction(StaffId { part: 0, staff: 0 }, 0, Direction::new(Frac::ZERO, kind)));
         let swelling = play(&mut player(&doc), 4.0);
         // Players waver by themselves, so compare moment by moment.
         let louder = |from, to| loudness(&swelling[seconds(from, to)]) / loudness(&steady[seconds(from, to)]);
@@ -365,7 +365,7 @@ fn mutes_and_the_place_of_the_bow_colour_the_sound() {
         let mut doc = piece(&[id], pitch, 1);
         dynamic(&mut doc, 0, Dynamic::F);
         if !words.is_empty() {
-            doc.edit(|t| t.add_direction(StaffId { part: 0, staff: 0 }, 0, Direction { at: Frac::ZERO, kind: DirectionKind::Technique(words.into()), above: false }));
+            doc.edit(|t| t.add_direction(StaffId { part: 0, staff: 0 }, 0, Direction::new(Frac::ZERO, DirectionKind::Technique(words.into()))));
         }
         let x = play(&mut player(&doc), 3.0)[seconds(0.8, 2.8)].to_vec();
         let (mut low, k) = ([0.0f32; 2], (-std::f32::consts::TAU * above / RATE).exp());

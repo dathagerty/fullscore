@@ -760,6 +760,11 @@ impl App {
             if tool(ui, "Oct ⏷", false, any).on_hover_text("Down an octave").clicked() {
                 self.ed.octave(-1);
             }
+            if self.ed.mark_moved().is_some_and(|m| m != [0, 0])
+                && tool(ui, "Put back", false, true).on_hover_text("Where it would be if it had not been moved by hand").clicked()
+            {
+                self.ed.move_mark_to([0, 0], false);
+            }
             ui.separator();
             if tool(ui, "Tie", false, any).on_hover_text("Tie to the next note (T)").clicked() {
                 self.ed.tie();

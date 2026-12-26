@@ -114,6 +114,7 @@ fn start_of(ed: &Editor) -> Option<(usize, Frac)> {
             let d = ed.score().staff_measure(id.staff, id.measure).directions.get(id.index)?;
             Some((id.measure, d.at))
         }
+        Selection::Dynamic(l) => Some((l.measure, l.at)),
         Selection::None => None,
     }
 }

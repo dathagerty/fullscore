@@ -77,7 +77,7 @@ fn marks_survive_wherever_they_stand() {
     let f = Frac::new;
     let low = StaffId { part: 0, staff: 1 };
     let high = StaffId { part: 0, staff: 0 };
-    let mark = |at, kind| Direction { at, kind, above: false };
+    let mark = |at, kind| Direction::new(at, kind);
     let pin = |shape, len| DirectionKind::Hairpin { shape, len };
     doc.edit(|t| {
         let loc = |staff, measure, at| Loc { staff, measure, voice: 0, at };
@@ -129,9 +129,9 @@ fn marks_are_read_as_other_programs_write_them() {
     assert_eq!(i.lost, Vec::<String>::new());
     let m = &i.score.parts[0].staves[0].measures[0];
     assert_eq!(m.directions, [
-        Direction { at: Frac::ZERO, kind: DirectionKind::Technique("pizz.".into()), above: false },
-        Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2) }, above: false },
-        Direction { at: Frac::new(1, 8), kind: DirectionKind::Expression("dolce".into()), above: false },
+        Direction::new(Frac::ZERO, DirectionKind::Technique("pizz.".into())),
+        Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2) }),
+        Direction::new(Frac::new(1, 8), DirectionKind::Expression("dolce".into())),
     ]);
     let v = &m.voices[0];
     assert_eq!((v.len(), v[0].dur, v[0].tremolo, v[0].alternate.len()), (2, Dur::new(Base::Half), 3, 1));
@@ -163,7 +163,7 @@ fn dynamics_go_on_the_note_they_are_nearly_under_and_otherwise_stand_alone() {
     let i = from_musicxml(doc(&format!("<measure number=\"1\">{}</measure>", bar.concat())).as_bytes()).unwrap();
     let m = &i.score.parts[0].staves[0].measures[0];
     assert_eq!(m.voices[0].iter().map(|e| e.dynamic).collect::<Vec<_>>(), [Some(Dynamic::P), Some(Dynamic::Sfp)]);
-    assert_eq!(m.directions, [Direction { at: Frac::new(3, 4), kind: DirectionKind::Dynamic(Dynamic::Fz), above: false }]);
+    assert_eq!(m.directions, [Direction::new(Frac::new(3, 4), DirectionKind::Dynamic(Dynamic::Fz))]);
     assert_eq!(i.lost, Vec::<String>::new());
 }
 
@@ -857,7 +857,7 @@ fn chord_symbols_survive_the_trip() {
         for (part, chords) in [["C", "F#m7b5/A", "Bbmaj7", "Eb(b5)"], ["G7#9", "Csus4", "D6/9", "Abdim7/Gb"]].into_iter().enumerate() {
             for (n, h) in chords.into_iter().enumerate() {
                 // In the middle of a note, too, and in a measure of rest.
-                let d = Direction { at: Frac::new(n as i64 % 2 * 3, 4), kind: DirectionKind::Chord(h.parse().unwrap()), above: false };
+                let d = Direction::new(Frac::new(n as i64 % 2 * 3, 4), DirectionKind::Chord(h.parse().unwrap()));
                 t.add_direction(StaffId { part, staff: part }, n / 2, d);
             }
             t.enter(Loc { staff: StaffId { part, staff: part }, measure: 0, voice: 0, at: Frac::ZERO }, Dur::new(Base::Whole), &["C4".parse().unwrap()]);
@@ -1026,7 +1026,7 @@ fn pedals_go_down_change_and_come_up() {
     assert_eq!(i.lost, Vec::<String>::new());
     let half = Frac::new(1, 2);
     let there = |s: &Score| [0, 1].map(|m| s.parts[0].staves[0].measures[m].directions.clone());
-    let press = |at| vec![Direction { at, kind: DirectionKind::Pedal { len: half }, above: false }];
+    let press = |at| vec![Direction::new(at, DirectionKind::Pedal { len: half })];
     assert_eq!(there(&i.score), [press(half), press(Frac::ZERO)]);
     assert_eq!(there(&back(&i.score).score), there(&i.score));
 }
@@ -1042,7 +1042,7 @@ fn hairpins_of_two_voices_go_on_either_side_of_the_staff() {
     assert_eq!(i.lost, Vec::<String>::new());
     let there = |s: &Score| [0, 1].map(|m| s.parts[0].staves[0].measures[m].directions.clone());
     let half = Frac::new(1, 2);
-    let hair = |at, shape, len, above| Direction { at, kind: DirectionKind::Hairpin { shape, len }, above };
+    let hair = |at, shape, len, above| Direction { above, ..Direction::new(at, DirectionKind::Hairpin { shape, len }) };
     let (louder, softer) = (Hairpin::Crescendo, Hairpin::Diminuendo);
     let mut got = there(&i.score);
     got[0].sort_by_key(|d| !d.above);

@@ -71,7 +71,7 @@ fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
             if !first {
                 p.ornament = None;
                 p.arpeggio = None;
-                p.dynamic = None;
+                (p.dynamic, p.dynamic_moved) = (None, Moved::default());
                 p.before = Graces::default();
                 p.lyrics.clear();
             }
@@ -436,7 +436,7 @@ impl Tx<'_> {
             e.ornament = old.ornament;
             e.arpeggio = old.arpeggio;
             e.artics.extend(starts);
-            e.dynamic = old.dynamic;
+            (e.dynamic, e.dynamic_moved) = (old.dynamic, old.dynamic_moved);
             e.slur_start = old.slur_start;
             e.slur_end = old.slur_end;
             e.phrase_start = old.phrase_start;
@@ -551,7 +551,13 @@ impl Tx<'_> {
     }
 
     pub fn set_dynamic(&mut self, loc: Loc, d: Option<Dynamic>) -> bool {
-        self.modify(loc, |e| e.dynamic = d)
+        self.modify(loc, |e| {
+            // One in place of another stays where that was.
+            if d.is_none() || e.dynamic.is_none() {
+                e.dynamic_moved = Moved::default();
+            }
+            e.dynamic = d;
+        })
     }
 
     /// Ties or unties one pitch to the next event. Does nothing if that has no such pitch.
@@ -659,7 +665,7 @@ impl Tx<'_> {
 
     /// Adds a mark to a staff. A line takes the place of any of its kind it would overlap, and a
     /// dynamic or chord symbol that of another at the same moment.
-    pub fn add_direction(&mut self, staff: StaffId, measure: usize, d: Direction) {
+    pub fn add_direction(&mut self, staff: StaffId, measure: usize, mut d: Direction) {
         for id in self.score.lines_during(staff, (measure, d.at), &d.kind).into_iter().rev() {
             if self.score.direction(id).is_some_and(|o| o.above == d.above) {
                 self.remove_direction(id);
@@ -667,9 +673,13 @@ impl Tx<'_> {
         }
         let mut all = self.score.staff_measure(staff, measure).directions.clone();
         if matches!(d.kind, DirectionKind::Dynamic(_) | DirectionKind::Chord(_)) {
-            all.retain(|o| o.at != d.at || o.above != d.above || !o.kind.is_like(&d.kind));
+            let stays = |o: &Direction| o.at != d.at || o.above != d.above || !o.kind.is_like(&d.kind);
+            // It goes where the one before was moved to.
+            let moved = all.iter().find(|o| !stays(o)).map(|o| o.moved).filter(|_| d.moved == Moved::default());
+            all.retain(stays);
+            d.moved = moved.unwrap_or(d.moved);
         }
-        if !all.contains(&d) {
+        if !all.iter().any(|o| o.is_same(&d)) {
             all.push(d);
         }
         self.set_directions(staff, measure, all);
@@ -697,7 +707,25 @@ impl Tx<'_> {
     pub fn set_above(&mut self, id: DirectionId, above: bool) {
         if let Some(d) = self.score.direction(id).filter(|d| d.kind.is_loudness() && d.above != above).cloned() {
             self.remove_direction(id);
-            self.add_direction(id.staff, id.measure, Direction { above, ..d });
+            self.add_direction(id.staff, id.measure, Direction { above, moved: Moved::default(), ..d });
+        }
+    }
+
+    /// Moves a mark from where it would be placed, in the score or in its part.
+    pub fn move_mark(&mut self, id: MarkId, part: bool, to: [i16; 2]) {
+        let to = to.map(|x| x.clamp(-FURTHEST, FURTHEST));
+        if self.score.moved(id).is_none_or(|m| m.of(part) == to) {
+            return;
+        }
+        match id {
+            MarkId::Direction(id) => {
+                let mut all = self.score.staff_measure(id.staff, id.measure).directions.clone();
+                *all[id.index].moved.of_mut(part) = to;
+                self.set_directions(id.staff, id.measure, all);
+            }
+            MarkId::Dynamic(loc) => {
+                self.modify(loc, |e| *e.dynamic_moved.of_mut(part) = to);
+            }
         }
     }
 

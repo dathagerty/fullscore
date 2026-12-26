@@ -26,7 +26,7 @@ fn write(doc: &mut Document, part: usize, notes: &[(&str, &str)]) {
     });
 }
 fn mark(doc: &mut Document, part: usize, measure: usize, at: Frac, kind: DirectionKind) {
-    doc.edit(|t| t.add_direction(staff(part), measure, Direction { at, kind, above: false }));
+    doc.edit(|t| t.add_direction(staff(part), measure, Direction::new(at, kind)));
 }
 fn words(s: &str) -> DirectionKind {
     DirectionKind::Technique(s.into())
@@ -558,7 +558,7 @@ fn a_pedal_lets_notes_ring_until_it_is_let_go() {
         // Down from the second note to the end of the third, on whichever staff is last.
         let last = StaffId { part: 0, staff: doc.score().parts[0].staves.len() - 1 };
         let kind = DirectionKind::Pedal { len: f(1, 2) };
-        doc.edit(|t| t.add_direction(last, 0, Direction { at: f(1, 4), kind, above: false }));
+        doc.edit(|t| t.add_direction(last, 0, Direction::new(f(1, 4), kind)));
         let p = Performance::new(doc.score());
         let beat = p.notes[1].start;
         p.notes.iter().map(|n| (n.end / beat * 10.0).round() / 10.0).collect::<Vec<_>>()
@@ -591,7 +591,7 @@ fn upper_voices_follow_the_marks_over_the_staff() {
     // What only one has is for both.
     let (tracks, upper, lower) = loudness(&doc);
     assert_eq!((tracks, upper), (1, lower));
-    let hair = |shape, above| Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape, len: Frac::ONE }, above };
+    let hair = |shape, above| Direction { above, ..Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape, len: Frac::ONE }) };
     doc.edit(|t| {
         t.add_direction(id, 0, hair(Hairpin::Crescendo, true));
         t.set_dynamic(at(1, 0, 0), Some(Dynamic::F));

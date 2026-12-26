@@ -121,7 +121,7 @@ pub fn demo() -> Score {
             _ => DirectionKind::Technique(what.into()),
         };
         let m = &mut s.parts[part].staves[0].measures[measure];
-        m.directions.push(Direction { at: Frac::new(quarters, 4), kind, above: false });
+        m.directions.push(Direction::new(Frac::new(quarters, 4), kind));
     }
     // The violas divide for a measure.
     s.parts[21].staves[0].measures[5].voices =
