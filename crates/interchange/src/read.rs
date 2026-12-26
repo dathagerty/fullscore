@@ -155,6 +155,16 @@ struct Loose {
 struct End {
     spot: Spot,
     grace: Option<usize>,
+    /// Which side of its notes the slur is on, if the file says so here.
+    way: Option<Way>,
+}
+
+fn way(slur: Node) -> Option<Way> {
+    match slur.attribute("placement").or(slur.attribute("orientation"))? {
+        "above" | "over" => Some(Way::Up),
+        "below" | "under" => Some(Way::Down),
+        _ => None,
+    }
 }
 
 /// Grace notes and slurs found on a part, before either are attached to notes.
@@ -207,6 +217,9 @@ type Slots = BTreeMap<(usize, usize), [Option<String>; VOICES]>;
 
 /// Where a note is, for pairing up slurs.
 type Spot = (usize, Frac, usize, String);
+
+/// A slur from one note to another, and the side it is on if the file says.
+type Arch = (Spot, Spot, Option<Way>);
 
 #[derive(Default)]
 pub struct PartState {
@@ -337,6 +350,7 @@ impl<'a> Reader<'a> {
             for staff in 0..score.parts[part].staves.len() {
                 (0..count).for_each(|m| score.forget_usual(StaffId { part, staff }, m));
             }
+            score.forget_usual_slurs(part);
         }
         let lost = self.lost.iter().map(|(what, n)| format!("{what} ({n})")).collect();
         Ok(Import { score, lost })
@@ -792,7 +806,7 @@ impl<'a> Reader<'a> {
         let ends = ((m, at), ends);
         for notation in all(n, "notations").flat_map(|x| x.children()).filter(Node::is_element) {
             match notation.tag_name().name() {
-                "slur" => self.slur(notation, End { spot: spot.clone(), grace: None }, slurs),
+                "slur" => self.slur(notation, End { spot: spot.clone(), grace: None, way: way(notation) }, slurs),
                 "fermata" => {
                     let kind = match notation.text().map(str::trim) {
                         Some("angled" | "double-angled") => Articulation::ShortFermata,
@@ -1041,7 +1055,7 @@ impl<'a> Reader<'a> {
         let last = slurs.graces.len() - 1;
         for mark in all(n, "notations").flat_map(|x| x.children()).filter(Node::is_element) {
             match mark.tag_name().name() {
-                "slur" => self.slur(mark, End { spot: spot.clone(), grace: Some(last) }, slurs),
+                "slur" => self.slur(mark, End { spot: spot.clone(), grace: Some(last), way: way(mark) }, slurs),
                 "tied" | "tuplet" => {}
                 _ => self.lose("marks on grace notes"),
             }
@@ -1050,7 +1064,7 @@ impl<'a> Reader<'a> {
 
     /// Gives each run of grace notes to the note it leads to or away from. Returns the slurs that
     /// are left, between notes.
-    fn attach_graces(&mut self, slurs: Slurs, bars: &mut [BTreeMap<(usize, String), Vec<Raw>>]) -> Vec<(Spot, Spot)> {
+    fn attach_graces(&mut self, slurs: Slurs, bars: &mut [BTreeMap<(usize, String), Vec<Raw>>]) -> Vec<Arch> {
         /// The note at or just before a place, preferring the same voice.
         fn find<'a>(
             bars: &'a mut [BTreeMap<(usize, String), Vec<Raw>>],
@@ -1112,7 +1126,7 @@ impl<'a> Reader<'a> {
                 }
             }
             if a != b {
-                out.push((a, b));
+                out.push((a, b, from.way));
             }
         }
         out
@@ -1585,21 +1599,21 @@ impl<'a> Reader<'a> {
     }
 
     /// The model has one slur at a time in each voice, so of overlapping ones the longest stays.
-    fn keep_slurs(&mut self, mut slurs: Vec<(Spot, Spot)>, bars: &mut [BTreeMap<(usize, String), Vec<Raw>>]) -> Vec<(Spot, Spot)> {
+    fn keep_slurs(&mut self, mut slurs: Vec<Arch>, bars: &mut [BTreeMap<(usize, String), Vec<Raw>>]) -> Vec<Arch> {
         let mut leaps = Vec::new();
         slurs.sort_by(|a, b| {
             let voice = |s: &Spot| (s.2, s.3.clone(), s.0, s.1);
             voice(&a.0).cmp(&voice(&b.0)).then((b.1.0, b.1.1).cmp(&(a.1.0, a.1.1)))
         });
         // The same one again is for another note of the chord.
-        slurs.dedup();
+        slurs.dedup_by(|b, a| (&a.0, &a.1) == (&b.0, &b.1));
         // Where the last slur and the last phrase mark of a voice end.
         let mut last: [Option<Spot>; 2] = [None, None];
         let voice = |s: &Spot| (s.2, s.3.clone());
         let time = |s: &Spot| (s.0, s.1);
-        for (i, (from, to)) in slurs.iter().enumerate() {
+        for (i, (from, to, way)) in slurs.iter().enumerate() {
             if voice(from) != voice(to) {
-                leaps.push((from.clone(), to.clone()));
+                leaps.push((from.clone(), to.clone(), *way));
                 continue;
             }
             // One that lies over others is best made a phrase mark.
@@ -1615,6 +1629,9 @@ impl<'a> Reader<'a> {
                 if let Some(r) = list.and_then(|l| l.iter_mut().find(|r| r.at == spot.1)) {
                     let (starts, ends) = r.event.slur_ends_mut(phrase);
                     if start { *starts = true } else { *ends = true }
+                    if start {
+                        *if phrase { &mut r.event.set.phrase } else { &mut r.event.set.slur } = *way;
+                    }
                 }
             }
             last[usize::from(phrase)] = Some(to.clone());
@@ -1623,12 +1640,12 @@ impl<'a> Reader<'a> {
     }
 
     /// Puts slurs between voices on their first notes, once it is known where each voice went.
-    fn keep_leaps(&mut self, part: usize, leaps: Vec<(Spot, Spot)>, slots: &Slots, score: &mut Score) {
+    fn keep_leaps(&mut self, part: usize, leaps: Vec<Arch>, slots: &Slots, score: &mut Score) {
         let place = |(measure, at, staff, name): &Spot| {
             let voice = slots.get(&(*measure, *staff))?.iter().position(|s| s.as_ref() == Some(name))?;
             Some(Loc { staff: StaffId { part, staff: *staff }, measure: *measure, voice, at: *at })
         };
-        for (from, to) in &leaps {
+        for (from, to, way) in &leaps {
             let (Some(from), Some(to)) = (place(from), place(to)) else {
                 self.lose("slurs from one voice to another");
                 continue;
@@ -1642,7 +1659,7 @@ impl<'a> Reader<'a> {
                 here == from.at && !e.is_rest() && e.leaps.len() < MOST_LEAPS
             });
             match first.filter(|_| len > Frac::ZERO) {
-                Some(e) => e.leaps.push(Leap { staff: to.staff.staff, voice: to.voice, len, way: None, bend: Bends::default() }),
+                Some(e) => e.leaps.push(Leap { staff: to.staff.staff, voice: to.voice, len, way: *way, bend: Bends::default() }),
                 None => self.lose("slurs from one voice to another"),
             }
         }
@@ -1768,6 +1785,7 @@ impl<'a> Reader<'a> {
                     e.slur_end = r.event.slur_end;
                     e.phrase_start = r.event.phrase_start;
                     e.phrase_end = r.event.phrase_end;
+                    (e.set.slur, e.set.phrase) = (r.event.set.slur, r.event.set.phrase);
                     e.before = r.event.before.clone();
                     e.lyrics = r.event.lyrics.clone();
                     if self.beamed && !e.is_rest() && e.dur.base.flags() > 0 {

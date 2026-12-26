@@ -1219,3 +1219,34 @@ fn cues_find_the_part_they_show() {
     assert_eq!(i.lost, ["cue notes that no other part has (1)"]);
     assert!(i.score.staff_measure(staff(0), 0).is_silent());
 }
+
+#[test]
+fn sides_of_slurs_are_by_hand_only_where_the_rules_differ() {
+    let id = StaffId { part: 0, staff: 0 };
+    // Stems up in the first pair and down in the second. Other programs say the side either way.
+    let slur = |kind: &str, side: &str| format!("<notations><slur number=\"1\" type=\"{kind}\" {side}/></notations>");
+    let read = |a: &str, b: &str| {
+        let low = |more: String| note("E", 2, "quarter", &more).replace("<octave>5", "<octave>4");
+        let notes = [low(slur("start", a)), low(slur("stop", "")), note("C", 2, "quarter", &slur("start", b)), note("C", 2, "quarter", &slur("stop", ""))];
+        from_musicxml(doc(&format!("<measure number=\"1\">{START}{}</measure>", notes.concat())).as_bytes()).unwrap().score
+    };
+    let ways = |s: &Score| [0, 2].map(|i| s.voice(id, 0, 0)[i].set.slur);
+    assert_eq!(ways(&read("placement=\"below\"", "orientation=\"over\"")), [None, None]);
+    let turned = read("orientation=\"over\"", "placement=\"below\"");
+    assert_eq!(ways(&turned), [Some(Way::Up), Some(Way::Down)]);
+    assert_eq!(ways(&back(&turned).score), ways(&turned));
+
+    // Between two staves, where slurs go over unless all stems are up.
+    let piano = instrument("piano").unwrap();
+    let mut d = Document::new(Score::new("", vec![piano], 1, TimeSig::new(4, 4), Key::new(0)));
+    let at = |staff, n| Loc { staff: StaffId { part: 0, staff }, measure: 0, voice: 0, at: Frac::new(n, 4) };
+    d.edit(|t| {
+        t.enter(at(0, 0), Dur::new(Base::Half), &["C5".parse().unwrap()]);
+        t.enter(at(1, 2), Dur::new(Base::Half), &["C3".parse().unwrap()]);
+        assert!(t.toggle_leap(at(0, 0), at(1, 2)));
+    });
+    let leap = SlurId::Leap(at(0, 0), at(1, 2));
+    assert_eq!(back(d.score()).score.slur_shape(leap).way, None);
+    d.edit(|t| t.set_slur_way(leap, Some(Way::Down)));
+    assert_eq!(back(d.score()).score.slur_shape(leap).way, Some(Way::Down));
+}

@@ -47,6 +47,9 @@ pub fn stem_goes_up(lines: u8, highest: i32, lowest: i32) -> bool {
     lines == 1 || lowest - 4 > 4 - highest
 }
 
+/// Whether the stem of each note points up, by voice and event.
+type Stems = HashMap<(usize, usize), bool>;
+
 impl StaffMeasure {
     /// The notes of a measure that has a flag each, by the beams they share. Those alone have a flag.
     /// What was chosen by hand counts only if `by_hand`.
@@ -132,6 +135,91 @@ fn beams(events: &[Event], time: TimeSig, late: Frac, by_hand: bool) -> Vec<Rang
 }
 
 impl Score {
+    /// Which way the stems of a measure of a staff point by the rules, given its beams: whether up
+    /// for each beam, and for each note without one.
+    fn usual_stems(&self, id: StaffId, measure: usize, beams: Vec<Beamed>) -> Vec<(Beamed, bool)> {
+        let content = self.staff_measure(id, measure);
+        let lines = self.parts[id.part].at(measure).lines;
+        let onsets: Vec<Vec<Frac>> = content.voices.iter().map(|v| with_onsets(v).map(|(at, _)| at).collect()).collect();
+        // How far down each chord reaches.
+        let mut reach: HashMap<(usize, usize), (i32, i32)> = HashMap::new();
+        for n in self.read(id, measure, false).into_iter().filter(|n| !matches!(n.side, Side::Grace(_))) {
+            let down = self.clef_on(id, measure, onsets[n.voice][n.event]).top_line() - n.written.diatonic();
+            let r = reach.entry((n.voice, n.event)).or_insert((down, down));
+            *r = (r.0.min(down), r.1.max(down));
+        }
+        let grouped: Vec<(usize, usize)> = beams.iter().flat_map(|g| g.events.clone().map(|i| (g.voice, i))).collect();
+        let every = content.voices.iter().enumerate().flat_map(|(v, e)| (0..e.len()).map(move |i| (v, i)));
+        let alone = every.filter(|n| !grouped.contains(n)).map(|(v, i)| Beamed { voice: v, events: i..i + 1 });
+        let shared = content.is_shared();
+        beams.iter().cloned().chain(alone).filter_map(|g| {
+            let reached = g.events.clone().filter_map(|i| reach.get(&(g.voice, i))).copied();
+            let (hi, lo) = reached.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+            let up = if shared { goes_up(g.voice) } else { stem_goes_up(lines, hi, lo) };
+            Some((g, up))
+        }).collect()
+    }
+
+    /// Whether the stem of each note in a measure of a staff points up, by voice and event.
+    fn stems(&self, id: StaffId, measure: usize) -> Stems {
+        let content = self.staff_measure(id, measure);
+        let beams = content.beams(self.measures[measure].time, self.late(measure), true);
+        self.usual_stems(id, measure, beams).into_iter().flat_map(|(g, usual)| {
+            let set = content.voices[g.voice][g.events.clone()].iter().find_map(|e| e.set.stem);
+            let up = set.map_or(usual, |w| w == Way::Up);
+            g.events.map(move |i| ((g.voice, i), up))
+        }).collect()
+    }
+
+    /// Drops the sides chosen for the slurs of a part where the rules would put them there too.
+    pub fn forget_usual_slurs(&mut self, part: usize) {
+        let mut stems: HashMap<(usize, usize), Stems> = HashMap::new();
+        let mut slurs: Vec<(Loc, Loc, SlurId)> = Vec::new();
+        for staff in self.staff_ids().filter(|id| id.part == part) {
+            for (voice, phrase) in (0..VOICES).flat_map(|v| [(v, false), (v, true)]) {
+                let at = |(measure, at)| Loc { staff, measure, voice, at };
+                let ends = self.slurs(staff, voice, phrase).into_iter().map(|(from, to)| (at(from), at(to)));
+                slurs.extend(ends.map(|(from, to)| (from, to, if phrase { SlurId::Phrase(from) } else { SlurId::Slur(from) })));
+            }
+        }
+        slurs.extend(self.leaps(part).into_iter().map(|(from, to)| (from, to, SlurId::Leap(from, to))));
+        slurs.retain(|(from, to, id)| {
+            self.slur_shape(*id).way.is_some_and(|w| (w == Way::Up) == self.usual_over(*from, *to, &mut stems))
+        });
+        for (from, to, id) in slurs {
+            let leap = self.event(from).and_then(|e| e.leaps.iter().position(|l| self.leaps_to(from, *l) == Some(to)));
+            let events = &mut self.parts[part].staves[from.staff.staff].measures[from.measure].voices[from.voice];
+            let i = with_onsets(events).position(|(at, _)| at == from.at);
+            let Some(e) = i.map(|i| &mut events[i]) else { continue };
+            match (id, leap) {
+                (SlurId::Slur(_), _) => e.set.slur = None,
+                (SlurId::Phrase(_), _) => e.set.phrase = None,
+                (_, Some(i)) => e.leaps[i].way = None,
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether a slur between two notes goes over them, by the rules.
+    fn usual_over(&self, from: Loc, to: Loc, known: &mut HashMap<(usize, usize), Stems>) -> bool {
+        let mut ups = |l: Loc, all: &dyn Fn(Frac) -> bool| -> Vec<bool> {
+            let stems = known.entry((l.staff.staff, l.measure)).or_insert_with(|| self.stems(l.staff, l.measure));
+            let events = with_onsets(self.voice(l.staff, l.measure, l.voice)).enumerate();
+            events.filter(|(_, (at, _))| all(*at)).filter_map(|(i, _)| stems.get(&(l.voice, i)).copied()).collect()
+        };
+        if from.staff != to.staff {
+            // Over, unless both stems point up and leave the room under them free.
+            return ![from, to].into_iter().all(|l| ups(l, &|at| at == l.at) == [true]);
+        }
+        if self.staff_measure(from.staff, from.measure).is_shared() {
+            return goes_up(from.voice) || goes_up(to.voice);
+        }
+        [from.voice, to.voice].into_iter().any(|voice| (from.measure..=to.measure).any(|measure| {
+            let within = |at: Frac| (measure, at) >= (from.measure, from.at) && (measure, at) <= (to.measure, to.at);
+            ups(Loc { measure, voice, ..from }, &within).contains(&false)
+        }))
+    }
+
     /// Drops what was chosen for beams and stems in a measure of a staff where the rules would
     /// decide the same.
     pub fn forget_usual(&mut self, id: StaffId, measure: usize) {
@@ -149,26 +237,11 @@ impl Score {
         let (usual, chosen) = (groups(false), groups(true));
         let (by_rule, by_hand) = (joined(&usual), joined(&chosen));
 
-        // How far down each chord reaches.
-        let lines = self.parts[id.part].at(measure).lines;
-        let onsets: Vec<Vec<Frac>> = content.voices.iter().map(|v| with_onsets(v).map(|(at, _)| at).collect()).collect();
-        let mut reach: HashMap<(usize, usize), (i32, i32)> = HashMap::new();
-        for n in self.read(id, measure, false).into_iter().filter(|n| !matches!(n.side, Side::Grace(_))) {
-            let down = self.clef_on(id, measure, onsets[n.voice][n.event]).top_line() - n.written.diatonic();
-            let r = reach.entry((n.voice, n.event)).or_insert((down, down));
-            *r = (r.0.min(down), r.1.max(down));
-        }
-        let grouped = |v: usize, i: usize| chosen.iter().any(|g| g.voice == v && g.events.contains(&i));
-        let alone = content.voices.iter().enumerate().flat_map(|(v, e)| (0..e.len()).map(move |i| (v, i)));
-        let alone = alone.filter(|(v, i)| !grouped(*v, *i)).map(|(v, i)| Beamed { voice: v, events: i..i + 1 });
-        let shared = content.is_shared();
         let mut stems: HashMap<(usize, usize), Way> = HashMap::new();
-        for g in chosen.iter().cloned().chain(alone) {
-            let events = &content.voices[g.voice][g.events.clone()];
+        for (g, up) in self.usual_stems(id, measure, chosen) {
+            let events = &self.staff_measure(id, measure).voices[g.voice][g.events.clone()];
             let ways: Vec<Way> = events.iter().filter_map(|e| e.set.stem).collect();
-            let reached = g.events.clone().filter_map(|i| reach.get(&(g.voice, i))).copied();
-            let (Some(way), Some((hi, lo))) = (ways.first(), reached.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))) else { continue };
-            let up = if shared { goes_up(g.voice) } else { stem_goes_up(lines, hi, lo) };
+            let Some(way) = ways.first() else { continue };
             // Stems both ways are of a beam between the notes, which isn't drawn.
             if ways.iter().all(|w| w == way) && Way::of(up) != *way {
                 stems.extend(g.events.map(|i| ((g.voice, i), *way)));
