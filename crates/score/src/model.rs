@@ -703,11 +703,16 @@ pub struct Note {
     pub tie: bool,
     #[serde(default, skip_serializing_if = "is_default")]
     pub reminder: Reminder,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finger: Option<crate::Finger>,
+    /// The string to play it on, from 1, the highest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub string: Option<u8>,
 }
 
 impl Note {
     pub fn new(pitch: Pitch) -> Self {
-        Note { pitch, tie: false, reminder: Reminder::None }
+        Note { pitch, tie: false, reminder: Reminder::None, finger: None, string: None }
     }
 }
 

@@ -30,7 +30,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Tempo marks at any note, and *rit.*, *accel.* and the like over any stretch, which playback follows. *A tempo* brings the speed back.
 - Chord symbols, transposed for each player like the notes.
 - Trills, with a line that follows the note through ties and over systems, short trills, mordents and turns, with
-  accidentals for the notes they use. Spread chords, glissandos, bowings, harmonics, breaths, caesuras, short and long fermatas,
+  accidentals for the notes they use. Spread chords, glissandos, bowings, fingerings, string numbers, harmonics, breaths, caesuras, short and long fermatas,
   stopped and open horn, and snap and left-hand pizzicato.
 - Lyrics in up to twelve verses, with hyphens and lines that follow the notes. Type them straight through, or paste a whole
   verse. Dynamics move above a staff that is sung.
@@ -137,6 +137,7 @@ starts, and makes the release with them attached.
 | `T` / `S` | Tie, slur |
 | Enter | Change what the selected tempo, rehearsal mark, chord symbol or text says; the same as tapping it twice |
 | `R` | Write what is selected again, right after it |
+| Alt `0`–`6` | Finger for the selected note, 6 being the thumb of a cellist, and on to the next |
 | `X` | Flip the stems of the selected notes, or put them back |
 | Ctrl/Cmd `K` | Type chord symbols from the selected note on; Enter goes to the next |
 | Ctrl/Cmd `L` | Type lyrics from the selected note on. A space or hyphen goes to the next note, `_` holds the word, `~` joins two on one note, `↑` `↓` change verse, Esc ends |

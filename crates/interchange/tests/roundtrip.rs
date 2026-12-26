@@ -1133,3 +1133,27 @@ fn stems_and_slurs_put_by_hand_are_written() {
     assert!(set.contains("<slur type=\"start\" number=\"1\" placement=\"below\"/>"));
     assert_eq!(back(doc.score()).lost, Vec::<String>::new());
 }
+
+#[test]
+fn fingerings_belong_to_one_note_of_a_chord() {
+    let violin = instrument("violin").unwrap();
+    let mut doc = Document::new(Score::new("", vec![violin], 2, TimeSig::new(4, 4), Key::new(0)));
+    let at = |n| Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::new(n, 4) };
+    let p = |s: &str| s.parse::<Pitch>().unwrap();
+    doc.edit(|t| {
+        t.enter(at(0), Dur::new(Base::Quarter), &[p("D4"), p("B4"), p("G5")]);
+        t.enter(at(1), Dur::new(Base::Quarter), &[p("A4")]);
+        t.set_finger(at(0), p("B4"), Finger::new(1));
+        t.set_finger(at(0), p("G5"), Finger::new(2));
+        t.set_finger(at(1), p("A4"), Some(Finger::THUMB));
+        t.set_string(at(1), p("A4"), Some(3));
+        t.set_string(at(0), p("D4"), Some(4));
+    });
+    let i = back(doc.score());
+    assert_eq!((i.lost.len(), i.score.voice(at(0).staff, 0, 0)), (0, doc.score().voice(at(0).staff, 0, 0)));
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+    // Two on one note can't both be kept.
+    let two = note("C", 8, "whole", "<notations><technical><fingering>1</fingering><fingering>3</fingering></technical></notations>");
+    let read = from_musicxml(self::doc(&format!("<measure number=\"1\">{START}{two}</measure>")).as_bytes()).unwrap();
+    assert_eq!(read.lost.len(), 1);
+}

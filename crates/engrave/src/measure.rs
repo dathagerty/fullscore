@@ -601,7 +601,8 @@ fn tail(s: &Score, staves: &[StaffId], m: usize, out: &mut [StaffEng]) -> f32 {
 
 /// What is shown of a voice as a cue: its notes, and nothing about how to play them.
 fn cue_notes(s: &Score, m: usize, cue: Cue) -> StaffMeasure {
-    let plain = |e: &Event| Event { dur: e.dur, notes: e.notes.clone(), alternate: e.alternate.clone(), tremolo: e.tremolo, ..Event::rest(e.dur) };
+    let bare = |all: &[Note]| all.iter().map(|n| Note { finger: None, string: None, ..*n }).collect();
+    let plain = |e: &Event| Event { dur: e.dur, notes: bare(&e.notes), alternate: bare(&e.alternate), tremolo: e.tremolo, ..Event::rest(e.dur) };
     let mut out = StaffMeasure::default();
     out.voices[0] = s.voice(cue.from, m, cue.voice).iter().map(plain).collect();
     out
@@ -1019,15 +1020,24 @@ fn chord(
     let mut marks = e.artics.clone();
     marks.retain(|a| !a.ends());
     marks.sort_by_key(|a| *a as u8);
-    for a in marks {
+    let signs = marks.into_iter().map(|a| {
         let above = a.is_fermata() || a == Articulation::Marcato
             || c.up == both
             || !both && matches!(a, Articulation::Harmonic | Articulation::Stopped | Articulation::Open | Articulation::Snap | Articulation::UpBow | Articulation::DownBow);
-        let glyph = smufl::articulation(a, above);
+        (smufl::articulation(a, above), above, matches!(a, Articulation::Staccato | Articulation::Tenuto), a.is_fermata())
+    });
+    // Fingers go outside of these, in the order of the notes, and under a left hand's staff.
+    let over = if both { c.up } else { staff.staff == 0 };
+    let mut fingered: Vec<&Note> = e.notes.iter().collect();
+    fingered.sort_by_key(|n| if over { n.pitch.diatonic() } else { -n.pitch.diatonic() });
+    let fingers = fingered.iter().filter_map(|n| n.finger).map(smufl::finger);
+    let strings = fingered.iter().filter_map(|n| smufl::string(n.string?));
+    let fingers: Vec<_> = fingers.chain(strings).map(|glyph| (glyph, over, false, false)).collect();
+    let (outer, inner): (Vec<_>, Vec<_>) = signs.partition(|s| s.3);
+    for (glyph, above, small, _) in inner.into_iter().chain(fingers).chain(outer) {
         let b = music_bounds(glyph);
         let (w, h) = (b.max.x - b.min.x, b.max.y - b.min.y);
         let x = (HEAD - w) / 2.0;
-        let small = matches!(a, Articulation::Staccato | Articulation::Tenuto);
         if above {
             let from = if c.up { &mut far_y } else { &mut near_y };
             let mut base = *from - 0.35;

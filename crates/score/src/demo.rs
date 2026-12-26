@@ -150,7 +150,7 @@ fn token(t: &str) -> Event {
     };
     let mut e = Event::rest(dur);
     if pitches != "r" {
-        let note = |p: &str| Note { pitch: p.parse().expect("a pitch"), tie: all.contains('~'), reminder: Reminder::None };
+        let note = |p: &str| Note { pitch: p.parse().expect("a pitch"), tie: all.contains('~'), ..Note::new(p.parse().expect("a pitch")) };
         let mut sides = pitches.split('_').map(|side| side.split('+').map(note).collect());
         e = Event::chord(dur, sides.next().unwrap_or_default());
         e.alternate = sides.next().unwrap_or_default();

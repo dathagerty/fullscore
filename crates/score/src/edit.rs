@@ -87,7 +87,7 @@ pub(crate) fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
                 (p.dynamic, p.dynamic_moved) = (None, Moved::default());
                 p.before = Graces::default();
                 p.lyrics.clear();
-                p.notes.iter_mut().for_each(|n| n.reminder = Reminder::None);
+                p.notes.iter_mut().for_each(|n| *n = Note { tie: n.tie, ..Note::new(n.pitch) });
             }
             if !last {
                 p.after = Graces::default();
@@ -371,6 +371,20 @@ impl Tx<'_> {
     pub fn set_reminder(&mut self, loc: Loc, pitch: Pitch, reminder: Reminder) -> bool {
         self.modify(loc, |e| {
             e.notes.iter_mut().chain(&mut e.alternate).filter(|n| n.pitch == pitch).for_each(|n| n.reminder = reminder);
+        })
+    }
+
+    /// Says which finger plays a note, or no longer.
+    pub fn set_finger(&mut self, loc: Loc, pitch: Pitch, finger: Option<Finger>) -> bool {
+        self.modify(loc, |e| {
+            e.notes.iter_mut().chain(&mut e.alternate).filter(|n| n.pitch == pitch).for_each(|n| n.finger = finger);
+        })
+    }
+
+    /// Says which string a note is played on, 1 to 9, or no longer.
+    pub fn set_string(&mut self, loc: Loc, pitch: Pitch, string: Option<u8>) -> bool {
+        self.modify(loc, |e| {
+            e.notes.iter_mut().chain(&mut e.alternate).filter(|n| n.pitch == pitch).for_each(|n| n.string = string);
         })
     }
 

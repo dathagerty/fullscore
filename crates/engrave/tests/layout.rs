@@ -1538,3 +1538,30 @@ fn a_pickup_is_beamed_and_rests_as_the_end_of_a_measure() {
     eighths(&mut doc, 5);
     assert_eq!(beams(&doc), [2, 3]);
 }
+
+#[test]
+fn fingers_stand_over_the_right_hand_and_under_the_left() {
+    let piano = instrument("piano").unwrap();
+    let mut doc = Document::new(Score::new("", vec![piano], 1, TimeSig::new(4, 4), Key::new(0)));
+    let at = |staff| Loc { staff: StaffId { part: 0, staff }, measure: 0, voice: 0, at: Frac::ZERO };
+    let p = |s: &str| s.parse::<Pitch>().unwrap();
+    doc.edit(|t| {
+        t.enter(at(0), Dur::new(Base::Whole), &[p("C5"), p("E5"), p("G5")]);
+        t.enter(at(1), Dur::new(Base::Whole), &[p("C3"), p("G3")]);
+        for (n, k) in [("C5", 1), ("E5", 3), ("G5", 5)] {
+            t.set_finger(at(0), p(n), Finger::new(k));
+        }
+        t.set_finger(at(1), p("C3"), Finger::new(5));
+        t.set_finger(at(1), p("G3"), Finger::new(1));
+    });
+    let l = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
+    let scene = l.draw(doc.score(), Rect::EVERYTHING);
+    let mut fingers: Vec<(f32, u32)> = scene.items.iter().filter_map(|i| match i.shape {
+        Shape::Glyph { ch, at, .. } if ('\u{ED10}'..='\u{ED15}').contains(&ch) => Some((at.y, ch as u32 - 0xED10)),
+        _ => None,
+    }).collect();
+    fingers.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(fingers.iter().map(|f| f.1).collect::<Vec<_>>(), [5, 3, 1, 1, 5]);
+    let tops = [0, 1].map(|staff| l.staff_top(StaffId { part: 0, staff }, 0).unwrap());
+    assert!(fingers[2].0 < tops[0] && fingers[3].0 > tops[1] + 4.0);
+}

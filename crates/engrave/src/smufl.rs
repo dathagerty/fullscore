@@ -154,6 +154,15 @@ pub fn articulation(a: Articulation, above: bool) -> char {
     if above { up } else { down }
 }
 
+pub fn finger(f: score::Finger) -> char {
+    f.number().and_then(|n| char::from_u32(0xED10 + u32::from(n))).unwrap_or('\u{E624}')
+}
+
+/// The number of a string in its circle, from 1 to 9.
+pub fn string(n: u8) -> Option<char> {
+    (1..=9).contains(&n).then(|| char::from_u32(0xE833 + u32::from(n)))?
+}
+
 pub fn ornament(o: OrnamentKind) -> char {
     match o {
         OrnamentKind::Trill => '\u{E566}',

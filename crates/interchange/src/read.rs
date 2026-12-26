@@ -734,7 +734,7 @@ impl<'a> Reader<'a> {
         if let Some(p) = pitch
             && !list[i].event.notes.iter().any(|n| n.pitch == p)
         {
-            list[i].event.notes.push(Note { pitch: p, tie, reminder: reminder(n) });
+            list[i].event.notes.push(Note { tie, reminder: reminder(n), ..Note::new(p) });
         }
 
         for l in all(n, "lyric") {
@@ -810,7 +810,23 @@ impl<'a> Reader<'a> {
                             "stopped" => add_mark(&mut list[i].event, Articulation::Stopped),
                             "open" | "open-string" => add_mark(&mut list[i].event, Articulation::Open),
                             "snap-pizzicato" => add_mark(&mut list[i].event, Articulation::Snap),
-                            _ => self.lose("fingerings and other playing marks"),
+                            kind @ ("fingering" | "thumb-position") => {
+                                let finger = if kind == "fingering" { t.text().and_then(|t| t.trim().parse().ok()) } else { Some(Finger::THUMB) };
+                                let note = list[i].event.notes.iter_mut().find(|n| Some(n.pitch) == pitch);
+                                match note.filter(|n| finger.is_some() && n.finger.is_none()) {
+                                    Some(note) => note.finger = finger,
+                                    None => self.lose("fingerings with more than one finger for a note"),
+                                }
+                            }
+                            "string" => {
+                                let string = t.text().and_then(|t| t.trim().parse().ok()).filter(|n| (1..=9).contains(n));
+                                let note = list[i].event.notes.iter_mut().find(|n| Some(n.pitch) == pitch);
+                                match note.filter(|_| string.is_some()) {
+                                    Some(note) => note.string = string,
+                                    None => self.lose("numbers of strings"),
+                                }
+                            }
+                            _ => self.lose("less common playing marks"),
                         }
                     }
                 }
@@ -1691,7 +1707,7 @@ impl<'a> Reader<'a> {
                     e.arpeggio = r.event.arpeggio;
                 }
                 if i > 0 {
-                    e.notes.iter_mut().for_each(|n| n.reminder = Reminder::None);
+                    e.notes.iter_mut().for_each(|n| *n = Note { tie: n.tie, ..Note::new(n.pitch) });
                 }
                 if i == 0 {
                     e.slur_start = r.event.slur_start;

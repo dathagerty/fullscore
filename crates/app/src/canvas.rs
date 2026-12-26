@@ -815,6 +815,13 @@ fn shortcut(ui: &Ui, ed: &mut Editor, canvas: &mut Canvas) {
     if hit(M::NONE, Key::Escape) {
         if ed.writing { ed.stop_writing() } else { ed.selection = Selection::None }
     }
+    // Before the lengths, which don't mind Alt.
+    for (k, f) in [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6].into_iter().zip(score::Finger::ALL) {
+        if hit(M::ALT, k) {
+            ed.set_finger(Some(f));
+            canvas.reveal = true;
+        }
+    }
     for (k, b) in [
         (Key::Num1, Base::N64), (Key::Num2, Base::N32), (Key::Num3, Base::N16), (Key::Num4, Base::Eighth),
         (Key::Num5, Base::Quarter), (Key::Num6, Base::Half), (Key::Num7, Base::Whole),

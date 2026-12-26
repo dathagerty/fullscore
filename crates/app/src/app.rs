@@ -948,6 +948,7 @@ impl App {
             ui.add_enabled_ui(any, |ui| {
                 ui.menu_button("Text ⏷", |ui| tall(ui, |ui| self.words_menu(ui)));
                 ui.menu_button("Ornaments ⏷", |ui| tall(ui, |ui| self.ornament_menu(ui)));
+                self.finger_menu(ui);
                 ui.menu_button("Tremolo ⏷", |ui| self.tremolo_menu(ui));
                 ui.menu_button("Grace ⏷", |ui| self.grace_menu(ui));
             });
@@ -1183,6 +1184,41 @@ impl App {
             self.ed.words(w);
             ui.close();
         }
+    }
+
+    /// Stays open, so that one note after another can be given a finger.
+    fn finger_menu(&mut self, ui: &mut Ui) {
+        let now = self.ed.fingered();
+        let finger = now.and_then(|n| n.finger);
+        let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let button = egui::containers::menu::MenuButton::new("Fingers ⏷").config(config);
+        ui.add_enabled_ui(now.is_some(), |ui| button.ui(ui, |ui| tall(ui, |ui| {
+            ui.set_max_width(TOUCH * 4.0 + 40.0);
+            ui.horizontal_wrapped(|ui| {
+                for f in Finger::ALL {
+                    let name = f.number().map_or("Thumb, as on a cello (Alt+6)".into(), |n| format!("Finger {n} (Alt+{n})"));
+                    if self.glyph(ui, engrave::finger_glyph(f), 64.0, finger == Some(f), true, &name).clicked() {
+                        self.ed.set_finger(Some(f));
+                        self.canvas.reveal = true;
+                    }
+                }
+            });
+            if ui.add_enabled(finger.is_some(), Button::new("No finger")).clicked() {
+                self.ed.set_finger(None);
+            }
+            ui.separator();
+            ui.weak("Strings");
+            ui.horizontal_wrapped(|ui| {
+                for n in 1..=6 {
+                    let on = now.is_some_and(|x| x.string == Some(n));
+                    if let Some(ch) = engrave::string_glyph(n)
+                        && self.glyph(ui, ch, 40.0, on, true, &format!("String {n}")).clicked()
+                    {
+                        self.ed.set_string(n);
+                    }
+                }
+            });
+        })));
     }
 
     fn ornament_menu(&mut self, ui: &mut Ui) {

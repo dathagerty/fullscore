@@ -1230,6 +1230,58 @@ impl Editor {
         });
     }
 
+    /// The first selected note that can have a finger and a string.
+    pub fn fingered(&self) -> Option<Note> {
+        let (l, _, p) = self.notes().into_iter().find(|(l, g, _)| g.is_none() && !self.instrument(*l).is_kit())?;
+        self.score().event(l)?.all_notes().find(|n| n.pitch == p).copied()
+    }
+
+    /// Gives the selected notes a string, or takes it away if the first has it.
+    pub fn set_string(&mut self, string: u8) {
+        let string = Some(string).filter(|s| self.fingered().is_some_and(|n| n.string != Some(*s)));
+        let mut notes = self.notes();
+        notes.retain(|(l, g, _)| g.is_none() && !self.instrument(*l).is_kit());
+        self.edit(|t| {
+            for (l, _, p) in notes {
+                t.set_string(l, p, string);
+            }
+        });
+    }
+
+    /// Gives the selected notes a finger. A single note that has it already loses it, and otherwise
+    /// the next is selected, to go on with.
+    pub fn set_finger(&mut self, finger: Option<Finger>) {
+        let mut notes = self.notes();
+        notes.retain(|(l, g, _)| g.is_none() && !self.instrument(*l).is_kit());
+        let one = matches!(self.selection, Selection::Note(_)) && notes.len() == 1;
+        let off = one && self.fingered().is_some_and(|n| n.finger == finger);
+        self.edit(|t| {
+            for (l, _, p) in &notes {
+                t.set_finger(*l, *p, finger.filter(|_| !off));
+            }
+        });
+        if one && !off && finger.is_some() && !self.writing {
+            self.select_after(notes[0].0, notes[0].2);
+        }
+    }
+
+    /// Selects the note above another in its chord, or else the lowest of the next chord.
+    fn select_after(&mut self, loc: Loc, pitch: Pitch) {
+        let s = self.score();
+        let above = s.event(loc).and_then(|e| e.notes.iter().map(|n| n.pitch).skip_while(|p| *p != pitch).nth(1));
+        let mut next = above.map(|p| (loc, p));
+        let mut at = loc;
+        while next.is_none()
+            && let Some((l, e)) = s.next_event(at)
+        {
+            next = e.notes.first().map(|n| (l, n.pitch));
+            at = l;
+        }
+        if let Some((l, p)) = next {
+            self.selection = Selection::Note(Elem::new(l, Some(p)));
+        }
+    }
+
     pub fn articulation(&mut self, a: Articulation) {
         let locs = self.events();
         // One press gives a mixed selection the mark everywhere; the next takes it off.
@@ -2717,5 +2769,27 @@ mod tests {
         e.paste();
         assert_eq!(pitches(&e, 0, 0), ["C5", "D5", "C5", "D5"]);
         e.score().check().unwrap();
+    }
+
+    #[test]
+    fn fingers_go_from_note_to_note() {
+        let mut e = editor();
+        let at = |beat| Loc { staff: staff(0), measure: 0, voice: 0, at: Frac::new(beat, 4) };
+        let p = |s: &str| s.parse::<Pitch>().unwrap();
+        e.edit(|t| {
+            t.enter(at(0), Dur::new(Base::Quarter), &[p("D4"), p("B4")]);
+            t.enter(at(2), Dur::new(Base::Quarter), &[p("G4")]);
+        });
+        e.selection = Selection::Note(Elem::new(at(0), Some(p("D4"))));
+        // Up the chord, then over a rest.
+        for n in [0, 1, 3] {
+            e.set_finger(Finger::new(n));
+        }
+        let fingers = |e: &Editor, l| e.score().event(l).unwrap().notes.iter().map(|n| n.finger.map(|f| f.to_string()).unwrap_or_default()).collect::<Vec<_>>().join(" ");
+        assert_eq!((fingers(&e, at(0)), fingers(&e, at(2))), ("0 1".into(), "3".into()));
+        // The last one stays selected, and the same again takes it away.
+        assert_eq!(e.fingered().unwrap().finger, Finger::new(3));
+        e.set_finger(Finger::new(3));
+        assert_eq!(e.fingered().unwrap().finger, None);
     }
 }

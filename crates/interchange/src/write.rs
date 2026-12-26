@@ -655,7 +655,8 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         });
         let trill = trill.flatten().filter(|t| t.0 || t.1);
         let spread = e.arpeggio.is_some() && !second;
-        let marked = graced || slides || spread || trill.is_some() || first
+        let (finger, string) = n.map_or((None, None), |n| (n.finger, n.string));
+        let marked = finger.is_some() || string.is_some() || graced || slides || spread || trill.is_some() || first
             && (!shown.artics.is_empty() || shown.slur_start || shown.slur_end || shown.phrase_start || shown.phrase_end || edge.start || edge.stop || !edge.leaps.is_empty() || e.tremolo > 0);
         if stop || start || marked {
             x.open("notations");
@@ -682,6 +683,11 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             }
             if let Some((starts, stops)) = trill {
                 x.line(&ornament(e, starts, stops, loc.voice + 1, to_written));
+            }
+            let finger = finger.map(|f| f.number().map_or("<thumb-position/>".into(), |n| format!("<fingering>{n}</fingering>")));
+            let how: String = finger.into_iter().chain(string.map(|n| format!("<string>{n}</string>"))).collect();
+            if !how.is_empty() {
+                x.line(&format!("<technical>{how}</technical>"));
             }
             if first {
                 notations(&shown, loc.voice, &edge, x);

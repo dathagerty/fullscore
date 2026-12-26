@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 19,
+  "version": 20,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -48,8 +48,8 @@ to `directions`, and `pages`. Version 14 added `pedal` to `directions`, and
 `directions`, `dynamic_moved` to events, and `look` and `groups` to `time`. Version 17 added `reminder` to
 notes, `leaps` to events, the last seven `artics`, and `remind` to `style`.
 Version 18 added `set` to events and `way` to `leaps`. Version 19 added `slur_bend` and `phrase_bend` to `set`, `bend` to `leaps`, `moved` to `measures`,
-and `room` to staves and their measures.
-Older files are valid version 19 files.
+and `room` to staves and their measures. Version 20 added `finger` and `string` to notes.
+Older files are valid version 20 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -59,6 +59,9 @@ these optional fields: `paper`, one of `a4`, `a3`, `b4`, `letter`, `tabloid`, `n
 A note can have a `reminder`: `shown` when its accidental is written even if it isn't needed, or `bracketed` when that is in
 parentheses. Accidentals that are needed are never stored. When `remind` in `style` is true, notes that were altered another way
 in the measure before, or in another octave, have an accidental too.
+
+A note can also have a `finger`, as text: `0` to `5`, or `T` for the thumb as cellists use it, and a
+`string`, from 1 for the highest to 9.
 
 An event can have `set`, for what was chosen by hand rather than left to the rules: `stem`, which is `up` or `down`; `beam`, which
 is `apart` or `together` for how it goes with the note before; and `slur` and `phrase`, `up` or `down` for the side of the one that starts
