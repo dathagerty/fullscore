@@ -587,6 +587,10 @@ impl App {
                 self.ed.notice = Some(format!("Pages and the PDF now {how} empty staves."));
             }
         }
+        let tip = "Show an accidental also on notes that were altered another way in the measure before, or in another octave.";
+        if ui.checkbox(&mut style.remind, "Reminder accidentals").on_hover_text(tip).changed() {
+            self.ed.edit(|t| t.set_style(style));
+        }
         ui.separator();
         if ui.button("Open the demonstration score").clicked() {
             self.load(demo());
@@ -649,6 +653,19 @@ impl App {
                     self.ed.accidental(alter);
                 }
             }
+            let reminder = self.ed.reminder().filter(|_| !writing);
+            ui.add_enabled_ui(reminder.is_some(), |ui| ui.menu_button("⏷", |ui| {
+                for (r, name) in [
+                    (Reminder::None, "Accidental only if needed"),
+                    (Reminder::Shown, "Always show it"),
+                    (Reminder::Bracketed, "Show it in parentheses"),
+                ] {
+                    if ui.selectable_label(reminder == Some(r), name).clicked() {
+                        self.ed.set_reminder(r);
+                        ui.close();
+                    }
+                }
+            }).response.named("Accidentals as reminders"));
             ui.separator();
             if tool(ui, "Chord", self.ed.chord, writing).on_hover_text("Add notes to the chord instead of moving on").clicked() {
                 self.ed.chord = !self.ed.chord;

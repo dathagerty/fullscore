@@ -663,6 +663,7 @@ impl<'a> Reader<'a> {
         marks.shifts.iter().for_each(|_| self.lose("octave lines without an end (the notes are at true pitch)"));
         self.settle_hairpins(part, score);
         self.voices(part, bars, marks.dynamics, score);
+        needed_signs(part, score);
         // Words that only say what is shown for every change of instrument.
         let Part { changes, staves, .. } = &mut score.parts[part];
         let names: Vec<(usize, String)> = changes.iter().map(|c| (c.measure, c.instrument.name.to_lowercase())).collect();
@@ -729,7 +730,7 @@ impl<'a> Reader<'a> {
         if let Some(p) = pitch
             && !list[i].event.notes.iter().any(|n| n.pitch == p)
         {
-            list[i].event.notes.push(Note { pitch: p, tie });
+            list[i].event.notes.push(Note { pitch: p, tie, reminder: reminder(n) });
         }
 
         for l in all(n, "lyric") {
@@ -948,6 +949,9 @@ impl<'a> Reader<'a> {
         let Some(pitch) = pitch else { return self.lose("rests among grace notes") };
         if all(n, "tie").next().is_some() {
             self.lose("ties on grace notes");
+        }
+        if matches!(reminder(n), Reminder::Bracketed) {
+            self.lose("parentheses around accidentals of grace notes");
         }
         match slurs.graces.last_mut().filter(|l| child(n, "chord").is_some() && l.spot == spot) {
             Some(l) => l.pitches.push(pitch),
@@ -1639,6 +1643,9 @@ impl<'a> Reader<'a> {
                     e.ornament = r.event.ornament;
                     e.arpeggio = r.event.arpeggio;
                 }
+                if i > 0 {
+                    e.notes.iter_mut().for_each(|n| n.reminder = Reminder::None);
+                }
                 if i == 0 {
                     e.slur_start = r.event.slur_start;
                     e.slur_end = r.event.slur_end;
@@ -1851,6 +1858,32 @@ fn plain_clef(c: Node) -> bool {
         (text(c, "sign").as_deref(), number(c, "line").map(|l| l as i32), octave),
         (Some("G"), None | Some(2), -1 | 0) | (Some("F"), None | Some(4), 0) | (Some("C"), None | Some(3 | 4), 0)
     )
+}
+
+/// How a note's accidental is written. Whether it is needed is only known once all notes are read.
+fn reminder(n: Node) -> Reminder {
+    let Some(a) = child(n, "accidental") else { return Reminder::None };
+    let is = |name| a.attribute(name) == Some("yes");
+    if is("parentheses") || is("bracket") || is("editorial") { Reminder::Bracketed } else { Reminder::Shown }
+}
+
+/// Accidentals that have to be there are no reminders.
+fn needed_signs(part: usize, score: &mut Score) {
+    for staff in 0..score.parts[part].staves.len() {
+        let id = StaffId { part, staff };
+        let kit = |m| score.parts[part].at(m).is_kit();
+        let needed: Vec<Vec<ReadNote>> = (0..score.measures.len())
+            .map(|m| score.read(id, m, false).into_iter().filter(|r| r.needed || kit(m)).collect())
+            .collect();
+        for (all, measure) in needed.iter().zip(&mut score.parts[part].staves[staff].measures) {
+            for r in all {
+                let e = &mut measure.voices[r.voice][r.event];
+                let side = if r.side == Side::Second { &mut e.alternate } else { &mut e.notes };
+                let shown = |n: &&mut Note| n.pitch == r.sounding && n.reminder == Reminder::Shown;
+                side.iter_mut().filter(shown).filter(|_| !matches!(r.side, Side::Grace(_))).for_each(|n| n.reminder = Reminder::None);
+            }
+        }
+    }
 }
 
 fn time(t: Node) -> Option<TimeSig> {

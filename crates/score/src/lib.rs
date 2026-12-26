@@ -27,6 +27,7 @@ mod pages;
 mod pitch;
 mod rhythm;
 mod route;
+mod signs;
 mod tempo;
 mod time;
 
@@ -44,6 +45,7 @@ pub use model::*;
 pub use octave::{OCTAVES, in_octaves, octave_name};
 pub use pages::{Pages, PaperSize, Turn};
 pub use pitch::{Interval, Key, Pitch, Step};
+pub use signs::{Eyes, ReadNote, Reminder, Side};
 pub use tempo::{Gradual, Pace, PaceWords, TempoChange, pace_words};
 pub use rhythm::{Base, Dur, Tuplet, decompose, tuplet_groups};
 pub use time::{Groups, TimeLook, TimeSig};

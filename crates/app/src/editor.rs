@@ -1076,6 +1076,25 @@ impl Editor {
         }
     }
 
+    /// How the first selected note's accidental is shown, if it can be chosen. Grace notes only
+    /// have those they need.
+    pub fn reminder(&self) -> Option<Reminder> {
+        let (l, _, p) = self.notes().into_iter().find(|(l, g, _)| g.is_none() && !self.instrument(*l).is_kit())?;
+        self.score().event(l)?.all_notes().find(|n| n.pitch == p).map(|n| n.reminder)
+    }
+
+    /// Has the selected notes show their accidentals, or only where needed.
+    pub fn set_reminder(&mut self, r: Reminder) {
+        let notes = self.notes();
+        let kit = |l: Loc| self.instrument(l).is_kit();
+        let notes: Vec<_> = notes.into_iter().filter(|(l, g, _)| g.is_none() && !kit(*l)).collect();
+        self.edit(|t| {
+            for (l, _, p) in notes {
+                t.set_reminder(l, p, r);
+            }
+        });
+    }
+
     pub fn articulation(&mut self, a: Articulation) {
         let locs = self.events();
         // One press gives a mixed selection the mark everywhere; the next takes it off.

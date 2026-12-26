@@ -74,6 +74,7 @@ fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
                 (p.dynamic, p.dynamic_moved) = (None, Moved::default());
                 p.before = Graces::default();
                 p.lyrics.clear();
+                p.notes.iter_mut().for_each(|n| n.reminder = Reminder::None);
             }
             if !last {
                 p.after = Graces::default();
@@ -352,6 +353,13 @@ impl Tx<'_> {
         })
     }
 
+    /// Has a note show its accidental, or only if it needs to.
+    pub fn set_reminder(&mut self, loc: Loc, pitch: Pitch, reminder: Reminder) -> bool {
+        self.modify(loc, |e| {
+            e.notes.iter_mut().chain(&mut e.alternate).filter(|n| n.pitch == pitch).for_each(|n| n.reminder = reminder);
+        })
+    }
+
     /// Changes one pitch, along with everything it is tied to.
     pub fn repitch(&mut self, loc: Loc, from: Pitch, to: Pitch) -> bool {
         if !to.is_valid() {
@@ -378,7 +386,7 @@ impl Tx<'_> {
             if let Some(n) = e.notes.iter_mut().chain(&mut e.alternate).find(|n| n.pitch == from)
                 && !clash
             {
-                n.pitch = to;
+                (n.pitch, n.reminder) = (to, Reminder::None);
                 sort_notes(&mut e.notes);
                 sort_notes(&mut e.alternate);
                 if let (Some(o), Some(a), Some(b)) = (&mut e.ornament, top, e.notes.last().map(|n| n.pitch))
@@ -1328,7 +1336,10 @@ fn rebar(stream: &[Event], time: TimeSig, count: usize) -> Option<Vec<Vec<Event>
         let last_tie = e.notes.clone();
         let mut pieces = respell(e, pieces.iter().map(|p| p.dur).collect());
         if let Some(l) = pieces.last_mut() {
-            l.notes = last_tie;
+            // What is tied on goes on being so.
+            for (n, was) in l.notes.iter_mut().zip(last_tie) {
+                n.tie = was.tie;
+            }
         }
         for (i, p) in pieces.into_iter().enumerate() {
             bars.last_mut()?.push(p);

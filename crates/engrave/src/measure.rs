@@ -659,48 +659,24 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cu
         Some(_) => vec![],
         None => s.octaves(id, m),
     };
-    let mut order: Vec<(Moment, usize, usize, Side, Frac)> = Vec::new();
-    for (v, events) in content.voices.iter().enumerate() {
-        for (i, (at, e)) in with_onsets(events).enumerate() {
-            order.push((e.moment(at, None), v, i, Side::First, at));
-            if !e.alternate.is_empty() {
-                order.push((e.moment(at + e.dur.len() / Frac::new(2, 1), None), v, i, Side::Second, at));
-            }
-            order.extend(e.all_graces().map(|(id, _)| (e.moment(at, Some(id)), v, i, Side::Grace(id), at)));
+    let read = match cue {
+        None => s.read(id, m, concert),
+        Some(c) => {
+            let written = |p: Pitch, at: Frac| down(p.transpose(r.to_written), in_octaves(&lines, at));
+            let held = |_: usize| -> Vec<Pitch> {
+                let last = m.checked_sub(1).and_then(|p| s.voice(c.from, p, c.voice).last()).filter(|_| s.cue_goes_on(id, m));
+                last.map(|e| e.notes.iter().filter(|n| n.tie).map(|n| n.pitch).collect()).unwrap_or_default()
+            };
+            content.read(&Eyes { key: r.key, written: &written, held: &held }, false, HashMap::new())
         }
-    }
-    order.sort();
-    let mut state: HashMap<i32, i8> = HashMap::new();
-    let mut shown: HashMap<(usize, usize, Side), Vec<Pitch>> = HashMap::new();
-    let tied_before = |v: usize| -> Vec<Pitch> {
-        m.checked_sub(1)
-            .and_then(|p| match cue {
-                Some(c) => s.voice(c.from, p, c.voice).last().filter(|_| s.cue_goes_on(id, m)),
-                None => s.voice(id, p, v).last(),
-            })
-            .map(|e| e.notes.iter().filter(|n| n.tie).map(|n| n.pitch).collect())
-            .unwrap_or_default()
     };
-    for &(_, v, i, side, at) in &order {
-        let octaves = in_octaves(&lines, at);
-        let e = &content.voices[v][i];
-        let tied_in: Vec<Pitch> = if i == 0 && side == Side::First { tied_before(v) } else { vec![] };
-        let pitches: Vec<Pitch> = match side {
-            Side::First => e.notes.iter().map(|n| n.pitch).collect(),
-            Side::Second => e.alternate.iter().map(|n| n.pitch).collect(),
-            Side::Grace(id) => e.grace(id).map(|g| g.pitches.clone()).unwrap_or_default(),
-        };
-        for pitch in pitches {
-            let p = down(pitch.transpose(r.to_written), octaves);
-            let d = p.diatonic();
-            let current = state.get(&d).copied().unwrap_or_else(|| r.key.alter(p.step));
-            let from_tie = tied_in.contains(&pitch);
-            if from_tie {
-                out.tied_in.push((top_line - d, goes_up(v) && both));
-            } else if p.alter != current && !r.of.is_kit() {
-                state.insert(d, p.alter);
-                shown.entry((v, i, side)).or_default().push(p);
-            }
+    let mut shown: HashMap<(usize, usize, Side), Vec<(Pitch, bool)>> = HashMap::new();
+    for n in read {
+        if n.tied_in {
+            out.tied_in.push((top_line - n.written.diatonic(), goes_up(n.voice) && both));
+        }
+        if let Some(bracketed) = n.sign.filter(|_| !r.of.is_kit()) {
+            shown.entry((n.voice, n.event, n.side)).or_default().push((n.written, bracketed));
         }
     }
 
@@ -760,15 +736,6 @@ fn down(p: Pitch, octaves: i8) -> Pitch {
     Pitch { octave: p.octave - octaves, ..p }
 }
 
-/// The notes of an event that share a stem.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum Side {
-    First,
-    /// Of a two-note tremolo.
-    Second,
-    Grace(GraceId),
-}
-
 /// Lines up graces to the left of their note, or of what follows it, and beams them. A new clef
 /// goes between: after what is written in the old one.
 fn place_beside(chords: &mut [Chord], clefs: &mut [SmallClef]) {
@@ -826,7 +793,7 @@ fn chord(
     r: &Reading,
     among: Among,
     up: Option<bool>,
-    show: &[Pitch],
+    show: &[(Pitch, bool)],
 ) -> Chord {
     let both = among.iter().filter(|v| **v).count() > 1;
     let top_line = r.clef.top_line();
@@ -918,27 +885,38 @@ fn chord(
     c.right = head_width + max_dx;
 
     // Accidentals, zigzagging into columns wherever they would collide.
-    let mut show: Vec<(i32, i8)> = show.iter().map(|p| (top_line - p.diatonic(), p.alter)).collect();
+    let mut show: Vec<(i32, i8, bool)> = show.iter().map(|(p, b)| (top_line - p.diatonic(), p.alter, *b)).collect();
     show.sort();
     let mut columns: Vec<i32> = Vec::new();
     let mut top_down = std::collections::VecDeque::from(show);
     let mut from_top = true;
     let mut left = -min_dx;
-    let mut taken: Vec<(usize, i32, i8)> = Vec::new();
-    while let Some((pos, alter)) = if from_top { top_down.pop_front() } else { top_down.pop_back() } {
+    let mut taken: Vec<(usize, i32, i8, bool)> = Vec::new();
+    while let Some((pos, alter, bracketed)) = if from_top { top_down.pop_front() } else { top_down.pop_back() } {
         from_top = !from_top;
         let col = (0..)
-            .find(|k| taken.iter().all(|(c, p, _)| c != k || (p - pos).abs() >= 6))
+            .find(|k| taken.iter().all(|(c, p, ..)| c != k || (p - pos).abs() >= 6))
             .unwrap_or(0);
         columns.resize(columns.len().max(col + 1), 0);
-        taken.push((col, pos, alter));
+        taken.push((col, pos, alter, bracketed));
     }
     for k in 0..columns.len() {
         let here = taken.iter().filter(|t| t.0 == k);
-        let w = here.clone().map(|t| music_bounds(smufl::accidental(t.2)).max.x).fold(0.0, f32::max);
-        left += w + 0.2;
-        for t in here {
+        let wide = |g: char| music_bounds(g).max.x;
+        let [open, close] = smufl::BRACKETS;
+        // Signs line up whether they have parentheses or not.
+        let after = if here.clone().any(|t| t.3) { wide(close) + 0.05 } else { 0.0 };
+        let w = here.clone().map(|t| wide(smufl::accidental(t.2))).fold(0.0, f32::max);
+        left += w + 0.2 + after;
+        for t in here.clone() {
             c.accidentals.push((smufl::accidental(t.2), -left, t.1));
+            if t.3 {
+                c.accidentals.push((close, -left + wide(smufl::accidental(t.2)) + 0.05, t.1));
+                c.accidentals.push((open, -left - wide(open) - 0.05, t.1));
+            }
+        }
+        if here.clone().any(|t| t.3) {
+            left += wide(open) + 0.05;
         }
     }
     c.left = left;

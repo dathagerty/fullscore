@@ -248,6 +248,16 @@ fn time_signatures_survive_as_they_are_written() {
 }
 
 #[test]
+fn only_accidentals_that_are_not_needed_are_reminders() {
+    let sharp = "<note><pitch><step>F</step><alter>1</alter><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><accidental>sharp</accidental></note>";
+    let more = [note("F", 2, "quarter", "<accidental>natural</accidental>"), note("G", 2, "quarter", "<accidental>natural</accidental>"), note("A", 2, "quarter", "<accidental parentheses=\"yes\">natural</accidental>")];
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{sharp}{}</measure>", more.concat())).as_bytes()).unwrap();
+    let kinds = |s: &Score| s.voice(StaffId { part: 0, staff: 0 }, 0, 0).iter().map(|e| e.notes[0].reminder).collect::<Vec<_>>();
+    assert_eq!(kinds(&i.score), [Reminder::None, Reminder::None, Reminder::Shown, Reminder::Bracketed]);
+    assert_eq!(kinds(&back(&i.score).score), kinds(&i.score));
+}
+
+#[test]
 fn a_pickup_measure_keeps_its_length() {
     let first = format!("<measure number=\"0\" implicit=\"yes\">{START}{}</measure>", note("G", 2, "quarter", ""));
     let second = format!("<measure number=\"1\">{}</measure>", note("C", 8, "whole", ""));

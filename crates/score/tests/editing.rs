@@ -111,6 +111,55 @@ fn compound_time_rests_show_the_beat() {
 }
 
 #[test]
+fn accidentals_remind_when_asked_to() {
+    let mut doc = doc(2, (4, 4));
+    let mut l = at(0, 0, 1);
+    for n in ["F#5", "F5", "F4", "F#5"] {
+        l = doc.edit(|t| t.enter(l, d("1/4"), &[p(n)])).unwrap();
+    }
+    for n in ["F5", "F5"] {
+        l = doc.edit(|t| t.enter(l, d("1/4"), &[p(n)])).unwrap();
+    }
+    let signs = |doc: &Document, m: usize| doc.score().read(V1, m, false).iter().map(|r| match r.sign { None => '-', Some(false) => 'x', Some(true) => '(' }).collect::<String>();
+    assert_eq!((signs(&doc, 0), signs(&doc, 1)), ("xx-x".into(), "--".into()));
+
+    // By itself: after the barline, and once only.
+    doc.edit(|t| t.set_style(Style { remind: true, ..Style::default() }));
+    assert_eq!((signs(&doc, 0), signs(&doc, 1)), ("xx-x".into(), "x-".into()));
+    doc.undo();
+
+    // On one note, until its pitch changes.
+    assert!(doc.edit(|t| t.set_reminder(at(1, 0, 1), p("F5"), Reminder::Bracketed)));
+    assert_eq!(signs(&doc, 1), "(-");
+    let s = doc.score();
+    assert_eq!(from_json(&to_json(s)).unwrap(), *s);
+    doc.edit(|t| t.repitch(at(1, 0, 1), p("F5"), p("G5")));
+    assert_eq!(signs(&doc, 1), "--");
+}
+
+#[test]
+fn a_reminder_stays_on_the_first_of_tied_notes() {
+    let mut doc = doc(2, (4, 4));
+    doc.edit(|t| t.enter(at(0, 0, 1), d("1/1"), &[p("C5")]));
+    doc.edit(|t| t.set_reminder(at(0, 0, 1), p("C5"), Reminder::Shown));
+    assert!(doc.edit(|t| t.set_time(0, TimeSig::new(3, 4))));
+    assert_eq!(show(&doc, V1, 0), "C5~ 1/2. | C5 1/4, r 1/4, r 1/4 | -");
+    let with = |m| doc.score().voice(V1, m, 0)[0].notes[0].reminder;
+    assert_eq!((with(0), with(1)), (Reminder::Shown, Reminder::None));
+}
+
+#[test]
+fn an_altered_note_in_another_octave_can_be_reminded_of() {
+    let mut doc = doc(1, (4, 4));
+    let l = doc.edit(|t| t.enter(at(0, 0, 1), d("1/4"), &[p("Bb4")])).unwrap();
+    doc.edit(|t| t.enter(l, d("1/4"), &[p("B5")]));
+    let last = |doc: &Document| doc.score().read(V1, 0, false)[1];
+    assert_eq!((last(&doc).needed, last(&doc).sign), (false, None));
+    doc.edit(|t| t.set_style(Style { remind: true, ..Style::default() }));
+    assert_eq!((last(&doc).needed, last(&doc).sign), (false, Some(false)));
+}
+
+#[test]
 fn uneven_measures_show_their_groups() {
     let grouped = |g: &str| TimeSig::new(5, 8).grouped(g.parse().unwrap(), false);
     let mut doc = doc(2, (5, 8));

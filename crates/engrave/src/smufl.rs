@@ -48,6 +48,9 @@ pub fn accidental(alter: i8) -> char {
     }
 }
 
+/// Parentheses around an accidental.
+pub const BRACKETS: [char; 2] = ['\u{E26A}', '\u{E26B}'];
+
 /// Staff positions (half spaces below the top line) of a key signature's accidentals.
 pub fn key_positions(clef: Clef, fifths: i8) -> Vec<i32> {
     let n = fifths.unsigned_abs() as usize;

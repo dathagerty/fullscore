@@ -22,6 +22,8 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Hairpins, playing instructions and expression text over any selection, on every selected staff that plays; tremolos on one
   note or between two.
 - Any time signature, in groups such as 3+2+2 that beams follow and the signature can show, or as C or cut C.
+- Accidentals worked out from the key and the measure. Any note can show one as a reminder, in parentheses or not, or the
+  score can add them after barlines by itself.
 - Tempo marks at any note, and *rit.*, *accel.* and the like over any stretch, which playback follows. *A tempo* brings the speed back.
 - Chord symbols, transposed for each player like the notes.
 - Trills, with a line that follows the note through ties and over systems, short trills, mordents and turns, with

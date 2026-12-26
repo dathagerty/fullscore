@@ -99,7 +99,8 @@ type Key = (u64, u64, u64, bool);
 /// Lays out documents, remembering engraved measures between calls.
 #[derive(Default)]
 pub struct Engraver {
-    view: Option<View>,
+    /// What was shown last, and whether with reminders.
+    view: Option<(View, bool)>,
     cache: HashMap<Key, Rc<MeasureEng>>,
     engraved: usize,
 }
@@ -180,9 +181,10 @@ impl Engraver {
     pub fn layout(&mut self, doc: &Document, view: &View, flow: Flow) -> Layout {
         let score = doc.score();
         let staves = view.staves(score);
-        if self.view.as_ref() != Some(view) {
+        let now = (view.clone(), score.style.remind);
+        if self.view.as_ref() != Some(&now) {
             self.cache.clear();
-            self.view = Some(view.clone());
+            self.view = Some(now);
         }
         let mut pass = Pass {
             score,

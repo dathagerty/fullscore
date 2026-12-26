@@ -602,6 +602,7 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         x.text("voice", voice);
         x.text("type", kind);
         (0..e.dur.dots).for_each(|_| x.line("<dot/>"));
+        n.iter().for_each(|n| pen.reminder(n, x));
         if e.dur.tuplet.is_some() || pair {
             // Both notes of a tremolo are written with the value of the whole.
             let t = e.dur.tuplet.unwrap_or(Tuplet { actual: 1, normal: 1 });
@@ -732,6 +733,16 @@ fn slid_to(before: &Event, e: &Event, i: usize) -> Option<usize> {
     e.notes.len().checked_sub(i + 1).filter(|k| before.gliss && *k < pairs)
 }
 
+fn accidental(alter: i8) -> &'static str {
+    match alter {
+        ..=-2 => "flat-flat",
+        -1 => "flat",
+        0 => "natural",
+        1 => "sharp",
+        2.. => "double-sharp",
+    }
+}
+
 /// The ornament that starts on a note, and the line after a trill where it starts or stops.
 fn ornament(e: &Event, starts: bool, stops: bool, number: usize, to_written: Interval) -> String {
     let mut out = String::from("<ornaments>");
@@ -747,13 +758,7 @@ fn ornament(e: &Event, starts: bool, stops: bool, number: usize, to_written: Int
         for (above, step, side) in [(true, 1, "above"), (false, -1, "below")] {
             let Some((alter, top)) = o.alter(above).zip(e.top()) else { continue };
             let near = Pitch::from_diatonic(top.diatonic() + step, alter).transpose(to_written);
-            let name = match near.alter {
-                ..=-2 => "flat-flat",
-                -1 => "flat",
-                0 => "natural",
-                1 => "sharp",
-                2.. => "double-sharp",
-            };
+            let name = accidental(near.alter);
             out += &format!("<accidental-mark placement=\"{side}\">{name}</accidental-mark>");
         }
         if o.line {
@@ -804,6 +809,17 @@ impl<'a> Pen<'a> {
         }
         x.text("octave", p.octave);
         x.close("pitch");
+    }
+    /// Other programs work out the accidentals that are needed, but not these.
+    fn reminder(&self, n: &Note, x: &mut Xml) {
+        let how = match n.reminder {
+            Reminder::Shown => "cautionary=\"yes\"",
+            Reminder::Bracketed => "cautionary=\"yes\" parentheses=\"yes\"",
+            Reminder::None => return,
+        };
+        if !self.instrument.is_kit() {
+            x.text(&format!("accidental {how}"), accidental(n.pitch.transpose(self.to_written).alter));
+        }
     }
     /// Which sound of a kit it is.
     fn sound(&self, p: Pitch, x: &mut Xml) {

@@ -1,5 +1,5 @@
 use crate::TimeSig;
-use crate::{in_octaves, Clef, Dur, Frac, Harmony, Instrument, Interval, Key, Pace, Pages, Pitch, Step, TempoChange, Turn};
+use crate::{in_octaves, Clef, Dur, Frac, Harmony, Instrument, Interval, Key, Pace, Pages, Pitch, Reminder, Step, TempoChange, Turn};
 use serde::{Deserialize, Serialize};
 
 /// Independent rhythmic layers per staff. Where several are used, stems of the first and third go up.
@@ -24,6 +24,10 @@ pub struct Style {
     /// On pages, leave out instruments that rest for a whole system, but for the first.
     #[serde(default, skip_serializing_if = "is_default")]
     pub hide_empty: bool,
+    /// Accidentals also on notes that were altered another way just before: in the last measure, or
+    /// in another octave.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub remind: bool,
     /// Paper for the full score. Parts have their own.
     #[serde(default, skip_serializing_if = "is_default")]
     pub pages: Pages,
@@ -632,11 +636,13 @@ pub struct Note {
     /// Tied to the same pitch in the next event of this voice.
     #[serde(default, skip_serializing_if = "is_default")]
     pub tie: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reminder: Reminder,
 }
 
 impl Note {
     pub fn new(pitch: Pitch) -> Self {
-        Note { pitch, tie: false }
+        Note { pitch, tie: false, reminder: Reminder::None }
     }
 }
 
