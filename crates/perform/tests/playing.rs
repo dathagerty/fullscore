@@ -432,3 +432,20 @@ fn a_spread_chord_is_heard_from_one_end_and_a_breath_makes_room() {
     assert!(close(p.notes[0].end, p.notes[2].end));
     assert!(p.notes[6].end < 2.8);
 }
+
+#[test]
+fn a_note_by_itself_is_played_as_it_would_be_there() {
+    let mut doc = blank(&["violin", "violin", "double-bass", "percussion"], 2);
+    mark(&mut doc, 1, 1, f(1, 4), words("pizz."));
+    write(&mut doc, 1, &[("A4", "1/4")]);
+    assert!(doc.edit(|t| t.set_dynamic(loc(1, 0, Frac::ZERO), Some(Dynamic::Ppp))));
+    let a = "A4".parse().unwrap();
+    let hear = |l: Loc| Performance::glimpse(doc.score(), l, &[a]);
+    let (before, after) = (hear(loc(1, 1, f(0, 1))), hear(loc(1, 1, f(1, 4))));
+    assert_eq!((before.notes[0].manner, after.notes[0].manner), (Manner::Section, Manner::Pizzicato));
+    assert_eq!((before.tracks[0].desk, before.notes[0].key, before.notes[0].start), (1, 69, 0.0));
+    assert!(before.tracks[0].level.at(0.0) > 60.0, "a soft passage can still be heard");
+    let drum = doc.score().parts[3].instrument.kit[0].clone();
+    let struck = Performance::glimpse(doc.score(), loc(3, 0, f(0, 1)), &[drum.at]);
+    assert_eq!(struck.notes[0].key, drum.key);
+}

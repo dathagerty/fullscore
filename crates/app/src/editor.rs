@@ -43,6 +43,8 @@ pub struct Editor {
     /// Accidental for the next note only.
     pub accidental: Option<i8>,
     pub notice: Option<String>,
+    /// Notes just written, moved or selected, as they sound, until someone has listened.
+    pub sounded: Option<(Loc, Vec<Pitch>)>,
     clip: Option<Clip>,
     last: Option<Pitch>,
     engraver: Engraver,
@@ -89,6 +91,7 @@ impl Editor {
             extend: false,
             accidental: None,
             notice: None,
+            sounded: None,
             clip: None,
             last: None,
             engraver: Engraver::default(),
@@ -267,6 +270,20 @@ impl Editor {
             Some(e) if e.notes.iter().any(|n| n.pitch == pitch) => Selection::Note(Elem::new(loc, Some(pitch))),
             _ => Selection::None,
         };
+        self.sound(Elem::new(loc, None));
+    }
+
+    /// Lets a note be heard, or a whole chord if no pitch is given.
+    fn sound(&mut self, e: Elem) {
+        let Some(event) = self.score().event(e.loc) else { return };
+        let all = match e.grace {
+            Some(id) => event.all_graces().find(|g| g.0 == id).map(|g| g.1.pitches.clone()).unwrap_or_default(),
+            None => event.notes.iter().map(|n| n.pitch).collect(),
+        };
+        let pitches = e.pitch.map_or(all, |p| vec![p]);
+        if !pitches.is_empty() {
+            self.sounded = Some((e.loc, pitches));
+        }
     }
 
     /// Writes a grace note, as the reader sees it, or adds to one while building chords.
@@ -297,6 +314,7 @@ impl Editor {
         self.last = Some(written);
         self.selection = Selection::Note(Elem { loc, grace: Some(id), pitch: Some(pitch) });
         self.repair();
+        self.sound(Elem { loc, grace: Some(id), pitch: None });
     }
 
     /// Adds a grace a step above the selected note, or beside the selected grace, and selects it.
@@ -618,6 +636,7 @@ impl Editor {
                 if let Some(ev) = self.score().event(e.loc) {
                     self.dur = ev.dur;
                 }
+                self.sound(e);
                 Selection::Note(e)
             }
         };
@@ -818,6 +837,11 @@ impl Editor {
                 let (_, w) = self.score().written_key(e.loc.staff.part, e.loc.measure, self.view.concert);
                 p.transpose(w)
             });
+        }
+        // Of many, the first is enough to tell by.
+        if let (true, Some(first)) = (done, changes.first()) {
+            let together = changes.iter().filter(|c| c.0 == first.0).map(|c| c.2);
+            self.sounded = Some((first.0.0, together.collect()));
         }
         self.repair();
     }
@@ -1403,6 +1427,35 @@ mod tests {
         e.type_step(Step::E);
         e.type_step(Step::G);
         assert_eq!(pitches(&e, 0, 0)[0], "C5+E5+G5");
+    }
+
+    #[test]
+    fn what_is_written_moved_or_selected_can_be_heard() {
+        let mut e = editor();
+        let heard = |e: &mut Editor| e.sounded.take().map(|(l, p)| (l.at, p.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" ")));
+        let some = |n, d, p: &str| Some((Frac::new(n, d), p.to_string()));
+        e.start_writing();
+        e.type_step(Step::C);
+        let first = heard(&mut e).unwrap().1;
+        e.chord = true;
+        e.type_step(Step::E);
+        let chord = heard(&mut e).unwrap().1;
+        assert!(chord.starts_with(&first) && chord.contains(' '), "{chord}");
+        e.chord = false;
+        e.type_rest();
+        e.stop_writing();
+        assert_eq!(heard(&mut e), None);
+        let loc = Loc { at: Frac::ZERO, measure: 0, ..e.cursor };
+        let low = e.score().event(loc).unwrap().notes[0].pitch;
+        e.select(Elem::new(loc, Some(low)), false);
+        assert_eq!(heard(&mut e), some(0, 1, &first));
+        e.octave(1);
+        assert_eq!(heard(&mut e), some(0, 1, &Pitch { octave: low.octave + 1, ..low }.to_string()));
+        e.undo();
+        e.select_measure(loc.staff, 0, false);
+        assert_eq!(heard(&mut e), None);
+        e.octave(1);
+        assert!(heard(&mut e).unwrap().1.contains(' '), "the first chord of those moved");
     }
 
     #[test]

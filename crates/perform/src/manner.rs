@@ -40,7 +40,11 @@ pub struct Manners {
 
 impl Manners {
     pub fn new(unfolded: &Unfolded, staff: StaffId, sections: bool) -> Manners {
-        let score = &unfolded.score;
+        Manners::read(&unfolded.score, staff, sections, |m| unfolded.back_to(m))
+    }
+
+    /// `back_to` says where a measure was played before, if there was just a jump back to it.
+    pub fn read(score: &Score, staff: StaffId, sections: bool, back_to: impl Fn(usize) -> Option<usize>) -> Manners {
         let family = score.parts[staff.part].instrument.family;
         let mut state = State::default();
         let mut states = vec![(Frac::ZERO, state)];
@@ -48,7 +52,7 @@ impl Manners {
         let mut entering: Vec<State> = Vec::with_capacity(score.measures.len());
         for (m, info) in score.measures.iter().enumerate() {
             // Going back, players do as they did there the first time.
-            if let Some(before) = unfolded.back_to(m) {
+            if let Some(before) = back_to(m) {
                 state = entering[before];
                 states.push((start, state));
             }

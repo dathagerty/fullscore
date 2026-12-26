@@ -2,7 +2,7 @@
 //! rendered a little at a time: on every frame, and whenever a piece has finished sounding, which
 //! keeps playing going while the page is hidden.
 
-use super::{LEAD, Start, Status};
+use super::{LEAD, OVERLAP, Start, Status};
 use eframe::egui::Context;
 use sound::{Bank, Need, Player};
 use std::cell::RefCell;
@@ -18,8 +18,8 @@ use web_sys::{AddEventListenerOptions, AudioContext, AudioContextState, GainNode
 const AHEAD: f64 = 0.4;
 /// Frames in each piece handed to the browser.
 const PIECE: usize = 4096;
-/// Seconds the browser's sound is kept running after stopping.
-const KEEP: f64 = 1.0;
+/// Seconds the browser's sound is kept running after stopping, as the next note written needs it at once.
+const KEEP: f64 = 10.0;
 
 pub fn read_sounds(tx: Sender<Result<Bank, String>>, ctx: Context) {
     wasm_bindgen_futures::spawn_local(async move {
@@ -114,6 +114,7 @@ impl Output {
         player.hear(|t| s.heard[t]);
         player.set_speed(s.speed);
         d.speed = s.speed;
+        d.fade(f64::from(OVERLAP));
         let needs = player.needs(s.from).into();
         d.playing = Some(Playing { bank: s.bank, player, needs, from: s.from, begun: false, volume, until: 0.0, marks: VecDeque::new() });
         Ok(())
@@ -121,13 +122,9 @@ impl Output {
 
     pub fn stop(&mut self) {
         let mut d = self.0.borrow_mut();
-        let Some(p) = d.playing.take() else { return };
-        d.idle = Some(seconds());
-        if let Some(a) = &d.audio {
-            // Pieces already handed over go quiet, without a click.
-            let (gain, t) = (p.volume.gain(), a.current_time());
-            let _ = gain.set_value_at_time(1.0, t);
-            let _ = gain.linear_ramp_to_value_at_time(0.0, t + 0.03);
+        if d.playing.is_some() {
+            d.fade(0.03);
+            d.idle = Some(seconds());
         }
     }
 
@@ -184,6 +181,16 @@ fn session(kind: &str) {
 }
 
 impl Desk {
+    /// Lets the pieces already handed over go quiet, without a click.
+    fn fade(&mut self, over: f64) {
+        let Some(p) = self.playing.take() else { return };
+        if let Some(a) = &self.audio {
+            let (gain, t) = (p.volume.gain(), a.current_time());
+            let _ = gain.set_value_at_time(1.0, t);
+            let _ = gain.linear_ramp_to_value_at_time(0.0, t + over);
+        }
+    }
+
     fn unlock(&mut self) {
         match &self.audio {
             None => {

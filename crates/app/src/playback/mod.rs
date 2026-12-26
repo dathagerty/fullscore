@@ -12,13 +12,19 @@ use crate::editor::{Editor, Selection};
 use eframe::egui::Context;
 use output::Output;
 use perform::Performance;
-use score::{Frac, Loc};
+use score::{Frac, Loc, Pitch};
 use sound::Bank;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 /// Seconds of music whose sounds must be ready before starting.
 const LEAD: f64 = 2.0;
+
+/// Seconds in which what is playing fades when something else starts.
+const OVERLAP: f32 = 0.25;
+/// Seconds after which a note written is no longer worth hearing, while sounds are being read.
+const STALE: f64 = 1.0;
 
 /// What an `Output` is doing.
 enum Status {
@@ -54,6 +60,12 @@ pub struct Playback {
     pub borrowed: Option<String>,
     speed: f32,
     pub only_shown: bool,
+    /// Whether notes are heard as they are written.
+    pub hears: bool,
+    /// Notes to be heard as soon as there are sounds, and when they were written.
+    wanted: Option<(Arc<Performance>, f64)>,
+    /// Whether some are being heard now.
+    hearing: bool,
     now: Option<Now>,
     tx: Sender<Result<Bank, String>>,
     rx: Receiver<Result<Bank, String>>,
@@ -112,6 +124,9 @@ impl Playback {
             borrowed: None,
             speed: 1.0,
             only_shown: false,
+            hears: true,
+            wanted: None,
+            hearing: false,
             now: None,
             tx,
             rx,
@@ -167,6 +182,7 @@ impl Playback {
     pub fn stop(&mut self) {
         self.out.stop();
         self.now = None;
+        self.hearing = false;
     }
 
     pub fn speed(&self) -> f32 {
@@ -189,6 +205,53 @@ impl Playback {
         Ok(())
     }
 
+    /// Lets notes be heard as they are written or touched, unless the score is playing.
+    pub fn hear(&mut self, ed: &Editor, loc: Loc, pitches: &[Pitch], ctx: &Context) {
+        if self.now.as_ref().is_some_and(|n| n.version != ed.doc.version()) {
+            self.stop();
+        }
+        if self.hears && !self.is_playing() {
+            self.wanted = Some((Arc::new(Performance::glimpse(ed.score(), loc, pitches)), ctx.input(|i| i.time)));
+            self.hear_wanted(ctx);
+        }
+    }
+
+    fn hear_wanted(&mut self, ctx: &Context) {
+        if self.is_playing() || self.wanted.as_ref().is_some_and(|w| ctx.input(|i| i.time) - w.1 > STALE) {
+            self.wanted = None;
+        }
+        if self.wanted.is_some()
+            && let Some(bank) = self.bank(ctx)
+            && let Some((what, _)) = self.wanted.take()
+        {
+            // With no loudspeaker the play button says so; writing goes on in silence.
+            self.hearing = self.out.start(Start { bank, what, from: 0.0, speed: 1.0, heard: vec![true] }).is_ok();
+        }
+        if self.hearing {
+            match self.out.status() {
+                Status::Preparing => ctx.request_repaint(),
+                Status::At(_) => ctx.request_repaint_after(Duration::from_millis(200)),
+                _ => {
+                    self.out.stop();
+                    self.hearing = false;
+                }
+            }
+        }
+    }
+
+    /// The sounds, or if they haven't been read yet, sees to that.
+    fn bank(&mut self, ctx: &Context) -> Option<Arc<Bank>> {
+        match &self.sounds {
+            Sounds::Ready(bank) => return Some(bank.clone()),
+            Sounds::Coming => {}
+            Sounds::Unread => {
+                self.sounds = Sounds::Coming;
+                output::read_sounds(self.tx.clone(), ctx.clone());
+            }
+        }
+        None
+    }
+
     /// To be called every frame. Returns something to tell the user, if anything went wrong.
     pub fn frame(&mut self, ed: &Editor, ctx: &Context) -> Option<String> {
         while let Ok(read) = self.rx.try_recv() {
@@ -202,6 +265,7 @@ impl Playback {
                 }
             }
         }
+        self.hear_wanted(ctx);
         self.out.rest(ctx);
         let n = self.now.as_mut()?;
         if n.version != ed.doc.version() {
@@ -219,28 +283,21 @@ impl Playback {
                 self.play(ed, None);
             }
         }
-        let n = self.now.as_mut()?;
         ctx.request_repaint();
-        if n.state == State::Wanted {
-            match &self.sounds {
-                Sounds::Unread => {
-                    self.sounds = Sounds::Coming;
-                    output::read_sounds(self.tx.clone(), ctx.clone());
-                }
-                Sounds::Coming => {}
-                Sounds::Ready(bank) => {
-                    let shown = |part| !self.only_shown || ed.view.parts.contains(&part);
-                    let heard = n.what.tracks.iter().map(|t| shown(t.staff.part)).collect();
-                    let start = Start { bank: bank.clone(), what: n.what.clone(), from: n.at, speed: f64::from(self.speed), heard };
-                    if let Err(e) = self.out.start(start) {
-                        self.stop();
-                        return Some(e);
-                    }
-                    n.state = State::Preparing;
-                }
+        if self.now.as_ref()?.state == State::Wanted {
+            let bank = self.bank(ctx)?;
+            let n = self.now.as_mut()?;
+            let shown = |part| !self.only_shown || ed.view.parts.contains(&part);
+            let heard = n.what.tracks.iter().map(|t| shown(t.staff.part)).collect();
+            self.hearing = false;
+            if let Err(e) = self.out.start(Start { bank, what: n.what.clone(), from: n.at, speed: f64::from(self.speed), heard }) {
+                self.stop();
+                return Some(e);
             }
+            n.state = State::Preparing;
             return None;
         }
+        let n = self.now.as_mut()?;
         match self.out.status() {
             Status::Preparing => {}
             Status::At(s) => {
@@ -290,6 +347,26 @@ mod tests {
         let at = |n| Loc { staff, measure: 0, voice: 0, at: Frac::new(n, 4) };
         ed.selection = Selection::Span { from: at(2), to: at(1) };
         assert_eq!(start_of(&ed), Some((0, Frac::new(1, 4))));
+    }
+
+    #[test]
+    fn notes_are_heard_as_they_are_written_but_not_over_the_score() {
+        let mut ed = editor();
+        let mut p = Playback::new();
+        let ctx = Context::default();
+        ed.start_writing();
+        ed.type_step(Step::C);
+        let (loc, pitches) = ed.sounded.take().unwrap();
+        p.hears = false;
+        p.hear(&ed, loc, &pitches, &ctx);
+        assert!(p.wanted.is_none());
+        p.hears = true;
+        p.toggle(&ed);
+        p.hear(&ed, loc, &pitches, &ctx);
+        assert!(p.wanted.is_none() && p.is_playing());
+        ed.type_step(Step::D);
+        p.hear(&ed, loc, &pitches, &ctx);
+        assert!(p.wanted.is_some() && !p.is_playing(), "writing ends playing, and is heard");
     }
 
     #[test]

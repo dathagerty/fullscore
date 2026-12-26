@@ -14,6 +14,7 @@ use score::*;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 const SAVED: &str = "score";
+const HEARS: &str = "hears";
 /// Below this width, the window is treated as a phone's.
 const PHONE: f32 = 600.0;
 
@@ -99,13 +100,15 @@ impl App {
         // A two-finger pinch belongs to the score; shortcuts must not zoom the whole interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let saved = cc.storage.and_then(|s| s.get_string(SAVED)).and_then(|t| from_json(&t).ok());
+        let mut playback = Playback::new();
+        playback.hears = cc.storage.and_then(|s| s.get_string(HEARS)).is_none_or(|t| t != "no");
         let (tx, rx) = channel();
         let ed = Editor::new(saved.unwrap_or_else(demo));
         App {
             stored: ed.doc.version(),
             ed,
             canvas: Canvas::default(),
-            playback: Playback::new(),
+            playback,
             piano: false,
             octave: 4,
             dialog: Dialog::None,
@@ -268,6 +271,8 @@ impl App {
         });
         let part = self.ed.view.parts.len() < self.ed.score().parts.len();
         ui.add_enabled(part, egui::Checkbox::new(&mut self.playback.only_shown, "Only the part shown"));
+        ui.separator();
+        ui.checkbox(&mut self.playback.hears, "Hear notes as you write");
         ui.separator();
         let tip = "Any SoundFont file (.sf2 or .sf3) will do, until the app is closed";
         if ui.button("Use another SoundFont…").on_hover_text(tip).clicked() {
@@ -1142,6 +1147,9 @@ impl eframe::App for App {
         });
         self.dialogs(&ctx);
         self.toast(&ctx);
+        if let Some((loc, pitches)) = self.ed.sounded.take() {
+            self.playback.hear(&self.ed, loc, &pitches, &ctx);
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1149,6 +1157,7 @@ impl eframe::App for App {
             self.stored = self.ed.doc.version();
             storage.set_string(SAVED, to_json(self.ed.score()));
         }
+        storage.set_string(HEARS, if self.playback.hears { "yes" } else { "no" }.into());
     }
 
     fn auto_save_interval(&self) -> std::time::Duration {

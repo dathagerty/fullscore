@@ -7,7 +7,7 @@ use eframe::egui_wgpu::WgpuSetup;
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{ClassType, MainThreadMarker, Message, define_class};
-use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryPlayback};
+use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayback};
 use objc2_ui_kit::{
     UICoordinateSpace, UIResponder, UIScene, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIWindow, UIWindowScene,
     UIWindowSceneDelegate,
@@ -95,11 +95,12 @@ pub fn set(options: &mut NativeOptions) {
     }
 }
 
-/// Plays even when the device is set to silent, as music apps do.
+/// Plays even when the device is set to silent, as music apps do, and along with other apps, so
+/// that a recording can be written down while it plays.
 pub fn be_heard() {
     let result = unsafe {
         let session = AVAudioSession::sharedInstance();
-        AVAudioSessionCategoryPlayback.map_or(Ok(()), |c| session.setCategory_error(c)).and_then(|()| session.setActive_error(true))
+        AVAudioSessionCategoryPlayback.map_or(Ok(()), |c| session.setCategory_withOptions_error(c, AVAudioSessionCategoryOptions::MixWithOthers)).and_then(|()| session.setActive_error(true))
     };
     if let Err(e) = result {
         eprintln!("The sound session: {e}");

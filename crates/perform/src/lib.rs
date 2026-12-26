@@ -32,6 +32,12 @@ pub struct Track {
 }
 
 impl Track {
+    fn new(score: &Score, staff: StaffId, level: Curve) -> Track {
+        let i = &score.parts[staff.part].instrument;
+        let desk = score.parts[..staff.part].iter().filter(|p| p.instrument.id == i.id).count();
+        Track { staff, instrument: i.id.clone(), program: i.program, kit: i.is_kit(), family: i.family, desk, level }
+    }
+
     /// General MIDI program, zero-based, for a manner of playing.
     pub fn sound(&self, manner: Manner) -> u8 {
         match manner {
@@ -96,6 +102,13 @@ const TURN: f64 = 0.09;
 /// Time between the notes of a spread chord, in seconds, at most.
 const SPREAD: f64 = 0.055;
 
+/// How long notes heard by themselves are held, in seconds.
+const GLIMPSE: f64 = 0.5;
+
+fn key(instrument: &Instrument, p: Pitch) -> u8 {
+    instrument.drum(p).map_or(p.midi().clamp(0, 127) as u8, |d| d.key)
+}
+
 fn seconds_of(clock: &Clock, at: Frac) -> f64 {
     clock.seconds(at.to_f64())
 }
@@ -120,27 +133,31 @@ impl Performance {
         let mut tracks: Vec<Track> = Vec::new();
         let mut notes: Vec<Note> = Vec::new();
         for staff in score.staff_ids() {
-            let part = &score.parts[staff.part];
-            let i = &part.instrument;
-            let desk = score.parts[..staff.part].iter().filter(|p| p.instrument.id == i.id).count();
             let track = tracks.len();
             let manners = Manners::new(unfolded, staff, sections);
             let level = Curve::new(unfolded, staff, &clock);
             for voice in 0..VOICES {
                 play(score, &clock, staff, voice, track, &manners, &level, &mut notes);
             }
-            tracks.push(Track {
-                staff,
-                instrument: i.id.clone(),
-                program: i.program,
-                kit: i.is_kit(),
-                family: i.family,
-                desk,
-                level,
-            });
+            tracks.push(Track::new(score, staff, level));
         }
         notes.sort_by(|a, b| a.start.total_cmp(&b.start));
         Performance { tracks, notes, clock, order: unfolded.order.clone() }
+    }
+
+    /// Some notes by themselves for a moment, as whoever plays that staff would there, though
+    /// always about as loud.
+    pub fn glimpse(score: &Score, at: Loc, pitches: &[Pitch]) -> Performance {
+        let start = score.measures[..at.measure].iter().map(MeasureInfo::len).fold(Frac::ZERO, |a, b| a + b);
+        let manner = Manners::read(score, at.staff, manner::has_sections(score), |_| None).at(start + at.at);
+        let instrument = &score.parts[at.staff.part].instrument;
+        let note = |p: &Pitch| Note { track: 0, key: key(instrument, *p), start: 0.0, end: GLIMPSE, accent: 0.0, manner };
+        Performance {
+            tracks: vec![Track::new(score, at.staff, Curve::steady(Dynamic::Mf))],
+            notes: pitches.iter().map(note).collect(),
+            clock: Clock::new(score),
+            order: (0..score.measures.len()).collect(),
+        }
     }
 
     /// The measure of the score being played, and whole notes since its start.
@@ -257,7 +274,7 @@ fn play(
         start += info.len();
     }
     let instrument = &score.parts[staff.part].instrument;
-    let key = |p: Pitch| instrument.drum(p).map_or(p.midi().clamp(0, 127) as u8, |d| d.key);
+    let key = |p: Pitch| key(instrument, p);
     let ends = |p: &Placed| p.at + p.e.dur.len();
     let slurred = slurred(&line);
     let (times, graces) = grace_times(clock, &line);

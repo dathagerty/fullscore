@@ -27,6 +27,9 @@ pub fn loudness(d: Dynamic) -> f32 {
 }
 
 impl Curve {
+    pub(crate) fn steady(d: Dynamic) -> Curve {
+        Curve(vec![(0.0, loudness(d))])
+    }
     pub fn at(&self, seconds: f64) -> f32 {
         let i = self.0.partition_point(|p| p.0 <= seconds);
         let Some(&(t0, v0)) = i.checked_sub(1).and_then(|i| self.0.get(i)) else { return self.0.first().map_or(USUAL, |p| p.1) };
