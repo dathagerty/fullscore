@@ -9,6 +9,12 @@ pub const FASTER: f32 = 1.35;
 const STEPS: i64 = 16;
 /// How much longer a note with a fermata lasts.
 const FERMATA: f64 = 2.0;
+const SHORT_FERMATA: f64 = 1.5;
+const LONG_FERMATA: f64 = 3.0;
+/// How long everybody stops at a caesura, in seconds. It is taken from the very end of what comes
+/// before, one part of a whole note in this many, where the notes have already ended.
+const CAESURA: f64 = 0.7;
+const CUT: i64 = 32;
 
 /// Converts between places in the score and seconds.
 #[derive(Clone, PartialEq, Debug)]
@@ -18,6 +24,8 @@ pub struct Clock {
     /// Places where the speed changes: whole notes from the start, seconds, and seconds per whole
     /// note from there on.
     turns: Vec<(f64, f64, f64)>,
+    /// Where each caesura cuts notes short, and where it ends.
+    cuts: Vec<(f64, f64)>,
 }
 
 impl Clock {
@@ -29,24 +37,33 @@ impl Clock {
         // Speeds as marked, before fermatas.
         let marks: Vec<(Frac, f64)> = Speeds::new(&score.measures).places.into_iter().map(|(at, q)| (at, 240.0 / q)).collect();
         let holds = holds(score, &starts);
-        let mut places: Vec<Frac> = marks.iter().map(|m| m.0).chain(holds.iter().flat_map(|h| [h.0, h.1])).collect();
+        let cuts = cuts(score, &starts);
+        let edges = holds.iter().flat_map(|h| [h.0, h.1]).chain(cuts.iter().flat_map(|c| [c.0, c.1]));
+        let mut places: Vec<Frac> = marks.iter().map(|m| m.0).chain(edges).collect();
         places.sort();
         places.dedup();
         let mut turns: Vec<(f64, f64, f64)> = Vec::with_capacity(places.len());
         for p in places {
             let pace = marks[marks.partition_point(|m| m.0 <= p) - 1].1;
-            let held = holds.iter().any(|h| h.0 <= p && p < h.1);
+            let held = holds.iter().find(|h| h.0 <= p && p < h.1).map_or(1.0, |h| h.2);
+            let stop = cuts.iter().find(|c| c.0 <= p && p < c.1).map_or(0.0, |c| CAESURA / (c.1 - c.0).to_f64());
             let at = p.to_f64();
             let secs = turns.last().map_or(0.0, |t| t.1 + (at - t.0) * t.2);
-            turns.push((at, secs, if held { pace * FERMATA } else { pace }));
+            turns.push((at, secs, pace * held + stop));
         }
-        Clock { measures: starts.into_iter().map(Frac::to_f64).collect(), turns }
+        Clock { measures: starts.into_iter().map(Frac::to_f64).collect(), turns, cuts: cuts.into_iter().map(|c| (c.0.to_f64(), c.1.to_f64())).collect() }
     }
 
     /// Seconds at a place given in whole notes from the start.
     pub fn seconds(&self, whole: f64) -> f64 {
         let t = self.turns[self.turns.partition_point(|t| t.0 <= whole).saturating_sub(1)];
         t.1 + (whole - t.0) * t.2
+    }
+
+    /// When a note is over that lasts between two places: sooner before a caesura.
+    pub(crate) fn over(&self, from: f64, to: f64) -> f64 {
+        let cut = self.cuts.iter().find(|c| (c.1 - to).abs() < 1e-9 && c.0 > from);
+        self.seconds(cut.map_or(to, |c| c.0))
     }
 
     pub fn seconds_at(&self, measure: usize, at: Frac) -> f64 {
@@ -137,26 +154,46 @@ impl Speeds {
 }
 
 /// Stretches held by a fermata in any part. Where several start together, the shortest is held.
-fn holds(score: &Score, starts: &[Frac]) -> Vec<(Frac, Frac)> {
-    let mut out: Vec<(Frac, Frac)> = Vec::new();
+fn holds(score: &Score, starts: &[Frac]) -> Vec<(Frac, Frac, f64)> {
+    let mut out: Vec<(Frac, Frac, f64)> = Vec::new();
     for staff in score.staff_ids() {
         for (m, start) in starts[..score.measures.len()].iter().enumerate() {
             for voice in 0..VOICES {
                 for (at, e) in with_onsets(score.voice(staff, m, voice)) {
-                    if e.artics.contains(&Articulation::Fermata) {
-                        out.push((*start + at, *start + at + e.dur.len()));
-                    }
+                    let times = e.artics.iter().find_map(|a| match a {
+                        Articulation::Fermata => Some(FERMATA),
+                        Articulation::ShortFermata => Some(SHORT_FERMATA),
+                        Articulation::LongFermata => Some(LONG_FERMATA),
+                        _ => None,
+                    });
+                    out.extend(times.map(|t| (*start + at, *start + at + e.dur.len(), t)));
                 }
             }
         }
     }
-    out.sort();
+    out.sort_by_key(|h| (h.0, h.1));
     // Holding more than one note of a stretch would hold the whole of it more than once.
-    let mut kept: Vec<(Frac, Frac)> = Vec::new();
+    let mut kept: Vec<(Frac, Frac, f64)> = Vec::new();
     for h in out {
         if kept.last().is_none_or(|k| h.0 >= k.1) {
             kept.push(h);
         }
     }
     kept
+}
+
+/// The last moment before each caesura, in any part.
+fn cuts(score: &Score, starts: &[Frac]) -> Vec<(Frac, Frac)> {
+    let mut ends: Vec<Frac> = Vec::new();
+    for staff in score.staff_ids() {
+        for (m, start) in starts[..score.measures.len()].iter().enumerate() {
+            for voice in 0..VOICES {
+                let events = with_onsets(score.voice(staff, m, voice)).filter(|(_, e)| e.artics.contains(&Articulation::Caesura));
+                ends.extend(events.map(|(at, e)| *start + at + e.dur.len()));
+            }
+        }
+    }
+    ends.sort();
+    ends.dedup();
+    ends.into_iter().map(|end| ((end - Frac::new(1, CUT)).max(Frac::ZERO), end)).collect()
 }

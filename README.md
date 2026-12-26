@@ -28,7 +28,8 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Tempo marks at any note, and *rit.*, *accel.* and the like over any stretch, which playback follows. *A tempo* brings the speed back.
 - Chord symbols, transposed for each player like the notes.
 - Trills, with a line that follows the note through ties and over systems, short trills, mordents and turns, with
-  accidentals for the notes they use. Spread chords, glissandos, bowings, harmonics and breaths.
+  accidentals for the notes they use. Spread chords, glissandos, bowings, harmonics, breaths, caesuras, short and long fermatas,
+  stopped and open horn, and snap and left-hand pizzicato.
 - Lyrics in up to twelve verses, with hyphens and lines that follow the notes. Type them straight through, or paste a whole
   verse. Dynamics move above a staff that is sung.
 - Transposing a passage or the whole score by any interval, key signatures and chord symbols included, and respelling notes.

@@ -602,3 +602,40 @@ fn upper_voices_follow_the_marks_over_the_staff() {
     assert!(upper[..5].is_sorted() && upper[4] > upper[0] + 40.0, "{upper:?}");
     assert!(lower[..4].iter().all(|l| *l == lower[0]) && lower[4] < lower[0], "{lower:?}");
 }
+
+#[test]
+fn everybody_stops_at_a_caesura() {
+    let mut doc = blank(&["flute", "oboe"], 2);
+    for part in 0..2 {
+        write(&mut doc, part, &[("C5", "1/1"), ("C5", "1/1")]);
+    }
+    doc.edit(|t| t.toggle_articulation(loc(0, 0, f(0, 1)), Articulation::Caesura));
+    let p = Performance::new(doc.score());
+    assert!(starts(&p).iter().zip([0.0, 0.0, 4.7, 4.7]).all(|(a, b)| close(*a, b)), "{:?}", starts(&p));
+    let first: Vec<f64> = p.notes.iter().filter(|n| n.start < 1.0).map(|n| n.end).collect();
+    assert!(first.iter().all(|e| (3.7..4.0).contains(e)), "{first:?}");
+}
+
+#[test]
+fn a_short_fermata_is_held_for_less_and_a_long_one_for_more() {
+    let second = |a: Articulation| {
+        let mut doc = blank(&["flute"], 1);
+        write(&mut doc, 0, &[("C5", "1/2"), ("C5", "1/2")]);
+        doc.edit(|t| t.toggle_articulation(loc(0, 0, f(0, 1)), a));
+        starts(&Performance::new(doc.score()))[1]
+    };
+    assert_eq!([Articulation::ShortFermata, Articulation::Fermata, Articulation::LongFermata].map(second), [3.0, 4.0, 6.0]);
+}
+
+#[test]
+fn a_plus_mutes_a_horn_and_plucks_a_violin() {
+    let mut doc = blank(&["horn-f", "violin"], 1);
+    for part in 0..2 {
+        write(&mut doc, part, &[("C5", "1/2"), ("C5", "1/2")]);
+        doc.edit(|t| t.toggle_articulation(loc(part, 0, f(0, 1)), Articulation::Stopped));
+    }
+    let p = Performance::new(doc.score());
+    let how = |track: usize| p.notes.iter().filter(|n| n.track == track).map(|n| (n.manner, n.colour)).collect::<Vec<_>>();
+    assert_eq!(how(0), [(Manner::Solo, Colour::Muted), (Manner::Solo, Colour::Plain)]);
+    assert_eq!(how(1), [(Manner::Pizzicato, Colour::Plain), (Manner::Solo, Colour::Plain)]);
+}

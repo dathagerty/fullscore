@@ -30,7 +30,8 @@ pub enum Sign {
     /// How a stretch of pedal starts and ends.
     Pedal(PedalStart, PedalEnd),
     Ornament(Ornate),
-    Breath,
+    /// A breath or a caesura.
+    Stop(Articulation),
     /// Words sung to the note at a place, in a verse.
     Syllable(String, Loc, u8),
     /// The line after a word that is held.
@@ -109,7 +110,7 @@ impl Mark {
             Sign::Pedal(PedalStart::Sign, _) => self.y + music_bounds(PED).min.y * PEDAL,
             Sign::Pedal(..) => self.y - 1.0,
             Sign::Ornament(o) => self.y - o.reach().0,
-            Sign::Breath => self.y - 1.0,
+            Sign::Stop(_) => self.y - 1.0,
             Sign::Rule => self.y,
             Sign::Chord(_) => self.y - 2.2,
             _ => self.y - 1.7,
@@ -119,7 +120,7 @@ impl Mark {
         match self.sign {
             Sign::Octave { .. } | Sign::Pedal(..) => self.y + 0.1,
             Sign::Ornament(o) => self.y + o.reach().1,
-            Sign::Breath => self.y,
+            Sign::Stop(_) => self.y,
             _ => self.y + 0.6,
         }
     }
@@ -823,15 +824,21 @@ impl Line<'_> {
         for (u, unit) in self.units.iter().enumerate() {
             let chords = &unit.eng.staves[row].chords;
             let under = !goes_up(voice) && chords.iter().any(|c| c.voice != voice);
+            for c in chords.iter().filter(|c| c.voice == voice && c.after == Some(Articulation::Caesura)) {
+                // Through the top line, whatever is near: there is room for it.
+                let x = end_of(c.loc(unit.measure)) - 1.4;
+                let y = smufl::lines(unit.eng.staves[row].lines).0 + 1.0;
+                out.push(Mark { row, x0: x, x1: x + 1.6, y, sign: Sign::Stop(Articulation::Caesura), id: None });
+            }
             let mut put = |x0: f32, x1: f32, sign: Sign, gap: f32, under: bool| {
                 let m = Mark { row, x0, x1, y: 0.0, sign, id: None };
                 out.push(self.beside(m, xs, Around { slurs, ornaments: out }, gap, under));
             };
             for c in chords.iter().filter(|c| c.voice == voice && !c.heads.is_empty()) {
                 let loc = c.loc(unit.measure);
-                if c.breath {
+                if let Some(a) = c.after.filter(|a| *a != Articulation::Caesura) {
                     let x = end_of(loc) - 0.5;
-                    put(x, x + 0.6, Sign::Breath, 0.4, false);
+                    put(x, x + 0.6, Sign::Stop(a), 0.4, false);
                 }
                 let first = u == 0 && c.at.is_zero();
                 let (o, from) = match c.ornament {

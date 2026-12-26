@@ -249,7 +249,7 @@ struct Quick<'a> {
 /// note, up to half. Any others are quick, and come out of the end of the note or rest before.
 fn grace_times<'a>(clock: &Clock, line: &[Placed<'a>]) -> (Vec<(f64, f64)>, Vec<Quick<'a>>) {
     let mut times: Vec<(f64, f64)> =
-        line.iter().map(|p| (seconds_of(clock, p.at), seconds_of(clock, p.at + p.e.dur.len()))).collect();
+        line.iter().map(|p| (seconds_of(clock, p.at), clock.over(p.at.to_f64(), (p.at + p.e.dur.len()).to_f64()))).collect();
     let written = |g: &Grace, of: usize| {
         let whole = (times[of].1 - times[of].0) / line[of].e.dur.len().to_f64();
         g.dur.written().to_f64() * whole
@@ -346,7 +346,7 @@ fn play<'a>(
         }
         let (track, instrument) = who(p.place.measure);
         let key = |p: Pitch| key(instrument, p);
-        let (manner, colour) = (manners.at(p.at, instrument.family), manners.colour(p.at, instrument.family));
+        let (manner, colour) = manners.of(e, p.at, instrument.family);
         let accent = accent(e);
         if e.tremolo > 0
             && let Some(strokes) = strokes(e, manner, times[i].0, times[i].1)
@@ -506,18 +506,20 @@ fn slurred(line: &[Placed]) -> Vec<bool> {
 fn accent(e: &Event) -> f32 {
     let mark = |a, by| if e.artics.contains(&a) { by } else { 0.0 };
     let sudden = if e.dynamic.is_some_and(Dynamic::passes) { 28.0 } else { 0.0 };
-    f32::max(sudden, f32::max(mark(Articulation::Accent, 14.0), mark(Articulation::Marcato, 18.0)))
+    f32::max(sudden, [(Articulation::Staccatissimo, 6.0), (Articulation::Accent, 14.0), (Articulation::Marcato, 18.0), (Articulation::Snap, 24.0)].map(|(a, by)| mark(a, by)).into_iter().fold(0.0, f32::max))
 }
 
 /// How long a note sounds out of the time it fills.
 fn held_for(full: f64, e: &Event, slurred: bool, short: bool) -> f64 {
     let has = |a| e.artics.contains(&a);
-    if has(Articulation::Staccato) || short {
+    if has(Articulation::Staccatissimo) {
+        (full * 0.3).max(full.min(0.06))
+    } else if has(Articulation::Staccato) || short {
         (full * 0.5).max(full.min(0.07))
     } else if slurred && !has(Articulation::Breath) {
         // Lets the next note begin before this one has gone.
         full + SLUR
-    } else if has(Articulation::Tenuto) || has(Articulation::Fermata) {
+    } else if has(Articulation::Tenuto) || e.artics.iter().any(|a| a.is_fermata()) {
         full
     } else if has(Articulation::Marcato) {
         full * 0.8

@@ -71,7 +71,8 @@ pub struct Chord {
     pub arpeggio: Option<Spread>,
     /// A line leads to the next note.
     pub gliss: bool,
-    pub breath: bool,
+    /// The sign after it, if any: a breath or a caesura.
+    pub after: Option<Articulation>,
     pub words: Vec<Words>,
     /// Set when this is a grace, and then its size and how far it stands from its column, which
     /// is that of its note or, when it comes after, of whatever comes next.
@@ -827,7 +828,7 @@ fn chord(
         ornament: e.ornament.map(|o| written(o, e, r.to_written)),
         arpeggio: None,
         gliss: e.gliss,
-        breath: e.artics.contains(&Articulation::Breath),
+        after: e.artics.iter().copied().find(|a| a.ends()),
         words: e.lyrics.iter().map(words).collect(),
         grace: None,
         scale: 1.0,
@@ -997,8 +998,8 @@ fn chord(
     }
     if e.gliss {
         c.right += 1.4;
-    } else if c.breath {
-        c.right += 0.6;
+    } else if let Some(a) = c.after {
+        c.right += if a == Articulation::Caesura { 2.1 } else { 0.6 };
     }
 
     // Articulations go by the heads, away from the stem; fermatas and marcato always above.
@@ -1015,9 +1016,9 @@ fn chord(
     marks.retain(|a| !a.ends());
     marks.sort_by_key(|a| *a as u8);
     for a in marks {
-        let above = matches!(a, Articulation::Fermata | Articulation::Marcato)
+        let above = a.is_fermata() || a == Articulation::Marcato
             || c.up == both
-            || !both && matches!(a, Articulation::Harmonic | Articulation::UpBow | Articulation::DownBow);
+            || !both && matches!(a, Articulation::Harmonic | Articulation::Stopped | Articulation::Open | Articulation::Snap | Articulation::UpBow | Articulation::DownBow);
         let glyph = smufl::articulation(a, above);
         let b = music_bounds(glyph);
         let (w, h) = (b.max.x - b.min.x, b.max.y - b.min.y);

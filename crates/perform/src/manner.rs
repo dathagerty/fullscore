@@ -104,6 +104,18 @@ impl Manners {
         }
     }
 
+    /// How one note is played then, and its colour: a sign over it counts for more than words.
+    pub fn of(&self, e: &Event, at: Frac, family: Family) -> (Manner, Colour) {
+        let has = |a| e.artics.contains(&a);
+        let (manner, colour) = (self.at(at, family), self.colour(at, family));
+        match family {
+            Family::Strings if has(Articulation::Stopped) || has(Articulation::Snap) => (Manner::Pizzicato, if colour == Colour::Muted { colour } else { Colour::Plain }),
+            Family::Brass if has(Articulation::Stopped) => (manner, Colour::Muted),
+            Family::Brass if has(Articulation::Open) => (manner, Colour::Plain),
+            _ => (manner, colour),
+        }
+    }
+
     pub fn short(&self, at: Frac) -> bool {
         self.state(at).short
     }

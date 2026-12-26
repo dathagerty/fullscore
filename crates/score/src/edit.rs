@@ -541,7 +541,10 @@ impl Tx<'_> {
             Some(i) => {
                 e.artics.remove(i);
             }
-            None if !e.is_rest() || a == Articulation::Fermata => e.artics.push(a),
+            None if !e.is_rest() || a.is_fermata() => {
+                e.artics.retain(|x| !x.excludes(a));
+                e.artics.push(a);
+            }
             None => {}
         })
     }

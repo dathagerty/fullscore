@@ -614,7 +614,7 @@ fn sounds_a_file_leaves_out_are_guessed_and_what_is_odd_is_reported() {
 
 #[test]
 fn ornaments_and_playing_marks_survive() {
-    let mut doc = Document::new(Score::new("", ["clarinet-bb", "harp", "snare-drum"].map(|i| instrument(i).unwrap()).to_vec(), 4, TimeSig::new(4, 4), Key::new(-2)));
+    let mut doc = Document::new(Score::new("", ["clarinet-bb", "harp", "snare-drum", "violin"].map(|i| instrument(i).unwrap()).to_vec(), 4, TimeSig::new(4, 4), Key::new(-2)));
     let l = |part, measure, n, d| Loc { staff: StaffId { part, staff: 0 }, measure, voice: 0, at: Frac::new(n, d) };
     let p = |s: &str| -> Pitch { s.parse().unwrap() };
     doc.edit(|t| {
@@ -631,6 +631,12 @@ fn ornaments_and_playing_marks_survive() {
         for (i, a) in [Articulation::UpBow, Articulation::DownBow, Articulation::Harmonic, Articulation::Breath].into_iter().enumerate() {
             t.enter(l(0, 3, i as i64, 4), "1/4".parse().unwrap(), &[p("F4")]);
             t.toggle_articulation(l(0, 3, i as i64, 4), a);
+        }
+        use Articulation::*;
+        for (i, a) in [Staccatissimo, Stopped, Open, Snap, ShortFermata, LongFermata, Fermata, Caesura].into_iter().enumerate() {
+            let at = l(3, i / 4, i as i64 % 4, 4);
+            t.enter(at, "1/4".parse().unwrap(), &[p("F4")]);
+            t.toggle_articulation(at, a);
         }
         for (m, a) in [(0, Arpeggio::Up), (1, Arpeggio::Down)] {
             t.enter(l(1, m, 0, 1), "1/1".parse().unwrap(), &[p("C4"), p("Eb4"), p("G4")]);

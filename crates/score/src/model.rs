@@ -489,23 +489,49 @@ impl StaffMeasure {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Articulation {
+    // From the note outwards.
     Staccato,
+    /// A wedge: shorter still, and struck.
+    Staccatissimo,
     Tenuto,
     Accent,
     Marcato,
     /// A small circle: a natural harmonic at the written pitch.
     Harmonic,
+    /// A plus: the bell stopped by the hand, a mute closed, or a string plucked by the left hand.
+    Stopped,
+    /// A small circle: the bell or mute open again, or an open string.
+    Open,
+    /// Plucked so that the string hits the fingerboard: a Bartók pizzicato.
+    Snap,
     UpBow,
     DownBow,
     Fermata,
+    ShortFermata,
+    LongFermata,
     /// A comma after the note.
     Breath,
+    /// Two strokes after the note: everybody stops for a moment.
+    Caesura,
 }
 
 impl Articulation {
     /// Belongs to the end of a note rather than its start.
     pub fn ends(self) -> bool {
-        self == Articulation::Breath
+        matches!(self, Articulation::Breath | Articulation::Caesura)
+    }
+    pub fn is_fermata(self) -> bool {
+        matches!(self, Articulation::Fermata | Articulation::ShortFermata | Articulation::LongFermata)
+    }
+    /// Whether a note can't have both.
+    pub fn excludes(self, other: Articulation) -> bool {
+        use Articulation::*;
+        let either = |a, b| (self, other) == (a, b) || (self, other) == (b, a);
+        self != other && (self.is_fermata() && other.is_fermata() || self.ends() && other.ends())
+            || either(Staccato, Staccatissimo)
+            || either(Stopped, Open)
+            || either(Harmonic, Open)
+            || either(UpBow, DownBow)
     }
 }
 

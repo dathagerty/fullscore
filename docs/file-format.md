@@ -46,7 +46,7 @@ to `directions`, and `pages`. Version 14 added `pedal` to `directions`, and
 `cue` to a staff's measures. Version 15 added `above` to
 `directions`. Version 16 added `moved` to
 `directions`, `dynamic_moved` to events, and `look` and `groups` to `time`. Version 17 added `reminder` to
-notes, `leaps` to events, and `remind` to `style`. Older files are valid version 17 files.
+notes, `leaps` to events, the last seven `artics`, and `remind` to `style`. Older files are valid version 17 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -137,7 +137,7 @@ the second and fourth down. An event has:
 | --- | --- |
 | `dur` | Note value as a fraction of a whole note, `2/1` to `1/256`; then a `.` per dot (at most 3); then `:3/2` for three in the time of two. For example `"1/8."` or `"1/8:3/2"`. |
 | `notes` | Its pitches, lowest first. None means a rest. |
-| `artics` | Any of `staccato`, `tenuto`, `accent`, `marcato`, `fermata`, `harmonic`, `up-bow`, `down-bow`, `breath`. A breath follows the note. |
+| `artics` | Any of `staccato`, `tenuto`, `accent`, `marcato`, `fermata`, `harmonic`, `up-bow`, `down-bow`, `breath`, `staccatissimo`, `stopped` (a plus), `open` (a circle), `snap`, `short-fermata`, `long-fermata`, `caesura`. A breath or caesura follows the note. |
 | `dynamic` | `n` (nothing), `pppp` to `ffff`, `fp`, `sfp`, `sf`, `sfz`, `sffz`, `fz`, `rf` or `rfz`, taking effect here. |
 | `leaps` | Slurs from here to a note in another voice or on another staff of the part. Each has that `staff` and `voice`, both counted from 0, and `len`, how long after this note that one starts. |
 | `dynamic_moved` | How far that dynamic was moved by hand: see `moved` under `directions`. |

@@ -136,13 +136,20 @@ pub fn articulation(a: Articulation, above: bool) -> char {
     let (up, down) = match a {
         Articulation::Accent => ('\u{E4A0}', '\u{E4A1}'),
         Articulation::Staccato => ('\u{E4A2}', '\u{E4A3}'),
+        Articulation::Staccatissimo => ('\u{E4A6}', '\u{E4A7}'),
         Articulation::Tenuto => ('\u{E4A4}', '\u{E4A5}'),
         Articulation::Marcato => ('\u{E4AC}', '\u{E4AD}'),
         Articulation::Harmonic => ('\u{E614}', '\u{E614}'),
         Articulation::UpBow => ('\u{E612}', '\u{E612}'),
         Articulation::DownBow => ('\u{E610}', '\u{E610}'),
         Articulation::Fermata => ('\u{E4C0}', '\u{E4C1}'),
+        Articulation::ShortFermata => ('\u{E4C4}', '\u{E4C5}'),
+        Articulation::LongFermata => ('\u{E4C6}', '\u{E4C7}'),
         Articulation::Breath => ('\u{E4CE}', '\u{E4CE}'),
+        Articulation::Caesura => ('\u{E4D1}', '\u{E4D1}'),
+        Articulation::Stopped => ('\u{E5E5}', '\u{E5E5}'),
+        Articulation::Open => ('\u{E5E7}', '\u{E5E7}'),
+        Articulation::Snap => ('\u{E631}', '\u{E630}'),
     };
     if above { up } else { down }
 }

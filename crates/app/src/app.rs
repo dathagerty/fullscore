@@ -1121,19 +1121,35 @@ impl App {
             }
         }
         ui.separator();
-        ui.horizontal(|ui| {
-            for (a, ch, name) in [
+        let rows: [&[(Articulation, char, &str)]; 3] = [
+            &[
                 (Articulation::UpBow, '\u{E612}', "Up-bow"),
                 (Articulation::DownBow, '\u{E610}', "Down-bow"),
                 (Articulation::Harmonic, '\u{E614}', "Harmonic"),
+                (Articulation::Snap, '\u{E631}', "Snap pizzicato"),
+            ],
+            &[
+                (Articulation::Stopped, '\u{E5E5}', "Stopped or muted; for strings, plucked by the left hand"),
+                (Articulation::Open, '\u{E5E7}', "Open"),
+                (Articulation::Staccatissimo, '\u{E4A6}', "Staccatissimo"),
+            ],
+            &[
+                (Articulation::ShortFermata, '\u{E4C4}', "Short fermata"),
+                (Articulation::LongFermata, '\u{E4C6}', "Long fermata"),
                 (Articulation::Breath, '\u{E4CE}', "Breath after the note"),
-            ] {
-                if self.glyph(ui, ch, 42.0, false, true, name).clicked() {
-                    self.ed.articulation(a);
-                    ui.close();
+                (Articulation::Caesura, '\u{E4D1}', "Caesura after the note"),
+            ],
+        ];
+        for row in rows {
+            ui.horizontal(|ui| {
+                for (a, ch, name) in row {
+                    if self.glyph(ui, *ch, 42.0, false, true, name).clicked() {
+                        self.ed.articulation(*a);
+                        ui.close();
+                    }
                 }
-            }
-        });
+            });
+        }
         ui.separator();
         for (a, name) in [(Arpeggio::Up, "Spread the chord upwards"), (Arpeggio::Down, "Spread the chord downwards")] {
             if ui.button(name).clicked() {

@@ -914,6 +914,8 @@ fn notations(e: &Event, voice: usize, edge: &Edge, x: &mut Xml) {
         .iter()
         .filter_map(|a| match a {
             Articulation::Staccato => Some("<staccato/>"),
+            Articulation::Staccatissimo => Some("<staccatissimo/>"),
+            Articulation::Caesura => Some("<caesura/>"),
             Articulation::Tenuto => Some("<tenuto/>"),
             Articulation::Accent => Some("<accent/>"),
             Articulation::Marcato => Some("<strong-accent type=\"up\"/>"),
@@ -924,12 +926,21 @@ fn notations(e: &Event, voice: usize, edge: &Edge, x: &mut Xml) {
     if !small.is_empty() {
         x.line(&format!("<articulations>{}</articulations>", small.concat()));
     }
-    let playing = [(Articulation::UpBow, "<up-bow/>"), (Articulation::DownBow, "<down-bow/>"), (Articulation::Harmonic, "<harmonic/>")];
+    let playing = [
+        (Articulation::UpBow, "<up-bow/>"),
+        (Articulation::DownBow, "<down-bow/>"),
+        (Articulation::Harmonic, "<harmonic/>"),
+        (Articulation::Stopped, "<stopped/>"),
+        (Articulation::Open, "<open/>"),
+        (Articulation::Snap, "<snap-pizzicato/>"),
+    ];
     let playing: String = playing.into_iter().filter(|(a, _)| e.artics.contains(a)).map(|p| p.1).collect();
     if !playing.is_empty() {
         x.line(&format!("<technical>{playing}</technical>"));
     }
-    if e.artics.contains(&Articulation::Fermata) {
-        x.line("<fermata type=\"upright\"/>");
+    for (a, shape) in [(Articulation::Fermata, "normal"), (Articulation::ShortFermata, "angled"), (Articulation::LongFermata, "square")] {
+        if e.artics.contains(&a) {
+            x.line(&format!("<fermata type=\"upright\">{shape}</fermata>"));
+        }
     }
 }

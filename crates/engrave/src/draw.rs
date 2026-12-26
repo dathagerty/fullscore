@@ -163,7 +163,7 @@ impl Layout {
                     out.items[first..].iter_mut().for_each(|i| i.elem = Some(Elem::new(*loc, None)));
                 }
                 Sign::Rule => out.line(pt(m.x0, y), pt(m.x1, y), STEM),
-                Sign::Breath => out.music(articulation(Articulation::Breath, true), m.x0, y, 1.0, None),
+                Sign::Stop(a) => out.music(articulation(*a, true), m.x0, y, 1.0, None),
                 Sign::Ornament(o) => ornament(o, m, y, out),
                 Sign::Octave { octaves, again, ends } => {
                     let mut x = m.x0;

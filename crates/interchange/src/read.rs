@@ -748,11 +748,20 @@ impl<'a> Reader<'a> {
         for notation in all(n, "notations").flat_map(|x| x.children()).filter(Node::is_element) {
             match notation.tag_name().name() {
                 "slur" => self.slur(notation, End { spot: spot.clone(), grace: None }, slurs),
-                "fermata" => add_mark(&mut list[i].event, Articulation::Fermata),
+                "fermata" => {
+                    let kind = match notation.text().map(str::trim) {
+                        Some("angled" | "double-angled") => Articulation::ShortFermata,
+                        Some("square" | "double-square") => Articulation::LongFermata,
+                        _ => Articulation::Fermata,
+                    };
+                    add_mark(&mut list[i].event, kind);
+                }
                 "articulations" => {
                     for a in notation.children().filter(Node::is_element) {
                         let marks: &[Articulation] = match a.tag_name().name() {
                             "staccato" => &[Articulation::Staccato],
+                            "staccatissimo" | "spiccato" => &[Articulation::Staccatissimo],
+                            "caesura" => &[Articulation::Caesura],
                             "tenuto" => &[Articulation::Tenuto],
                             "accent" => &[Articulation::Accent],
                             "strong-accent" => &[Articulation::Marcato],
@@ -798,6 +807,9 @@ impl<'a> Reader<'a> {
                             "up-bow" => add_mark(&mut list[i].event, Articulation::UpBow),
                             "down-bow" => add_mark(&mut list[i].event, Articulation::DownBow),
                             "harmonic" => add_mark(&mut list[i].event, Articulation::Harmonic),
+                            "stopped" => add_mark(&mut list[i].event, Articulation::Stopped),
+                            "open" | "open-string" => add_mark(&mut list[i].event, Articulation::Open),
+                            "snap-pizzicato" => add_mark(&mut list[i].event, Articulation::Snap),
                             _ => self.lose("fingerings and other playing marks"),
                         }
                     }
@@ -1717,7 +1729,7 @@ fn first_sound<'a>(m: &Node<'a, 'a>) -> Option<&'a str> {
 }
 
 fn add_mark(e: &mut Event, a: Articulation) {
-    if !e.artics.contains(&a) {
+    if !e.artics.iter().any(|x| *x == a || x.excludes(a)) {
         e.artics.push(a);
     }
 }
