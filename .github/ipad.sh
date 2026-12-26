@@ -32,11 +32,17 @@ print(max(found)[2])')
   sleep 25
   xcrun simctl io "$device" screenshot "screens/$kind.png"
   cat "screens/$kind.log"
-  if ! xcrun simctl spawn "$device" launchctl list | grep -q $app; then
-    head -c 6000 "$(ls -t ~/Library/Logs/DiagnosticReports/fullscore*.ips 2>/dev/null | head -1)"
+  python3 .github/drawn.py "screens/$kind.png"
+  drawn=$?
+  # Not in a pipe: grep -q stops reading early, which pipefail takes for a failure.
+  running=$(xcrun simctl spawn "$device" launchctl list)
+  if ! grep -q "$app" <<<"$running"; then
+    report=$(find ~/Library/Logs/DiagnosticReports -iname 'fullscore*' 2>/dev/null | sort | tail -1)
+    [ -z "$report" ] || head -c 9000 "$report"
+    xcrun simctl spawn "$device" log show --last 2m --style compact --predicate 'process == "Fullscore"' | tail -60
     fail "It stopped by itself on the $kind"
   fi
-  python3 .github/drawn.py "screens/$kind.png" || fail "It isn't on the screen of the $kind"
+  [ $drawn -eq 0 ] || fail "It isn't on the screen of the $kind"
   # Leaving it is when it saves.
   xcrun simctl launch "$device" com.apple.Preferences >/dev/null
   sleep 5
