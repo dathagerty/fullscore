@@ -76,6 +76,10 @@ enum Dialog {
     /// The scores on the shelf, once they are known, and which is about to be deleted.
     Shelf { all: Option<Vec<shelf::Entry>>, deleting: Option<usize> },
     Header(Header),
+    /// Where to go in the score, as typed.
+    GoTo(String),
+    /// How long a measure is, in notes of a value.
+    Length { measure: usize, beats: u8, unit: u8 },
     /// A time signature: from which measure, how it is written and how its beats go together, as typed.
     Time { measure: usize, beats: u8, unit: u8, groups: String, shown: bool },
     Tempo { measure: usize, at: Frac, text: String, quarters: f32 },
@@ -99,6 +103,8 @@ struct NewScore {
     players: Option<Players>,
     beats: u8,
     unit: u8,
+    /// How many beats come before the first barline.
+    pickup: u8,
     fifths: i8,
     measures: usize,
 }
@@ -106,7 +112,7 @@ struct NewScore {
 impl Default for NewScore {
     fn default() -> Self {
         let ensemble = Ensemble { name: "Symphony orchestra".into(), instruments: orchestra() };
-        NewScore { title: String::new(), composer: String::new(), ensemble, players: None, beats: 4, unit: 4, fifths: 0, measures: 32 }
+        NewScore { title: String::new(), composer: String::new(), ensemble, players: None, beats: 4, unit: 4, pickup: 0, fifths: 0, measures: 32 }
     }
 }
 
@@ -556,6 +562,9 @@ impl App {
             files::save(self.tx.clone(), ctx.clone(), files::file_name(&s.header.title, "mid"), interchange::to_midi(s));
         }
         ui.separator();
+        if ui.button("Go to…").on_hover_text("A measure or rehearsal mark (Ctrl or ⌘ and G)").clicked() {
+            self.dialog = Dialog::GoTo(String::new());
+        }
         if ui.button("Title and composer…").clicked() {
             self.dialog = Dialog::Header(self.ed.score().header.clone());
         }
@@ -929,14 +938,14 @@ impl App {
     fn turn_menu(&mut self, ui: &mut Ui, measure: usize) {
         let part = self.ed.view.part();
         let who = part.map_or("the full score".into(), |p| self.ed.score().parts[p].instrument.name.clone());
-        ui.label(RichText::new(format!("After measure {}, for {who}", measure + 1)).small().color(theme::FAINT));
+        ui.label(RichText::new(format!("After {}, for {who}", spoken(self.ed.score(), measure))).small().color(theme::FAINT));
         let now = self.ed.score().turn(part, measure);
         for (turn, name, says) in [(Turn::Line, "New line", "a new line"), (Turn::Page, "New page", "a new page")] {
             if ui.selectable_label(now == Some(turn), name).clicked() {
                 let set = (now != Some(turn)).then_some(turn);
                 self.ed.edit(|t| t.set_turn(part, measure, set));
                 if set.is_some() && self.ed.paper == Paper::Scroll {
-                    self.ed.notice = Some(format!("Pages and the PDF now start {says} after measure {}.", measure + 1));
+                    self.ed.notice = Some(format!("Pages and the PDF now start {says} after {}.", spoken(self.ed.score(), measure)));
                 }
                 ui.close();
             }
@@ -952,7 +961,7 @@ impl App {
         let rests = span.clone().any(|m| s.staff_measure(staff, m).is_silent());
         let from = self.ed.cues_to_offer();
         let small = |text: String| RichText::new(text).small().color(theme::FAINT);
-        let measures = if span.len() == 1 { format!("measure {}", span.start + 1) } else { format!("measures {}–{}", span.start + 1, span.end) };
+        let measures = if span.len() == 1 { spoken(s, span.start) } else { format!("measures {}–{}", s.measure_number(span.start), s.measure_number(span.end - 1)) };
         ui.label(small(format!("Show {who}, in {measures}, what another plays")));
         if !rests {
             ui.label("Select measures where they rest.");
@@ -1164,7 +1173,7 @@ impl App {
         ui.set_min_width(230.0);
         let m = self.ed.current_measure();
         let info = self.ed.score().measures[m].clone();
-        ui.label(RichText::new(format!("From measure {}", m + 1)).small().color(theme::FAINT));
+        ui.label(RichText::new(format!("From {}", spoken(self.ed.score(), m))).small().color(theme::FAINT));
         ui.menu_button("Time signature", |ui| tall(ui, |ui| {
             let signs = [(4, "C  (4/4)"), (2, "C with a stroke  (2/2)")].map(|(n, name)| (TimeSig::new(n, n).symbol(), name.to_string()));
             let plain = [(4, 4), (3, 4), (2, 4), (2, 2), (5, 4), (6, 4), (3, 8), (5, 8), (6, 8), (7, 8), (9, 8), (12, 8)]
@@ -1195,7 +1204,7 @@ impl App {
         let pitched = !self.ed.score().parts[staff.part].at(from).is_kit();
         ui.add_enabled_ui(pitched, |ui| ui.menu_button("Clef", |ui| {
             let place = match (at.is_zero(), self.ed.writing) {
-                (true, _) => format!("From measure {}", from + 1),
+                (true, _) => format!("From {}", spoken(self.ed.score(), from)),
                 (false, true) => "From the next note".into(),
                 (false, false) => "From the selected note".into(),
             };
@@ -1249,6 +1258,11 @@ impl App {
                 }
             }
         });
+        if ui.button("Length of this measure…").on_hover_text("For a pickup, or one divided by a repeat").clicked() {
+            let unit = i64::from(info.time.unit).max(info.len().den());
+            let beats = info.len().num() * unit / info.len().den();
+            self.dialog = Dialog::Length { measure: m, beats: beats.clamp(1, 64) as u8, unit: unit as u8 };
+        }
         ui.separator();
         if ui.button("Insert a measure before").clicked() {
             self.ed.edit(|x| x.insert_measures(m, 1));
@@ -1311,7 +1325,8 @@ impl App {
     fn jump_menu(&mut self, ui: &mut Ui, first: usize, last: usize) {
         ui.set_min_width(230.0);
         let (a, b) = (self.ed.score().measures[first].clone(), self.ed.score().measures[last].clone());
-        ui.label(RichText::new(format!("At the start of measure {}", first + 1)).small().color(theme::FAINT));
+        let [start, end] = [first, last].map(|m| spoken(self.ed.score(), m));
+        ui.label(RichText::new(format!("At the start of {start}")).small().color(theme::FAINT));
         type Toggle = fn(&mut MeasureInfo);
         let mut toggle = |ui: &mut Ui, on: bool, name: &str, m: usize, f: Toggle| {
             if ui.selectable_label(on, name).clicked() {
@@ -1322,7 +1337,7 @@ impl App {
         toggle(ui, a.segno, "Segno", first, |i| i.segno = !i.segno);
         toggle(ui, a.coda, "Coda", first, |i| i.coda = !i.coda);
         ui.separator();
-        ui.label(RichText::new(format!("At the end of measure {}", last + 1)).small().color(theme::FAINT));
+        ui.label(RichText::new(format!("At the end of {end}")).small().color(theme::FAINT));
         toggle(ui, b.to_coda, "To Coda", last, |i| i.to_coda = !i.to_coda);
         toggle(ui, b.fine, "Fine", last, |i| i.fine = !i.fine);
         for jump in Jump::ALL {
@@ -1428,6 +1443,8 @@ impl App {
             Dialog::Sounds { kit, .. } => kit.title(),
             Dialog::Mixer => "Mixer",
             Dialog::Header(_) => "Title and composer",
+            Dialog::GoTo(_) => "Go to",
+            Dialog::Length { .. } => "Length of the measure",
             Dialog::Time { .. } => "Time signature",
             Dialog::Tempo { .. } => "Tempo",
             Dialog::Pace { .. } => "Change of tempo",
@@ -1477,7 +1494,7 @@ impl App {
                 }
                 Dialog::Shelf { all, deleting } => open = self.my_scores(ui, all.as_mut(), deleting),
                 Dialog::Takes(t) => {
-                    if let Some(chosen) = t.show(ui, &self.ed.score().parts[t.part]) {
+                    if let Some(chosen) = t.show(ui, self.ed.score()) {
                         open = false;
                         if let Some(i) = chosen {
                             self.ed.edit(|x| x.set_instrument(t.part, t.measure, i));
@@ -1571,6 +1588,49 @@ impl App {
                             self.canvas.reveal = true;
                         }
                     });
+                }
+                Dialog::GoTo(text) => {
+                    let r = field(ui, "Measure number or rehearsal mark", text);
+                    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.memory(|m| m.focused().is_none()) && !entered {
+                        r.request_focus();
+                    }
+                    let s = self.ed.score();
+                    let typed = s.find_measure(text);
+                    let mut to = None;
+                    ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.45).show(ui, |ui| {
+                        for (m, name) in landmarks(s) {
+                            if ui.selectable_label(false, format!("{name}  ({})", spoken(s, m))).clicked() {
+                                to = Some(m);
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let go = ui.add_enabled(typed.is_some(), Button::new(RichText::new("Go").strong()).fill(theme::ACCENT)).clicked();
+                        if go || entered {
+                            to = typed;
+                        }
+                        open = !ui.button("Cancel").clicked();
+                    });
+                    if let Some(m) = to {
+                        self.ed.go_to(m);
+                        self.canvas.go = true;
+                        open = false;
+                    }
+                }
+                Dialog::Length { measure, beats, unit } => {
+                    ui.horizontal(|ui| time_fields(ui, beats, unit));
+                    let full = self.ed.score().measures[*measure].time;
+                    let mut len = Frac::new((*beats).into(), (*unit).into());
+                    let mut done = confirm(ui, "Apply");
+                    if ui.button(format!("{full}, as the time signature says")).clicked() {
+                        (len, done) = (full.len(), Some(true));
+                    }
+                    if done == Some(true) && !self.ed.edit(|x| x.set_length(*measure, len)) {
+                        self.ed.notice = Some("There are notes or marks in the part that would go. Move or delete them first.".into());
+                    }
+                    open = done.is_none();
                 }
                 Dialog::Time { measure, beats, unit, groups, shown } => {
                     ui.horizontal(|ui| time_fields(ui, beats, unit));
@@ -1921,6 +1981,9 @@ impl eframe::App for App {
             if command(egui::Key::K) {
                 self.chord_symbols();
             }
+            if command(egui::Key::G) {
+                self.dialog = Dialog::GoTo(String::new());
+            }
             if command(egui::Key::L) {
                 self.ed.sing();
             }
@@ -2116,6 +2179,12 @@ fn new_score(ui: &mut Ui, n: &mut NewScore, own: &mut Vec<Ensemble>, open: &mut 
     row(ui, "Time", &mut |ui| {
         time_fields(ui, &mut n.beats, &mut n.unit);
     });
+    n.pickup = n.pickup.min(n.beats - 1);
+    row(ui, "Pickup", &mut |ui| {
+        let none = |v: f64| if v == 0.0 { "None".into() } else { format!("{v} beat{}", if v == 1.0 { "" } else { "s" }) };
+        ui.add_enabled(n.beats > 1, egui::DragValue::new(&mut n.pickup).range(0..=n.beats - 1).custom_formatter(|v, _| none(v)))
+            .on_hover_text("Beats before the first barline");
+    });
     row(ui, "Measures", &mut |ui| {
         ui.add(egui::DragValue::new(&mut n.measures).range(1..=500));
     });
@@ -2125,8 +2194,38 @@ fn new_score(ui: &mut Ui, n: &mut NewScore, own: &mut Vec<Ensemble>, open: &mut 
         let players = std::mem::take(&mut n.ensemble.instruments);
         let mut s = Score::new(n.title.trim(), players, n.measures, TimeSig::new(n.beats, n.unit), Key::new(n.fifths));
         s.header.composer = n.composer.trim().into();
+        if n.pickup > 0 {
+            // It comes before those asked for.
+            s = Score::new(&s.header.title, s.parts.iter().map(|p| p.instrument.clone()).collect(), n.measures + 1, s.measures[0].time, s.measures[0].key);
+            s.header.composer = n.composer.trim().into();
+            s.measures[0].actual = Some(Frac::new(n.pickup.into(), n.unit.into()));
+        }
         s
     })
+}
+
+/// Places in the score that have a name: rehearsal marks, changes of tempo, signs and new movements.
+fn landmarks(s: &Score) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for (m, i) in s.measures.iter().enumerate() {
+        let mut names: Vec<String> = i.rehearsal.iter().cloned().collect();
+        let marks = i.paces().into_iter().filter_map(|t| if let Pace::Mark(t) = t.kind { Some(t.text) } else { None });
+        names.extend(marks.filter(|t| !t.trim().is_empty()));
+        names.extend(i.segno.then(|| "Segno".into()));
+        names.extend(i.coda.then(|| "Coda".into()));
+        if !names.is_empty() {
+            out.push((m, names.join(", ")));
+        }
+    }
+    out
+}
+
+/// What to call a measure.
+pub fn spoken(s: &Score, m: usize) -> String {
+    match s.measure_number(m) {
+        0 => "the pickup".into(),
+        n => format!("measure {n}"),
+    }
 }
 
 /// The letter after the last rehearsal mark before `m`.
@@ -2134,7 +2233,7 @@ fn next_mark(s: &Score, m: usize) -> String {
     let last = s.measures[..m].iter().rev().find_map(|i| i.rehearsal.as_deref());
     match last.and_then(|l| l.chars().next()) {
         Some(c @ 'A'..='Y') => ((c as u8 + 1) as char).to_string(),
-        Some(_) => (m + 1).to_string(),
+        Some(_) => s.measure_number(m).to_string(),
         None => "A".into(),
     }
 }

@@ -1171,6 +1171,52 @@ impl Tx<'_> {
         self.lay_cues(cues, to, new);
     }
 
+    /// Makes a measure shorter or longer than its time signature says, as for a pickup, or as long as
+    /// that. Fails, changing nothing, if there is something in the part that would go.
+    pub fn set_length(&mut self, measure: usize, len: Frac) -> bool {
+        let info = self.score.measures[measure].clone();
+        let old = info.len();
+        if len <= Frac::ZERO || !len.is_dyadic() {
+            return false;
+        }
+        let staves: Vec<StaffId> = self.score.staff_ids().collect();
+        let taken = |s: &StaffMeasure| {
+            // Tuplets stay whole, rests and all.
+        let solid = |e: &Event| !e.is_rest() || e.dur.tuplet.is_some();
+        let sounds = |v: &Vec<Event>| with_onsets(v).any(|(at, e)| solid(e) && at + e.dur.len() > len);
+            s.voices.iter().any(sounds) || s.directions.iter().any(|d| d.at >= len) || s.clefs.iter().any(|c| c.at >= len)
+        };
+        if staves.iter().any(|s| taken(self.score.staff_measure(*s, measure))) || info.tempos.iter().any(|t| t.at >= len) {
+            return false;
+        }
+        self.resize_lines_across(measure + 1, |_| len - old);
+        for staff in staves {
+            for voice in 0..VOICES {
+                let events = self.score.voice(staff, measure, voice);
+                if events.is_empty() {
+                    continue;
+                }
+                let end = with_onsets(events).filter(|(_, e)| !e.is_rest() || e.dur.tuplet.is_some()).map(|(at, e)| at + e.dur.len()).last().unwrap_or(Frac::ZERO);
+                // Rests that still fit stay as they are.
+                let mut kept: Vec<Event> = Vec::new();
+                let mut at = Frac::ZERO;
+                for e in events {
+                    if at + e.dur.len() > len.min(old) || at >= end && len < old {
+                        break;
+                    }
+                    at += e.dur.len();
+                    kept.push(e.clone());
+                }
+                kept.extend(rests(at, len - at, info.time, None));
+                let events = if kept.iter().all(Event::is_rest) { vec![] } else { kept };
+                self.apply(Op::Voice { staff, measure, voice, events });
+            }
+        }
+        let actual = (len != info.time.len()).then_some(len);
+        self.apply(Op::Info { measure, info: MeasureInfo { actual, ..info } });
+        true
+    }
+
     /// Sets the time signature from a measure up to the next change, moving barlines through the
     /// music and splitting notes across them with ties. Fails, changing nothing, if a tuplet
     /// would straddle a new barline.
@@ -1189,6 +1235,15 @@ impl Tx<'_> {
                 self.apply(Op::Info { measure: m, info });
             }
             return true;
+        }
+        if from == 0 && !self.score.is_counted(0) && self.score.measures[0].len() < time.len() && end > 1 {
+            // A pickup stays as it is.
+            let done = self.set_time(1, time);
+            if done {
+                let info = MeasureInfo { time, ..self.score.measures[0].clone() };
+                self.apply(Op::Info { measure: 0, info });
+            }
+            return done;
         }
         let total: Frac = self.score.measures[from..end].iter().map(MeasureInfo::len).sum();
         let bars = total / time.len();

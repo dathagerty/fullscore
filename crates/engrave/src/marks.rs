@@ -676,7 +676,7 @@ impl Line<'_> {
     fn over_numbers(&self, (from, to): (usize, usize), (x0, x1): (f32, f32)) -> f32 {
         let mut roof = 0.0f32;
         for v in from..=to {
-            let n = (self.units[v].measure + 1).to_string();
+            let n = self.score.measure_number(self.units[v].measure).to_string();
             if self.x[v] <= x1 && self.x[v] + text_width(Face::Italic, &n, 1.9) >= x0 {
                 roof = roof.min(-number_height(&self.units[v], false) - 1.4);
             }

@@ -931,6 +931,32 @@ impl Score {
         let e = self.voice(loc.staff, measure, loc.voice).first()?;
         Some((Loc { measure, at: Frac::ZERO, ..loc }, e))
     }
+    /// Whether a measure is counted: not a pickup, nor what is left of a measure that a repeat or
+    /// double bar divides.
+    pub fn is_counted(&self, measure: usize) -> bool {
+        let short = |m: usize| self.measures[m].len() < self.measures[m].time.len();
+        let rest_of = |m: usize| short(m) && self.measures[m].len() + self.measures[measure].len() == self.measures[m].time.len() && self.is_counted(m);
+        !short(measure) || measure.checked_sub(1).is_some_and(|before| !rest_of(before))
+    }
+    /// The number of a measure as printed. A pickup is 0, and what isn't counted later has that of
+    /// the measure before.
+    pub fn measure_number(&self, measure: usize) -> usize {
+        (0..=measure).filter(|m| self.is_counted(*m)).count()
+    }
+    /// The first measure with a number, or the one with a rehearsal mark, going by the mark if both fit.
+    pub fn find_measure(&self, what: &str) -> Option<usize> {
+        let what = what.trim();
+        let marked = |i: &MeasureInfo| i.rehearsal.as_ref().is_some_and(|r| r.trim().to_lowercase() == what.to_lowercase());
+        let number = || {
+            let n: usize = what.parse().ok()?;
+            let mut all = 0;
+            (0..self.measures.len()).find(|m| {
+                all += usize::from(self.is_counted(*m));
+                all == n
+            })
+        };
+        self.measures.iter().position(marked).filter(|_| !what.is_empty()).or_else(number)
+    }
     /// The slurs of a voice, or its phrase marks, by the notes at both ends. No two overlap.
     pub fn slurs(&self, staff: StaffId, voice: usize, phrase: bool) -> Vec<(Place, Place)> {
         let mut out = Vec::new();

@@ -1375,3 +1375,21 @@ fn a_mark_moved_by_hand_leaves_the_rest_alone() {
         assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
     }
 }
+
+#[test]
+fn an_empty_pickup_shows_the_rests_it_has_room_for() {
+    let violin = vec![instrument("violin").unwrap()];
+    let mut doc = Document::new(Score::new("", violin, 3, TimeSig::new(4, 4), Key::new(0)));
+    let mut e = Engraver::default();
+    let mut rests = |doc: &Document| {
+        let view = full(doc);
+        let layout = e.layout(doc, &view, Flow::Continuous);
+        let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+        let count = |c: char| scene.items.iter().filter(|i| matches!(i.shape, Shape::Glyph { ch, .. } if ch == c)).count();
+        // Whole, half and quarter.
+        ['\u{E4E3}', '\u{E4E4}', '\u{E4E5}'].map(count)
+    };
+    assert_eq!(rests(&doc), [3, 0, 0]);
+    doc.edit(|t| t.set_length(0, Frac::new(3, 4)));
+    assert_eq!(rests(&doc), [2, 1, 1]);
+}

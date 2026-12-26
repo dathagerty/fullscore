@@ -267,7 +267,9 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
     let info = &s.measures[m];
     let units = |f: Frac| f.num() * whole / f.den();
     let implicit = if info.actual.is_some() { " implicit=\"yes\"" } else { "" };
-    x.open(&format!("measure number=\"{}\"{implicit}", m + 1));
+    // Those that aren't counted still need a number of their own.
+    let number = if m == 0 || s.is_counted(m) { s.measure_number(m).to_string() } else { format!("X{}", m + 1) };
+    x.open(&format!("measure number=\"{number}\"{implicit}"));
     match m.checked_sub(1).and_then(|m| s.measures[m].turn) {
         Some(Turn::Line) => x.line("<print new-system=\"yes\"/>"),
         Some(Turn::Page) => x.line("<print new-page=\"yes\"/>"),

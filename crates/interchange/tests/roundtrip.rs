@@ -1094,3 +1094,14 @@ fn hairpins_of_two_voices_go_on_either_side_of_the_staff() {
     again[0].sort_by_key(|d| !d.above);
     assert_eq!(again, got);
 }
+
+#[test]
+fn measures_are_numbered_as_in_print() {
+    let mut x = Document::new(Score::new("", vec![instrument("flute").unwrap()], 5, TimeSig::new(4, 4), Key::new(0)));
+    x.edit(|t| t.set_length(0, Frac::new(1, 4)) && t.set_length(2, Frac::new(3, 4)) && t.set_length(3, Frac::new(1, 4)));
+    let text = to_musicxml(x.score());
+    let numbers: Vec<&str> = text.split("<measure number=\"").skip(1).map(|m| m.split('"').next().unwrap()).collect();
+    assert_eq!(numbers, ["0", "1", "2", "X4", "3"]);
+    let lens = |s: &Score| s.measures.iter().map(MeasureInfo::len).collect::<Vec<_>>();
+    assert_eq!(lens(&back(x.score()).score), lens(x.score()));
+}

@@ -37,6 +37,8 @@ pub struct Canvas {
     touch: bool,
     /// Bring the cursor into view on the next frame.
     pub reveal: bool,
+    /// Bring the cursor to the start of the window.
+    pub go: bool,
     /// Keep the playing position in view. Off once the user has moved it out.
     pub follow: bool,
     pub painter: Painter,
@@ -75,6 +77,7 @@ impl Default for Canvas {
             tap: None,
             touch: false,
             reveal: false,
+            go: false,
             follow: false,
             painter: Painter::default(),
             mesh: None,
@@ -142,6 +145,17 @@ impl Canvas {
         let width = rect.width() / self.zoom;
         if self.reveal {
             self.reveal = false;
+            self.bring_into_view(ed, width, rect);
+        }
+        if std::mem::take(&mut self.go) {
+            let c = ed.cursor;
+            let gutter = if ed.wraps() { 0.0 } else { GUTTER / self.zoom };
+            if let Some(line) = ed.layout(width).line_at(c.measure, 0.0) {
+                self.offset.x = if ed.wraps() { 0.0 } else { line.min.x - gutter - 6.0 };
+                if ed.wraps() || ed.paper == Paper::Pages {
+                    self.offset.y = line.min.y - 8.0;
+                }
+            }
             self.bring_into_view(ed, width, rect);
         }
         if let Some(p) = playhead.filter(|p| p.moving) {

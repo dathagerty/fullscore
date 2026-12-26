@@ -82,7 +82,7 @@ impl Layout {
         for u in first..=last {
             let unit = &s.units[u];
             let xs = unit.eng.xs(s.stretch);
-            self.number(index, s, u, out);
+            self.number(score, index, s, u, out);
             for (row, staff) in unit.eng.staves.iter().enumerate() {
                 let y = s.staff_y[row];
                 if y + staff.bottom >= clip.min.y - 2.0 && y + staff.top <= clip.max.y + 2.0 {
@@ -340,12 +340,12 @@ impl Layout {
     }
 
     /// The measure's number, over the top staff.
-    fn number(&self, index: usize, s: &System, u: usize, out: &mut Scene) {
+    fn number(&self, score: &Score, index: usize, s: &System, u: usize, out: &mut Scene) {
         let m = s.units[u].measure;
         let continuous = matches!(self.flow, Flow::Continuous);
-        if m > 0 && ((u == 0 && index > 0) || continuous) {
+        if m > 0 && score.is_counted(m) && ((u == 0 && index > 0) || continuous) {
             let up = number_height(&s.units[u], u == 0);
-            out.text(Face::Italic, &(m + 1).to_string(), s.x[u], s.staff_y[0] - up, 1.9, 0.0);
+            out.text(Face::Italic, &score.measure_number(m).to_string(), s.x[u], s.staff_y[0] - up, 1.9, 0.0);
         }
     }
 
@@ -554,7 +554,17 @@ fn draw_staff(e: &StaffEng, unit: &Unit, (x0, x1): (f32, f32), y: f32, xs: &[f32
     for c in &e.clefs {
         out.music(c.glyph, x0 + xs[c.col] + c.dx, y + c.y, CLEF_CHANGE, None);
     }
-    if e.full_rest {
+    if !e.short_rests.is_empty() {
+        const APART: f32 = 1.9;
+        let mut x = (x0 + eng.lead - 1.0 + x1) / 2.0 - APART * (e.short_rests.len() as f32 - 1.0) / 2.0 - 0.56;
+        for d in &e.short_rests {
+            let (glyph, ry) = rest(d.base, e.lines);
+            out.music(glyph, x, y + ry, 1.0, None);
+            let dots = (0..d.dots).map(|i| x + music_bounds(glyph).max.x + 0.4 + 0.6 * f32::from(i));
+            dots.for_each(|dx| out.music(DOT, dx, y + ry.floor() - 0.5, 1.0, None));
+            x += APART;
+        }
+    } else if e.full_rest {
         let x = (x0 + eng.lead - 1.0 + x1) / 2.0 - 0.56;
         let (glyph, ry) = rest(Base::Whole, e.lines);
         let ry = e.rest_y.unwrap_or(ry);

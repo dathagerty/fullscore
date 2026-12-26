@@ -766,6 +766,18 @@ impl Editor {
         self.cursor = e.loc;
     }
 
+    /// Puts the cursor at the start of a measure, on the staff it is on, and selects that measure.
+    pub fn go_to(&mut self, measure: usize) {
+        let staff = self.cursor.staff;
+        let staff = Some(staff).filter(|s| self.view.parts.contains(&s.part)).or_else(|| self.view.staves(self.score()).first().copied()).unwrap_or(staff);
+        self.extend = false;
+        if self.writing {
+            self.cursor = Loc { staff, measure, at: Frac::ZERO, voice: self.cursor.voice };
+        } else {
+            self.select_measure(staff, measure, false);
+        }
+    }
+
     pub fn select_measure(&mut self, staff: StaffId, measure: usize, extend: bool) {
         let extend = extend || std::mem::take(&mut self.extend);
         let to = (staff, measure);

@@ -1,6 +1,6 @@
 //! The list of a score's instruments, to add to, reorder and rename, and the user's own ensembles.
 
-use crate::app::{Named, field};
+use crate::app::{Named, field, spoken};
 use crate::kit::{self, Kit};
 use crate::paint::Painter;
 use crate::theme::{self, TOUCH};
@@ -171,8 +171,9 @@ impl Takes {
     }
 
     /// Returns the instrument chosen, or none if it is to stay as it is.
-    pub fn show(&mut self, ui: &mut Ui, part: &Part) -> Option<Option<Instrument>> {
-        ui.label(RichText::new(format!("{}, from measure {}", part.instrument.name, self.measure + 1)).color(theme::FAINT));
+    pub fn show(&mut self, ui: &mut Ui, score: &Score) -> Option<Option<Instrument>> {
+        let part = &score.parts[self.part];
+        ui.label(RichText::new(format!("{}, from {}", part.instrument.name, spoken(score, self.measure))).color(theme::FAINT));
         let mut out = None;
         // Those the player has already had.
         ui.horizontal_wrapped(|ui| {

@@ -1513,3 +1513,49 @@ fn a_mark_moved_by_hand_stays_moved_until_it_goes() {
     let far = to_json(doc.score()).replacen(r#""dynamic":"pp""#, r#""dynamic":"pp","dynamic_moved":{"score":[501,0]}"#, 1);
     assert!(from_json(&far).is_err());
 }
+
+#[test]
+fn a_pickup_has_no_number_and_stays_when_the_time_changes() {
+    let mut x = doc(5, (4, 4));
+    x.edit(|t| t.enter(at(0, 0, 1), d("1/4"), &[p("G4")]));
+    x.edit(|t| t.enter(at(1, 0, 1), d("1/1"), &[p("C5")]));
+    assert!(x.edit(|t| t.set_length(0, Frac::new(1, 4))));
+    let first = |x: &Document| show(x, V1, 0).split(" | ").take(3).map(String::from).collect::<Vec<_>>();
+    assert_eq!(first(&x), ["G4 1/4", "C5 1/1", "-"]);
+    let numbers = |x: &Document| (0..x.score().measures.len()).map(|m| x.score().measure_number(m)).collect::<Vec<_>>();
+    assert_eq!(numbers(&x), [0, 1, 2, 3, 4]);
+
+    // Notes that would go keep a measure as long as it is.
+    assert!(!x.edit(|t| t.set_length(1, Frac::new(1, 2))));
+    assert!(x.edit(|t| t.set_time(0, TimeSig::new(2, 4))));
+    assert_eq!(first(&x), ["G4 1/4", "C5~ 1/2", "C5 1/2"]);
+    assert_eq!(x.score().measures[0].time, TimeSig::new(2, 4));
+
+    assert!(x.edit(|t| t.set_length(0, Frac::new(1, 2))));
+    assert_eq!(first(&x)[0], "G4 1/4, r 1/4");
+    assert_eq!(x.score().measures[0].actual, None);
+    assert_eq!(numbers(&x)[..2], [1, 2]);
+    x.undo();
+    x.undo();
+    assert_eq!(first(&x), ["G4 1/4", "C5 1/1", "-"]);
+}
+
+#[test]
+fn a_measure_divided_by_a_repeat_counts_once() {
+    let mut x = doc(5, (4, 4));
+    x.edit(|t| t.set_length(1, Frac::new(3, 4)) && t.set_length(2, Frac::new(1, 4)));
+    let s = x.score();
+    assert_eq!((0..5).map(|m| s.measure_number(m)).collect::<Vec<_>>(), [1, 2, 2, 3, 4]);
+    assert_eq!((s.find_measure("2"), s.find_measure("3"), s.find_measure("9"), s.find_measure("")), (Some(1), Some(3), None, None));
+}
+
+#[test]
+fn a_measure_is_found_by_its_mark_before_its_number() {
+    let mut x = doc(8, (4, 4));
+    x.edit(|t| {
+        t.set_info(2, |i| i.rehearsal = Some("A".into()));
+        t.set_info(5, |i| i.rehearsal = Some("3".into()));
+    });
+    let find = |w: &str| x.score().find_measure(w);
+    assert_eq!((find(" a "), find("3"), find("4")), (Some(2), Some(5), Some(3)));
+}

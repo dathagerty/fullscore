@@ -243,6 +243,8 @@ pub struct StaffEng {
     pub lines: u8,
     /// Silent: centre a whole rest.
     pub full_rest: bool,
+    /// The rests to centre instead in a measure that is short, such as a pickup.
+    pub short_rests: Vec<Dur>,
     /// The notes are a cue, and where that leaves room for the rest.
     pub cue: bool,
     pub rest_y: Option<f32>,
@@ -617,6 +619,11 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cu
     let among: Among = std::array::from_fn(|v| !content.voices[v].is_empty());
     let both = content.is_shared();
     out.full_rest = content.is_silent() || out.cue;
+    let info = &s.measures[m];
+    if out.full_rest && !out.cue && info.len() < info.time.len() {
+        // As long as they are late in the measure: a pickup ends on the barline.
+        out.short_rests = decompose(info.time.len() - info.len(), info.len(), info.time, None);
+    }
     if !out.full_rest {
         out.clefs.extend(s.clef_changes(id, m).iter().map(|c| {
             let (glyph, y) = smufl::clef(c.clef);
