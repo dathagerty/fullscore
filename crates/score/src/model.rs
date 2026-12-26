@@ -2,7 +2,7 @@ use crate::{Clef, Dur, Frac, Instrument, Interval, Key, Pitch, Step};
 use serde::{Deserialize, Serialize};
 
 /// Independent rhythmic layers per staff. Voice 0 has stems up when both are used.
-pub const VOICES: usize = 2;
+pub const VOICES: usize = 4;
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
@@ -284,7 +284,7 @@ pub struct StaffMeasure {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clefs: Vec<ClefChange>,
     /// Each voice is either empty (silent) or its events exactly fill the measure.
-    #[serde(default, skip_serializing_if = "voices_empty")]
+    #[serde(default, skip_serializing_if = "voices_empty", serialize_with = "write_voices", deserialize_with = "read_voices")]
     pub voices: [Vec<Event>; VOICES],
     /// Marks that belong to the staff at a moment, whatever is played then. In time order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -352,7 +352,27 @@ fn voices_empty(v: &[Vec<Event>; VOICES]) -> bool {
     v.iter().all(Vec::is_empty)
 }
 
+/// Writes voices up to the last that has something.
+fn write_voices<S: serde::Serializer>(v: &[Vec<Event>; VOICES], to: S) -> Result<S::Ok, S::Error> {
+    let used = v.iter().rposition(|v| !v.is_empty()).map_or(0, |i| i + 1);
+    v[..used].serialize(to)
+}
+
+/// Reads as many voices as there are, once two and now up to four.
+fn read_voices<'de, D: serde::Deserializer<'de>>(from: D) -> Result<[Vec<Event>; VOICES], D::Error> {
+    let mut all = Vec::<Vec<Event>>::deserialize(from)?;
+    if all.len() > VOICES {
+        return Err(serde::de::Error::custom("more voices than a staff can have"));
+    }
+    all.resize(VOICES, vec![]);
+    Ok(std::array::from_fn(|i| std::mem::take(&mut all[i])))
+}
+
 impl StaffMeasure {
+    /// Whether more than one voice has something here.
+    pub fn is_shared(&self) -> bool {
+        self.voices.iter().filter(|v| !v.is_empty()).count() > 1
+    }
     pub fn changes_clef(&self) -> bool {
         self.clef.is_some() || !self.clefs.is_empty()
     }

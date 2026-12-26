@@ -123,7 +123,7 @@ pub fn demo() -> Score {
     }
     // The violas divide for a measure.
     s.parts[21].staves[0].measures[5].voices =
-        ["G4:h D4:h", "B3:q D4:q B3:q G3:q"].map(|t| t.split_whitespace().map(token).collect());
+        ["G4:h D4:h", "B3:q D4:q B3:q G3:q", "", ""].map(|t| t.split_whitespace().map(token).collect());
     s
 }
 

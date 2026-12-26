@@ -4,7 +4,7 @@
 
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::Unit;
-use crate::measure::{Chord, SUNG};
+use crate::measure::{Chord, SUNG, goes_up};
 use crate::scene::{Pt, pt};
 use crate::smufl::{self, CODA, HEAD, SEGNO, SMALL, WAVE_STEP, barline};
 use score::*;
@@ -503,7 +503,7 @@ impl Line<'_> {
         };
         for (u, unit) in self.units.iter().enumerate() {
             let chords = &unit.eng.staves[row].chords;
-            let under = voice > 0 && chords.iter().any(|c| c.voice != voice);
+            let under = !goes_up(voice) && chords.iter().any(|c| c.voice != voice);
             let mut put = |x0: f32, x1: f32, sign: Sign, gap: f32, under: bool| {
                 let mut m = Mark { row, x0, x1, y: 0.0, sign, id: None };
                 let (mut roof, floor) = self.reach(row, (x0, x1), xs, Around { slurs, ornaments: out });
@@ -854,7 +854,7 @@ impl Line<'_> {
         }
         let (f, l) = (under.first()?, under.last()?);
         let both = self.units[a.0].eng.staves[row].chords.iter().any(|c| c.voice != voice);
-        let over = if both { voice == 0 } else { under.iter().any(|(_, c)| !c.up) };
+        let over = if both { goes_up(voice) } else { under.iter().any(|(_, c)| !c.up) };
         let edge = |c: &Chord| if over { c.top() - 0.4 } else { c.bottom() + 0.4 };
         let sign = if over { -1.0 } else { 1.0 };
         let start = if from.is_some() { pt(f.0, edge(f.1)) } else { pt(self.x[0] + self.units[0].eng.lead - 1.5, edge(f.1)) };

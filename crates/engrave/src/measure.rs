@@ -54,7 +54,8 @@ pub struct Chord {
     pub ledgers: Vec<(f32, f32, f32)>,
     pub stem: Option<Stem>,
     pub flag: Option<char>,
-    pub rest: Option<(char, f32)>,
+    /// The sign, how far it is moved aside, and its height.
+    pub rest: Option<(char, f32, f32)>,
     pub marks: Vec<(char, f32, f32)>,
     pub dynamic: Option<char>,
     /// Strokes through the stem, or between this chord and `other`.
@@ -174,7 +175,7 @@ impl Chord {
         self.heads.iter().for_each(|h| y = y.min(h.pos as f32 / 2.0 - 0.5 * self.scale));
         self.stem.iter().for_each(|s| y = y.min(s.tip));
         self.marks.iter().for_each(|m| y = y.min(m.2 + music_bounds(m.0).min.y));
-        self.rest.iter().for_each(|r| y = y.min(r.1 + music_bounds(r.0).min.y));
+        self.rest.iter().for_each(|r| y = y.min(r.2 + music_bounds(r.0).min.y));
         self.strokes().iter().for_each(|s| y = y.min(s.1 - s.2 / 2.0));
         y
     }
@@ -183,7 +184,7 @@ impl Chord {
         self.heads.iter().for_each(|h| y = y.max(h.pos as f32 / 2.0 + 0.5 * self.scale));
         self.stem.iter().for_each(|s| y = y.max(s.tip));
         self.marks.iter().for_each(|m| y = y.max(m.2 + music_bounds(m.0).max.y));
-        self.rest.iter().for_each(|r| y = y.max(r.1 + music_bounds(r.0).max.y));
+        self.rest.iter().for_each(|r| y = y.max(r.2 + music_bounds(r.0).max.y));
         self.strokes().iter().for_each(|s| y = y.max(s.1 + s.2 / 2.0));
         y
     }
@@ -576,7 +577,8 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
     let mut out = StaffEng::new(r.of.lines);
     let content = s.staff_measure(id, m);
     let top_line = r.clef.top_line();
-    let both = content.voices.iter().all(|v| !v.is_empty());
+    let among: Among = std::array::from_fn(|v| !content.voices[v].is_empty());
+    let both = content.is_shared();
     out.full_rest = content.is_silent();
     if !out.full_rest {
         out.clefs.extend(s.clef_changes(id, m).iter().map(|c| {
@@ -643,7 +645,7 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
             let current = state.get(&d).copied().unwrap_or_else(|| r.key.alter(p.step));
             let from_tie = tied_in.contains(&pitch);
             if from_tie {
-                out.tied_in.push((top_line - d, v == 0 && both));
+                out.tied_in.push((top_line - d, goes_up(v) && both));
             } else if p.alter != current && !r.of.is_kit() {
                 state.insert(d, p.alter);
                 shown.entry((v, i, side)).or_default().push(p);
@@ -657,23 +659,23 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
             let (first, other) = (show(Side::First), show(Side::Second));
             let place = (id, v, at);
             let r = Reading { clef: s.clef_on(id, m, at), ..r };
-            let mut c = chord(e, place, &r, both, None, &first);
+            let mut c = chord(e, place, &r, among, None, &first);
             if !e.alternate.is_empty() {
                 // Both stems point one way, chosen for all the notes together.
                 let all = Event { notes: e.all_notes().copied().collect(), ..e.clone() };
-                let up = Some(chord(&all, place, &r, both, None, &[]).up);
-                c = chord(e, place, &r, both, up, &first);
+                let up = Some(chord(&all, place, &r, among, None, &[]).up);
+                c = chord(e, place, &r, among, up, &first);
                 let second = Event { notes: e.alternate.clone(), ..Event::rest(e.dur) };
-                c.other = Some(Box::new(chord(&second, place, &r, both, up, &other)));
+                c.other = Some(Box::new(chord(&second, place, &r, among, up, &other)));
                 c.flag = None;
                 c.other.iter_mut().for_each(|o| o.flag = None);
                 c.right += if c.stem.is_some() { 1.4 } else { 2.6 };
             }
             for (id, g) in e.all_graces() {
                 // Stems go up, except in a lower voice.
-                let up = Some(!both || v == 0);
+                let up = Some(!both || goes_up(v));
                 let notes = g.pitches.iter().map(|p| Note::new(*p)).collect();
-                let mut small = chord(&Event::chord(g.dur, notes), place, &r, false, up, &show(Side::Grace(id)));
+                let mut small = chord(&Event::chord(g.dur, notes), place, &r, [false; VOICES], up, &show(Side::Grace(id)));
                 small.shrink(id);
                 if id.index == 0 && e.graces(id.after).slash {
                     small.left = small.left.max(0.7 - small.stem.as_ref().map_or(0.0, |s| s.dx));
@@ -686,7 +688,7 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
         }
     }
     if both {
-        separate_voices(&mut out.chords);
+        separate_voices(&mut out.chords, among.iter().filter(|v| **v).count() > 2);
     }
     place_beside(&mut out.chords, &mut out.clefs);
     group_beams(&mut out, content, s.measures[m].time);
@@ -745,15 +747,24 @@ fn place_beside(chords: &mut [Chord], clefs: &mut [SmallClef]) {
     }
 }
 
+/// Which voices have something in a measure of a staff.
+type Among = [bool; VOICES];
+
+/// Whether the stems of a voice go up when there are others: those of the first and third do.
+pub fn goes_up(voice: usize) -> bool {
+    voice.is_multiple_of(2)
+}
+
 /// Engraves one chord or rest, its stem pointing `up` or down if that is settled already.
 fn chord(
     e: &Event,
     (staff, voice, at): (StaffId, usize, Frac),
     r: &Reading,
-    both: bool,
+    among: Among,
     up: Option<bool>,
     show: &[Pitch],
 ) -> Chord {
+    let both = among.iter().filter(|v| **v).count() > 1;
     let top_line = r.clef.top_line();
     let mut c = Chord {
         col: 0,
@@ -772,7 +783,7 @@ fn chord(
         dynamic: e.dynamic.map(smufl::dynamic),
         tremolo: e.tremolo,
         other: None,
-        up: voice == 0,
+        up: goes_up(voice),
         left: 0.0,
         right: HEAD,
         ornament: e.ornament.map(|o| written(o, e, r.to_written)),
@@ -790,8 +801,14 @@ fn chord(
     };
     if e.is_rest() {
         let (glyph, y) = smufl::rest(e.dur.base, r.of.lines);
-        let shift = if !both { 0.0 } else if voice == 0 { -2.0 } else { 2.0 };
-        c.rest = Some((glyph, y + shift));
+        // Out of the way of other voices, and farther if one is between.
+        let far = match (both, among[voice ^ 2]) {
+            (false, _) => 0.0,
+            (_, false) => 2.0,
+            (_, true) => if voice < 2 { 4.0 } else { 1.0 },
+        };
+        let shift = if c.up { -far } else { far };
+        c.rest = Some((glyph, 0.0, y + shift));
         c.right = music_bounds(glyph).max.x;
         // Whole and half rests moved off the staff need a line of their own.
         let (first, last) = smufl::lines(r.of.lines);
@@ -950,7 +967,7 @@ fn chord(
     marks.sort_by_key(|a| *a as u8);
     for a in marks {
         let above = matches!(a, Articulation::Fermata | Articulation::Marcato)
-            || if both { voice == 0 } else { !c.up }
+            || c.up == both
             || !both && matches!(a, Articulation::Harmonic | Articulation::UpBow | Articulation::DownBow);
         let glyph = smufl::articulation(a, above);
         let b = music_bounds(glyph);
@@ -998,32 +1015,72 @@ fn beside_stem(glyph: char, widest: f32, up: bool) -> f32 {
     if up { widest - music_bounds(glyph).max.x } else { 0.0 }
 }
 
-/// Moves the lower voice aside where heads of both voices would collide.
-fn separate_voices(chords: &mut [Chord]) {
-    let split = chords.iter().position(|c| c.voice == 1).unwrap_or(chords.len());
-    let (upper, lower) = chords.split_at_mut(split);
-    for l in lower.iter_mut().filter(|c| c.rest.is_none()) {
-        let Some(u) = upper.iter().find(|u| u.at == l.at && u.rest.is_none()) else { continue };
-        let (Some(u_low), Some(l_high)) = (u.heads.last(), l.heads.first()) else { continue };
-        let unison = u_low.pos == l_high.pos && u_low.glyph == l_high.glyph && u.dur.dots == l.dur.dots;
-        if u_low.pos >= l_high.pos - 1 && !unison {
-            let shift = if u_low.pos == l_high.pos - 1 { HEAD - smufl::STEM } else { u.right + 0.25 };
-            l.heads.iter_mut().for_each(|h| h.dx += shift);
-            l.dots.iter_mut().for_each(|d| d.0 += shift);
-            l.ledgers.iter_mut().for_each(|x| (x.0, x.1) = (x.0 + shift, x.1 + shift));
-            l.marks.iter_mut().for_each(|m| m.1 += shift);
-            if let Some(s) = &mut l.stem {
-                s.dx += shift;
+/// Moves voices aside, later ones after earlier, where their notes would collide, and if there are
+/// more than two voices also their rests.
+fn separate_voices(chords: &mut [Chord], crowded: bool) {
+    let mut moved = vec![0.0f32; chords.len()];
+    let widest = |u: &Chord| u.heads.iter().map(|h| h.dx + music_bounds(h.glyph).max.x).fold(0.0, f32::max);
+    for i in 1..chords.len() {
+        let (before, l) = chords.split_at_mut(i);
+        let l = &mut l[0];
+        let others: Vec<(&Chord, f32)> = before.iter().zip(&moved).filter(|(u, _)| u.at == l.at).map(|(u, m)| (u, *m)).collect();
+        let mut shift = 0.0f32;
+        // Moving away from one may bring it to another. Every step passes at least one of them.
+        for _ in 0..others.len() {
+            for (u, m) in &others {
+                if shift < u.right && *m < shift + l.right
+                    && (crowded || u.rest.is_none() && l.rest.is_none())
+                    && let Some(by) = collide(u, l)
+                {
+                    shift = shift.max(match by {
+                        Aside::Beside => widest(u) - smufl::STEM,
+                        Aside::Beyond => u.right + 0.25,
+                    });
+                }
             }
-            l.right += shift;
         }
-        // Accidentals of the lower voice clear those of the upper.
-        if !l.accidentals.is_empty() && !u.accidentals.is_empty() {
-            let clear = u.left;
+        // Accidentals clear those of the voices before.
+        if !l.accidentals.is_empty() {
+            let clear = others.iter().filter(|(u, _)| !u.accidentals.is_empty()).map(|(u, _)| u.left).fold(0.0, f32::max);
             l.accidentals.iter_mut().for_each(|a| a.1 -= clear);
             l.arpeggio.iter_mut().for_each(|a| a.dx -= clear);
             l.left += clear;
         }
+        l.heads.iter_mut().for_each(|h| h.dx += shift);
+        l.rest.iter_mut().for_each(|r| r.1 += shift);
+        l.dots.iter_mut().for_each(|d| d.0 += shift);
+        l.ledgers.iter_mut().for_each(|x| (x.0, x.1) = (x.0 + shift, x.1 + shift));
+        l.marks.iter_mut().for_each(|m| m.1 += shift);
+        l.stem.iter_mut().for_each(|s| s.dx += shift);
+        l.right += shift;
+        moved[i] = shift;
+    }
+}
+
+enum Aside {
+    /// With its head against the stem, as in a chord.
+    Beside,
+    Beyond,
+}
+
+/// Whether chords of two voices, starting together, can't be written in one place.
+fn collide(u: &Chord, l: &Chord) -> Option<Aside> {
+    let (Some(u_low), Some(l_high)) = (u.heads.last(), l.heads.first()) else {
+        // Rests only have to stay clear.
+        return (u.top() < l.bottom() && l.top() < u.bottom()).then_some(Aside::Beyond);
+    };
+    if u.up == l.up {
+        // Alike in length they can share a stem, as long as their heads leave each other room.
+        let apart = u.heads.iter().all(|a| l.heads.iter().all(|b| (a.pos - b.pos).abs() != 1));
+        return (u.dur != l.dur || !apart).then_some(Aside::Beyond);
+    }
+    let (low, high) = if u.up { (u_low, l_high) } else { (l.heads.last()?, u.heads.first()?) };
+    let unison = low.pos == high.pos && low.glyph == high.glyph && u.dur.dots == l.dur.dots;
+    match low.pos - high.pos {
+        _ if unison => None,
+        -1 if u.up => Some(Aside::Beside),
+        -1.. => Some(Aside::Beyond),
+        _ => None,
     }
 }
 
@@ -1089,7 +1146,7 @@ fn group_beams(e: &mut StaffEng, content: &StaffMeasure, time: TimeSig) {
         let both = e.chords.iter().any(|c| c.voice != e.chords[g[0]].voice);
         let hi = g.iter().filter_map(|i| e.chords[*i].heads.first()).map(|h| h.pos).min().unwrap_or(4);
         let lo = g.iter().filter_map(|i| e.chords[*i].heads.last()).map(|h| h.pos).max().unwrap_or(4);
-        let up = if both { e.chords[g[0]].voice == 0 } else { e.lines == 1 || lo - 4 > 4 - hi };
+        let up = if both { goes_up(e.chords[g[0]].voice) } else { e.lines == 1 || lo - 4 > 4 - hi };
         let flags: Vec<usize> = g.iter().map(|i| e.chords[*i].dur.base.flags()).collect();
         let runs = beam_runs(&flags);
         for &i in &g {

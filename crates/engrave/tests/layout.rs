@@ -1018,3 +1018,46 @@ fn a_change_of_instrument_is_announced_and_brings_its_key() {
     doc.edit(|t| t.set_instrument(1, 4, get("triangle")));
     assert_ne!(lines(&doc), before);
 }
+
+#[test]
+fn four_voices_keep_out_of_each_others_way() {
+    let notes = [["G5", "E5", "C5", "A4"], ["C5", "D5", "C5", "B4"], ["C5", "C5", "D5", "D5"], ["F5", "A4", "B4", "G4"]];
+    let durs = [Base::Half, Base::Quarter, Base::Eighth, Base::Whole];
+    for used in [0b1111, 0b0111, 0b1011, 0b1101, 0b1110, 0b0101, 0b1010] {
+        for (row, notes) in notes.iter().enumerate() {
+            let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 1, TimeSig::new(4, 4), Key::new(0)));
+            let voices: Vec<usize> = (0..VOICES).filter(|v| used >> v & 1 == 1).collect();
+            doc.edit(|t| {
+                for &voice in &voices {
+                    let loc = Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice, at: Frac::ZERO };
+                    t.enter(loc, Dur::new(durs[(voice + row) % 4]), &[notes[voice].parse().unwrap()]);
+                }
+            });
+            let scene = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous).draw(doc.score(), Rect::EVERYTHING);
+            // Heads and rests that start together, by voice.
+            let mut heads: Vec<(usize, bool, Rect)> = Vec::new();
+            for i in &scene.items {
+                if let (Shape::Glyph { ch, .. }, Some(e)) = (&i.shape, i.elem)
+                    && matches!(*ch, '\u{E0A0}'..='\u{E0FF}' | '\u{E4E0}'..='\u{E4FF}')
+                {
+                    let b = bounds(i);
+                    heads.push((e.loc.voice, e.pitch.is_some(), Rect::new(b.min.x + 0.1, b.min.y + 0.1, b.max.x - 0.1, b.max.y - 0.1)));
+                }
+            }
+            for (n, a) in heads.iter().enumerate() {
+                for b in heads[..n].iter().filter(|b| b.0 != a.0) {
+                    assert!(!a.2.intersects(&b.2), "voices {used:04b}, row {row}: {a:?} on {b:?}");
+                }
+            }
+            // The first and third have their stems up.
+            for i in &scene.items {
+                if let (Shape::Quad(_), Some(e)) = (&i.shape, i.elem)
+                    && let Some(h) = heads.iter().find(|h| h.0 == e.loc.voice && h.1)
+                {
+                    let up = bounds(i).min.y < h.2.min.y - 1.0;
+                    assert_eq!(up, e.loc.voice % 2 == 0, "voices {used:04b}, row {row}: {}", e.loc.voice);
+                }
+            }
+        }
+    }
+}

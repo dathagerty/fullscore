@@ -243,7 +243,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":10"#, r#""version":11"#),
+        (r#""version":11"#, r#""version":12"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -381,7 +381,7 @@ fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
     for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#, r#""version":8"#, r#""version":9"#] {
-        let old = new.replacen(r#""version":10"#, version, 1);
+        let old = new.replacen(r#""version":11"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -598,6 +598,35 @@ fn sounds_that_share_a_line_are_never_mixed_up() {
     assert_eq!(i.free_place(snare.diatonic(), None), None);
     assert_eq!(i.free_place(snare.diatonic(), Some(0)), Some(snare));
     assert_eq!(i.free_place(snare.diatonic() + 40, None), None, "too far from the staff");
+}
+
+#[test]
+fn a_staff_has_room_for_four_voices() {
+    let mut doc = with_kit("snare-drum");
+    let voices = ["E5", "C5", "A4", "F4"];
+    for (voice, note) in voices.iter().enumerate() {
+        doc.edit(|t| t.enter(Loc { voice, ..at(0, 0, 1) }, d("1/2"), &[p(note)]));
+    }
+    let got: Vec<String> = (0..VOICES).map(|v| show(&doc, V1, v)).collect();
+    assert_eq!(got, voices.map(|n| format!("{n} 1/2, r 1/2 | -")));
+    let text = to_json(doc.score());
+    assert_eq!(from_json(&text).unwrap(), *doc.score());
+    // No more than that, whatever a file says.
+    let fifth = text.replacen(r#""voices":["#, r#""voices":[[],"#, 1);
+    assert!(from_json(&fifth).is_err());
+}
+
+#[test]
+fn files_from_when_there_were_two_voices_open() {
+    let mut doc = with_kit("snare-drum");
+    doc.edit(|t| t.enter(at(0, 0, 1), d("1/1"), &[p("E5")]));
+    let text = to_json(doc.score());
+    let one = r#""voices":[["#;
+    assert_eq!(text.matches(one).count(), 1);
+    // They always held both.
+    let end = text.find("]]").expect("the end of the voices");
+    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":11"#, r#""version":9"#);
+    assert_eq!(from_json(&old).unwrap(), *doc.score());
 }
 
 #[test]

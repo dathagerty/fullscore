@@ -580,8 +580,8 @@ fn draw_chord(c: &Chord, measure: usize, x: f32, y: f32, beamed: bool, out: &mut
     for (a, b, ly) in &c.ledgers {
         out.hline(x + a, x + b, y + ly, LEDGER, None);
     }
-    if let Some((g, ry)) = c.rest {
-        out.music(g, x, y + ry, 1.0, Some(Elem::new(loc, None)));
+    if let Some((g, dx, ry)) = c.rest {
+        out.music(g, x + dx, y + ry, 1.0, Some(Elem::new(loc, None)));
     }
     for h in &c.heads {
         let elem = Some(Elem { loc, grace: c.grace, pitch: Some(h.pitch) });

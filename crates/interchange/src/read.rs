@@ -118,6 +118,8 @@ struct Raw {
     pair: Option<bool>,
     /// Accidentals over and under its ornament, as written.
     signs: [Option<i8>; 2],
+    /// Whether its stem points up, if the file says.
+    up: Option<bool>,
 }
 
 impl Raw {
@@ -611,7 +613,8 @@ impl<'a> Reader<'a> {
             Some(i) if list[i].len != len || pitch.is_none() => return self.lose("overlapping notes in one voice"),
             Some(i) => i,
             None => {
-                list.push(Raw { at, len, dur, event: Event::rest(Dur::new(Base::Quarter)), pair: None, signs: [None; 2] });
+                let up = text(n, "stem").and_then(|s| ["down", "up"].iter().position(|w| *w == s)).map(|i| i == 1);
+                list.push(Raw { at, len, dur, event: Event::rest(Dur::new(Base::Quarter)), pair: None, signs: [None; 2], up });
                 list.len() - 1
             }
         };
@@ -1229,6 +1232,7 @@ impl<'a> Reader<'a> {
         for (staff, voice) in bars.iter().flat_map(|b| b.keys()) {
             names.entry(*staff).or_default().insert(order(voice));
         }
+        let places = voice_places(&bars, &names);
         let kit = score.parts[part].instrument.is_kit();
         for (m, bar) in bars.into_iter().enumerate() {
             let (_, to_written) = score.written_key(part, m, false);
@@ -1245,17 +1249,18 @@ impl<'a> Reader<'a> {
                 // A lone voice takes the first place, whatever the file calls it.
                 let lone = list.len() == 1;
                 let mut slots: [Option<String>; VOICES] = Default::default();
-                for (rank, name, mut raw) in list {
+                for (_, name, mut raw) in list {
                     if !kit {
                         raw.iter_mut().for_each(|r| r.sign_ornament(to_written));
                     }
                     if raw.iter().all(|r| r.event.is_rest()) {
                         continue;
                     }
-                    let want = if lone { 0 } else { rank.min(1) };
-                    let slot = [want, 1 - want].into_iter().find(|s| slots[*s].is_none());
+                    let want = if lone { 0 } else { places[&(staff, name.clone())] };
+                    // If that is taken, one with stems the same way, or else any.
+                    let slot = [want, want ^ 2].into_iter().chain(0..VOICES).find(|s| slots[*s].is_none());
                     let Some(slot) = slot else {
-                        raw.iter().filter(|r| !r.event.is_rest()).for_each(|_| self.lose("notes in a third or fourth voice"));
+                        raw.iter().filter(|r| !r.event.is_rest()).for_each(|_| self.lose("notes in a fifth voice"));
                         continue;
                     };
                     let count = raw.iter().filter(|r| !r.event.is_rest()).count();
@@ -1347,9 +1352,42 @@ fn add_mark(e: &mut Event, a: Articulation) {
     }
 }
 
+/// Which of our voices each voice of a part is to be: the first and third have stems up. Of two on
+/// a staff the first is the upper one. With more it matters which way the file has their stems, or
+/// else what their numbers mean in most programs, which count four to a staff.
+fn voice_places(
+    bars: &[BTreeMap<(usize, String), Vec<Raw>>],
+    names: &BTreeMap<usize, BTreeSet<(u32, String)>>,
+) -> BTreeMap<(usize, String), usize> {
+    let mut out = BTreeMap::new();
+    for (&staff, names) in names {
+        for (rank, (number, name)) in names.iter().enumerate() {
+            let place = if names.len() < 3 {
+                rank
+            } else {
+                let usual = if *number == u32::MAX { rank } else { number.saturating_sub(1) as usize } % VOICES;
+                let mine = bars.iter().filter_map(|b| b.get(&(staff, name.clone())));
+                let (mut up, mut down) = (0, 0);
+                for r in mine.flatten() {
+                    up += usize::from(r.up == Some(true));
+                    down += usize::from(r.up == Some(false));
+                }
+                match (up > down, usual.is_multiple_of(2)) {
+                    _ if up == down => usual,
+                    (true, false) => usual - 1,
+                    (false, true) => usual + 1,
+                    _ => usual,
+                }
+            };
+            out.insert((staff, name.clone()), place);
+        }
+    }
+    out
+}
+
 /// Puts a dynamic on the note at a time, preferring one voice. Says whether there is one with it.
 fn place(measure: &mut StaffMeasure, first: usize, at: Frac, d: Dynamic) -> bool {
-    [first, 1 - first].into_iter().any(|v| {
+    std::iter::once(first).chain((0..VOICES).filter(|v| *v != first)).any(|v| {
         let mut p = Frac::ZERO;
         for e in &mut measure.voices[v] {
             if p == at && !e.is_rest() && e.dynamic.is_none_or(|o| o == d) {

@@ -514,8 +514,8 @@ impl Layout {
                             let d = ((centre.x - p.x) * 0.8).hypot(centre.y - p.y);
                             offer(d, Elem { loc: c.loc(s.units[u].measure), grace: c.grace, pitch: Some(h.pitch) });
                         }
-                        if let Some((_, ry)) = c.rest {
-                            let d = (x + HEAD / 2.0 - p.x).hypot((y + ry - p.y).abs() * 0.7);
+                        if let Some((_, dx, ry)) = c.rest {
+                            let d = (x + dx + HEAD / 2.0 - p.x).hypot((y + ry - p.y).abs() * 0.7);
                             offer(d, Elem::new(c.loc(s.units[u].measure), None));
                         }
                     }
@@ -576,7 +576,7 @@ impl Layout {
         let c = found.map_or(c, |f| f.0);
         let x = s.x[u] + s.units[u].eng.xs(s.stretch)[c.col] + c.dx;
         let head = found.map(|f| f.1);
-        let (dx, dy) = head.map_or((0.0, 2.0), |h| (h.dx, h.pos as f32 / 2.0));
+        let (dx, dy) = head.map_or((c.rest.map_or(0.0, |r| r.1), 2.0), |h| (h.dx, h.pos as f32 / 2.0));
         Some(pt(x + dx + HEAD * c.scale / 2.0, y + dy))
     }
 }

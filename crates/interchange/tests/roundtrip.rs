@@ -808,3 +808,43 @@ fn a_changed_transposition_is_a_change_of_instrument() {
     let sounds: Vec<String> = (0..4).map(|m| p.staves[0].measures[m].voices[0][0].notes[0].pitch.to_string()).collect();
     assert_eq!(sounds, ["Bb4", "A4", "A4", "Bb4"]);
 }
+
+#[test]
+fn four_voices_survive_the_trip() {
+    let mut doc = Document::new(Score::new("", vec![instrument("piano").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    for staff in 0..2 {
+        for (voice, step) in [Step::G, Step::E, Step::C, Step::A].into_iter().enumerate() {
+            for measure in 0..2 {
+                // Each with its own rhythm, slurred.
+                let loc = |n| Loc { staff: StaffId { part: 0, staff }, measure, voice, at: Frac::new(n, 8) };
+                let dur = Dur::new([Base::Half, Base::Quarter, Base::Eighth, Base::Half][voice]);
+                doc.edit(|t| {
+                    t.enter(loc(0), dur, &[Pitch::new(step, 0, 4)]);
+                    t.enter(loc(4), dur, &[Pitch::new(step, 0, 4)]);
+                    t.toggle_slur(loc(0), loc(4));
+                });
+            }
+        }
+    }
+    let i = back(doc.score());
+    assert_eq!(i.lost, Vec::<String>::new());
+    assert_eq!(i.score.parts, doc.score().parts);
+}
+
+#[test]
+fn voices_go_where_the_file_has_their_stems() {
+    let rest = "<backup><duration>4</duration></backup>";
+    let n = |step: &str, voice: u8, stem: &str| {
+        note(step, 4, "half", "").replace("<voice>1</voice>", &format!("<voice>{voice}</voice>")).replace("</type>", &format!("</type><stem>{stem}</stem>"))
+    };
+    let bar = |k: u8, start: &str, notes: [String; 3]| format!("<measure number=\"{k}\">{start}{}</measure>", notes.join(rest));
+    // The second voice is an upper one here, against its number.
+    let text = doc(&(bar(1, START, [n("G", 1, "up"), n("E", 2, "up"), n("C", 3, "down")]) + &bar(2, "", [n("G", 1, "up"), n("C", 3, "down"), String::new()])));
+    let i = from_musicxml(text.as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let steps = |m: usize| -> Vec<Option<Step>> {
+        i.score.parts[0].staves[0].measures[m].voices.iter().map(|v| Some(v.first()?.notes.first()?.pitch.step)).collect()
+    };
+    assert_eq!(steps(0), [Some(Step::G), None, Some(Step::E), Some(Step::C)]);
+    assert_eq!(steps(1), [Some(Step::G), None, None, Some(Step::C)]);
+}

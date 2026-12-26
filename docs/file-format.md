@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 10,
+  "version": 11,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -38,7 +38,8 @@ instruments, and the `percussion` clef. Version 6 added `ornament`, `arpeggio` a
 events, and the last four `artics`. Version 7 added `clefs` to a staff's measures. Version 8 added `lyrics` to
 events, and note values below `1/64`. Version 9 added `changes` to a part. Version 10 added dynamics among a
 staff's `directions`, and `n`, `pppp`, `ffff`, `sfp`, `sffz`, `fz`, `rf` and `rfz`, `phrase_start` and `phrase_end`,
-and `mix` to a part. Older files are valid version 10 files without them.
+and `mix` to a part. Version 11 allows more than two `voices`; it leaves out empty ones at the end, where older files always
+have two. Older files are valid version 11 files.
 
 `style`, beside `header`, says how the score looks. Its only field is `hide_empty`: when true, printed pages leave out
 instruments that rest for a whole system, but for the first system. It changes no music, so it needed no new version:
@@ -102,7 +103,8 @@ Clefs are `treble`, `treble8vb`, `alto`, `tenor`, `bass` and `percussion`. A sta
 and lasts until the next. Changes inside the measure are in `clefs`, a list in time order such as
 `[{ "at": "1/2", "clef": "tenor" }]`: `at` is the time since the barline, more than zero and less than the measure's length.
 
-`voices` holds two lists of events. An event has:
+`voices` holds up to four lists of events, one for each voice. When there are several, the first and third have their stems up, and
+the second and fourth down. An event has:
 
 | Field | Meaning |
 | --- | --- |

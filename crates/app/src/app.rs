@@ -611,14 +611,26 @@ impl App {
             if tool(ui, "Grace", self.ed.grace, writing).on_hover_text("Write grace notes beside the notes already there (/)").clicked() {
                 self.ed.toggle_grace();
             }
-            for v in 0..VOICES {
-                let on = self.ed.cursor.voice == v;
+            // The third and fourth are seldom wanted, and only seen while in use.
+            let now = self.ed.cursor.voice;
+            for v in (0..VOICES).filter(|v| *v < 2 || *v == now) {
+                let on = now == v;
                 let b = Button::new((v + 1).to_string()).selected(on).min_size(vec2(TOUCH, TOUCH));
                 let b = if on { b.fill(theme::voice(v)) } else { b };
                 if ui.add(b).on_hover_text(format!("Voice {}", v + 1)).clicked() {
                     self.ed.set_voice(v);
                 }
             }
+            let more = ui.menu_button("⏷", |ui| {
+                for v in 0..VOICES {
+                    let stems = if v % 2 == 0 { "up" } else { "down" };
+                    if ui.selectable_label(now == v, format!("Voice {}, stems {stems}", v + 1)).clicked() {
+                        self.ed.set_voice(v);
+                        ui.close();
+                    }
+                }
+            });
+            more.response.named("More voices");
             if !kit {
                 self.panel_button(ui, "Piano", "Show a keyboard");
             }
