@@ -66,7 +66,7 @@ impl Score {
         for m in from.measure..=to.measure {
             let info = &self.measures[m];
             let here = if m == from.measure { start } else { Frac::ZERO }..if m == to.measure { end } else { info.len() };
-            let events = filled(self.voice(from.staff, m, from.voice), info);
+            let events = filled(self.voice(from.staff, m, from.voice), info, self.late(m));
             out.events.extend(with_onsets(&events).filter(|(at, _)| here.contains(at)).map(|(_, e)| e.clone()));
             let marks = self.staff_measure(from.staff, m).directions.iter().filter(|d| here.contains(&d.at));
             out.marks.extend(marks.map(|d| (before + d.at - here.start, d.clone())));
@@ -115,12 +115,13 @@ impl Tx<'_> {
                     return None;
                 }
                 let len = left.min(room);
+                let within = self.score.late(place.measure) + place.at;
                 let some = if e.is_rest() && e.dur.tuplet.is_none() {
-                    decompose(place.at, len, info.time, None)
+                    decompose(within, len, info.time, None)
                 } else if len == e.dur.len() {
                     vec![e.dur]
                 } else {
-                    Dur::exactly(len, None).map_or_else(|| decompose(place.at, len, info.time, None), |d| vec![d])
+                    Dur::exactly(len, None).map_or_else(|| decompose(within, len, info.time, None), |d| vec![d])
                 };
                 cuts.push((place, len, some.len()));
                 durs.extend(some);

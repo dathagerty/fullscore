@@ -1684,3 +1684,17 @@ fn a_copied_tuplet_stays_whole_or_goes_nowhere() {
     doc.undo();
     assert_eq!(*doc.score(), before);
 }
+
+#[test]
+fn rests_in_a_pickup_show_the_beats_that_lead_to_the_barline() {
+    let mut doc = doc(3, (4, 4));
+    doc.edit(|t| t.set_length(0, Frac::new(5, 8)));
+    doc.edit(|t| t.enter(at(0, 1, 2), d("1/8"), &[p("C5")]));
+    assert_eq!(show(&doc, V1, 0), "r 1/8, r 1/4, r 1/8, C5 1/8 | - | -");
+    // What is left after a repeat begins as late as the measure before it ended.
+    doc.edit(|t| {
+        t.set_length(1, Frac::new(3, 4));
+        t.set_length(2, Frac::new(1, 4));
+    });
+    assert_eq!([0, 1, 2].map(|m| doc.score().late(m)), [Frac::new(3, 8), Frac::ZERO, Frac::new(3, 4)]);
+}

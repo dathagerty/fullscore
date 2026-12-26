@@ -52,9 +52,9 @@ impl Score {
     }
 }
 
-/// An event list that covers a whole measure even if the voice is silent.
-pub(crate) fn filled(events: &[Event], info: &MeasureInfo) -> Vec<Event> {
-    if events.is_empty() { rests(Frac::ZERO, info.len(), info.time, None) } else { events.to_vec() }
+/// An event list that covers a whole measure even if the voice is silent. For `late` see [`Score::late`].
+pub(crate) fn filled(events: &[Event], info: &MeasureInfo, late: Frac) -> Vec<Event> {
+    if events.is_empty() { rests(late, info.len(), info.time, None) } else { events.to_vec() }
 }
 
 fn rests(at: Frac, len: Frac, time: TimeSig, tuplet: Option<Tuplet>) -> Vec<Event> {
@@ -106,7 +106,8 @@ impl Tx<'_> {
     /// Refuses, changing nothing, if the remains cannot be written as note values.
     pub(crate) fn splice(&mut self, loc: Loc, len: Frac, new: Vec<Event>) -> bool {
         let info = self.score.measures[loc.measure].clone();
-        let old = filled(self.score.voice(loc.staff, loc.measure, loc.voice), &info);
+        let late = self.score.late(loc.measure);
+        let old = filled(self.score.voice(loc.staff, loc.measure, loc.voice), &info, late);
         let (start, end) = (loc.at, loc.at + len);
         let mut out = Vec::with_capacity(old.len() + new.len());
         let mut tail = Vec::new();
@@ -121,7 +122,7 @@ impl Tx<'_> {
                 let whole = Dur::exactly(start - at, e.dur.tuplet)
                     .filter(|_| !e.is_rest() || e.dur.tuplet.is_some());
                 let durs = whole.map_or_else(
-                    || decompose(at, start - at, info.time, e.dur.tuplet),
+                    || decompose(late + at, start - at, info.time, e.dur.tuplet),
                     |d| vec![d],
                 );
                 let mut head = respell(e, durs);
@@ -133,7 +134,7 @@ impl Tx<'_> {
             if at >= end {
                 tail.push(e.clone());
             } else if stop > end {
-                tail.extend(rests(end, stop - end, info.time, e.dur.tuplet));
+                tail.extend(rests(late + end, stop - end, info.time, e.dur.tuplet));
             }
         }
         out.extend(new);
@@ -256,7 +257,7 @@ impl Tx<'_> {
             left = left - len;
             let durs = match Dur::exactly(len, None) {
                 Some(d) => vec![d],
-                None => decompose(place.at, len, info.time, None),
+                None => decompose(self.score.late(place.measure) + place.at, len, info.time, None),
             };
             let mut events = respell(&Event::chord(dur, notes.clone()), durs);
             if !left.is_zero()
@@ -306,7 +307,7 @@ impl Tx<'_> {
             notes.pop();
         }
         let start = Loc { at, ..loc };
-        let time = self.score.measures[loc.measure].time;
+        let (time, late) = (self.score.measures[loc.measure].time, self.score.late(loc.measure));
         let new = if let Some(t) = tuplet {
             let unit = Dur::exactly(len / Frac::new(t.normal.into(), 1), None).filter(|d| d.dots == 0)?;
             let dur = Dur { tuplet, ..unit };
@@ -315,7 +316,7 @@ impl Tx<'_> {
             notes.iter_mut().for_each(|e| e.dur = dur);
             notes
         } else {
-            let durs = Dur::exactly(len, None).map_or_else(|| decompose(at, len, time, None), |d| vec![d]);
+            let durs = Dur::exactly(len, None).map_or_else(|| decompose(late + at, len, time, None), |d| vec![d]);
             let first = notes.iter().find(|e| !e.is_rest()).unwrap_or(&notes[0]);
             respell(first, durs)
         };
@@ -324,10 +325,10 @@ impl Tx<'_> {
 
     /// Turns tuplets that a plain value would cut into back into rests.
     pub(crate) fn clear_tuplets(&mut self, loc: Loc, end: Frac) {
-        let time = self.score.measures[loc.measure].time;
+        let (time, late) = (self.score.measures[loc.measure].time, self.score.late(loc.measure));
         for (a, b, _) in self.tuplet_spans(loc) {
             if a < end && loc.at < b {
-                self.splice(Loc { at: a, ..loc }, b - a, rests(a, b - a, time, None));
+                self.splice(Loc { at: a, ..loc }, b - a, rests(late + a, b - a, time, None));
             }
         }
     }
@@ -732,7 +733,7 @@ impl Tx<'_> {
     /// Joins a note and the next, of equal length, into a tremolo between them. They must share no
     /// pitch and lie in one measure.
     pub fn join_tremolo(&mut self, loc: Loc, strokes: u8) -> bool {
-        let time = self.score.measures[loc.measure].time;
+        let (time, late) = (self.score.measures[loc.measure].time, self.score.late(loc.measure));
         let Some(a) = self.score.event(loc).cloned() else { return false };
         let Some((next, b)) = self.score.next_event(loc).map(|(l, e)| (l, e.clone())) else { return false };
         let shared = a.notes.iter().any(|n| b.notes.iter().any(|m| m.pitch == n.pitch));
@@ -743,7 +744,7 @@ impl Tx<'_> {
         }
         let whole = a.dur.len() * Frac::new(2, 1);
         let Some(dur) = Dur::exactly(whole, None) else { return false };
-        if a.dur.tuplet.is_some() || decompose(loc.at, whole, time, None).is_empty() {
+        if a.dur.tuplet.is_some() || decompose(late + loc.at, whole, time, None).is_empty() {
             return false;
         }
         let mut e = Event { dur, tremolo: strokes.clamp(1, MAX_STROKES), slur_end: a.slur_end || b.slur_end, phrase_end: a.phrase_end || b.phrase_end, after: b.after, gliss: b.gliss, ..a };
@@ -1297,14 +1298,17 @@ impl Tx<'_> {
         let staves: Vec<StaffId> = self.score.staff_ids().collect();
         let taken = |s: &StaffMeasure| {
             // Tuplets stay whole, rests and all.
-        let solid = |e: &Event| !e.is_rest() || e.dur.tuplet.is_some();
-        let sounds = |v: &Vec<Event>| with_onsets(v).any(|(at, e)| solid(e) && at + e.dur.len() > len);
+            let solid = |e: &Event| !e.is_rest() || e.dur.tuplet.is_some();
+            let sounds = |v: &Vec<Event>| with_onsets(v).any(|(at, e)| solid(e) && at + e.dur.len() > len);
             s.voices.iter().any(sounds) || s.directions.iter().any(|d| d.at >= len) || s.clefs.iter().any(|c| c.at >= len)
         };
         if staves.iter().any(|s| taken(self.score.staff_measure(*s, measure))) || info.tempos.iter().any(|t| t.at >= len) {
             return false;
         }
         self.resize_lines_across(measure + 1, |_| len - old);
+        let actual = (len != info.time.len()).then_some(len);
+        self.apply(Op::Info { measure, info: MeasureInfo { actual, ..info.clone() } });
+        let late = self.score.late(measure);
         for staff in staves {
             for voice in 0..VOICES {
                 let events = self.score.voice(staff, measure, voice);
@@ -1322,13 +1326,11 @@ impl Tx<'_> {
                     at += e.dur.len();
                     kept.push(e.clone());
                 }
-                kept.extend(rests(at, len - at, info.time, None));
+                kept.extend(rests(late + at, len - at, info.time, None));
                 let events = if kept.iter().all(Event::is_rest) { vec![] } else { kept };
                 self.apply(Op::Voice { staff, measure, voice, events });
             }
         }
-        let actual = (len != info.time.len()).then_some(len);
-        self.apply(Op::Info { measure, info: MeasureInfo { actual, ..info } });
         true
     }
 
@@ -1454,7 +1456,7 @@ impl Tx<'_> {
                     if self.tuplet_spans(Loc { staff: id, measure: m, voice, at: Frac::ZERO }).iter().any(part) {
                         return false;
                     }
-                    stream.extend(filled(events, &self.score.measures[m]));
+                    stream.extend(filled(events, &self.score.measures[m], self.score.late(m)));
                     start += self.score.measures[m].len();
                 }
                 let Some(bars) = rebar(&stream, time, count) else { return false };

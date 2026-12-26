@@ -1116,6 +1116,12 @@ impl Score {
         let rest_of = |m: usize| short(m) && self.measures[m].len() + self.measures[measure].len() == self.measures[m].time.len() && self.is_counted(m);
         !short(measure) || measure.checked_sub(1).is_some_and(|before| !rest_of(before))
     }
+    /// How far into its time signature a measure begins. A pickup ends on the barline, and so
+    /// begins late, as does what is left after a repeat.
+    pub fn late(&self, measure: usize) -> Frac {
+        let i = &self.measures[measure];
+        if self.is_counted(measure) { Frac::ZERO } else { i.time.len() - i.len() }
+    }
     /// The number of a measure as printed. A pickup is 0, and what isn't counted later has that of
     /// the measure before.
     pub fn measure_number(&self, measure: usize) -> usize {

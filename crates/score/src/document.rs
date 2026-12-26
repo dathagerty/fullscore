@@ -177,6 +177,12 @@ impl Tx<'_> {
         }
     }
 
+    /// Whether short measures begin late depends on those before them.
+    fn touch_short(&mut self, from: usize) {
+        let to = (from..self.score.measures.len()).find(|m| self.score.measures[*m].actual.is_none());
+        self.touch(from..to.unwrap_or(self.score.measures.len()));
+    }
+
     pub fn apply(&mut self, op: Op) {
         let n = self.score.measures.len();
         let inverse = match op {
@@ -224,6 +230,7 @@ impl Tx<'_> {
                 }
                 let info = std::mem::replace(&mut self.score.measures[measure], info);
                 self.touch(measure..measure + 1);
+                self.touch_short(measure + 1);
                 Op::Info { measure, info }
             }
             Op::Room { staff, measure, room } => {
@@ -281,6 +288,7 @@ impl Tx<'_> {
                 if governs {
                     self.touch(at..n + count);
                 }
+                self.touch_short(at + count);
                 Op::RemoveMeasures { at, count }
             }
             Op::RemoveMeasures { at, count } => {
@@ -310,6 +318,7 @@ impl Tx<'_> {
                 if columns.iter().any(Column::governs) {
                     self.touch(at..n);
                 }
+                self.touch_short(at);
                 Op::InsertMeasures { at, columns }
             }
             Op::InsertPart { at, part } => {

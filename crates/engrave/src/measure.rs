@@ -624,8 +624,7 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cu
     out.full_rest = content.is_silent() || out.cue;
     let info = &s.measures[m];
     if out.full_rest && !out.cue && info.len() < info.time.len() {
-        // As long as they are late in the measure: a pickup ends on the barline.
-        out.short_rests = decompose(info.time.len() - info.len(), info.len(), info.time, None);
+        out.short_rests = decompose(s.late(m), info.len(), info.time, None);
     }
     if !out.full_rest {
         out.clefs.extend(s.clef_changes(id, m).iter().map(|c| {
@@ -729,7 +728,7 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cu
         separate_voices(&mut out.chords, among.iter().filter(|v| **v).count() > 2);
     }
     place_beside(&mut out.chords, &mut out.clefs);
-    group_beams(&mut out, content, s.measures[m].time);
+    group_beams(&mut out, content, s.measures[m].time, s.late(m));
     group_tuplets(&mut out, content);
     if out.cue {
         for c in &mut out.chords {
@@ -1139,7 +1138,8 @@ fn collide(u: &Chord, l: &Chord) -> Option<Aside> {
     }
 }
 
-fn group_beams(e: &mut StaffEng, content: &StaffMeasure, time: TimeSig) {
+/// Joins short notes by beams. For `late` see [`Score::late`].
+fn group_beams(e: &mut StaffEng, content: &StaffMeasure, time: TimeSig, late: Frac) {
     let beat = time.beat();
     let half = Frac::new(1, 2);
     // Plain eighths in common time are beamed by the half bar.
@@ -1150,15 +1150,15 @@ fn group_beams(e: &mut StaffEng, content: &StaffMeasure, time: TimeSig) {
         beat
     };
     // From where to where a moment is beamed together with others.
-    let span = |at: Frac| match time.group_at(at).filter(|_| time.unit >= 8) {
-        Some((start, len)) => (start, start + len),
-        None => (at.floor_to(unit), at.floor_to(unit) + unit),
+    let span = |at: Frac| match time.group_at(late + at).filter(|_| time.unit >= 8) {
+        Some((start, len)) => (start - late, start + len - late),
+        None => ((late + at).floor_to(unit) - late, (late + at).floor_to(unit) + unit - late),
     };
     // The same for plain eighths, over two quarters.
-    let pair = |at: Frac| match time.group_at(at) {
+    let pair = |at: Frac| match time.group_at(late + at).map(|(start, len)| (start - late, len)) {
         Some((start, len)) if len.is_multiple_of(half) => start + (at - start).floor_to(half),
-        Some(_) => at.floor_to(unit),
-        None => at.floor_to(half),
+        Some(_) => (late + at).floor_to(unit),
+        None => (late + at).floor_to(half),
     };
     // A tuplet that lasts beyond a beat is beamed as one all the same.
     let mut long: HashMap<usize, Frac> = HashMap::new();

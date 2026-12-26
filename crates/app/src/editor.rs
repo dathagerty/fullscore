@@ -1333,10 +1333,10 @@ impl Editor {
         let [loc] = self.events()[..] else { return vec![] };
         let s = self.score();
         let Some(e) = s.event(loc) else { return vec![] };
-        let time = s.measures[loc.measure].time;
-        let next = |at: Frac| match time.group_at(at).filter(|_| time.unit >= 8) {
-            Some((start, len)) => start + len,
-            None => at.floor_to(time.beat()) + time.beat(),
+        let (time, late) = (s.measures[loc.measure].time, s.late(loc.measure));
+        let next = |at: Frac| match time.group_at(late + at).filter(|_| time.unit >= 8) {
+            Some((start, len)) => start + len - late,
+            None => (late + at).floor_to(time.beat()) + time.beat() - late,
         };
         std::iter::successors(Some(next(loc.at)), |b| Some(next(*b))).take_while(|b| *b < loc.at + e.dur.len()).collect()
     }

@@ -1503,3 +1503,38 @@ fn staves_moved_by_hand_take_those_below_along() {
     (0..3).for_each(|_| assert!(doc.undo()));
     assert!(near(gaps(&doc, pages, 0), [a, b]));
 }
+
+#[test]
+fn a_pickup_is_beamed_and_rests_as_the_end_of_a_measure() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 3, TimeSig::new(6, 8), Key::new(0)));
+    let mut e = Engraver::default();
+    let mut beams = |doc: &Document| {
+        let layout = e.layout(doc, &full(doc), Flow::Continuous);
+        let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+        // How many notes there are under each beam, and 1 for each flag, from left to right.
+        let glyphs = |some: [char; 2]| scene.items.iter().filter(move |i| matches!(i.shape, Shape::Glyph { ch, .. } if some.contains(&ch)));
+        let heads: Vec<f32> = glyphs(['\u{E0A4}'; 2]).map(|i| (bounds(i).min.x + bounds(i).max.x) / 2.0).collect();
+        let quads = scene.items.iter().filter(|i| matches!(i.shape, Shape::Quad(_))).map(bounds).filter(|b| b.max.x - b.min.x > 1.0 && b.max.y - b.min.y > 0.4);
+        let mut under: Vec<(f32, usize)> = quads.map(|b| (b.min.x, heads.iter().filter(|x| (b.min.x - 1.0..b.max.x + 1.0).contains(x)).count())).collect();
+        under.extend(glyphs(['\u{E240}', '\u{E241}']).map(|i| (bounds(i).min.x, 1)));
+        under.sort_by(|a, b| a.0.total_cmp(&b.0));
+        under.into_iter().map(|u| u.1).collect::<Vec<_>>()
+    };
+    let at = |measure, n| Loc { staff: StaffId { part: 0, staff: 0 }, measure, voice: 0, at: Frac::new(n, 8) };
+    let eighths = |doc: &mut Document, n: i64| doc.edit(|t| (0..n).for_each(|i| { t.enter(at(0, i), Dur::new(Base::Eighth), &["C5".parse().unwrap()]); }));
+    // Four eighths before the barline are one and three.
+    doc.edit(|t| t.set_length(0, Frac::new(4, 8)));
+    eighths(&mut doc, 4);
+    assert_eq!(beams(&doc), [1, 3]);
+    // The same in a measure that is whole are three and one.
+    doc.undo();
+    doc.undo();
+    eighths(&mut doc, 4);
+    assert_eq!(beams(&doc), [3, 1]);
+    doc.undo();
+
+    // A pickup of five has two of the first beat, and all of the second.
+    doc.edit(|t| t.set_length(0, Frac::new(5, 8)));
+    eighths(&mut doc, 5);
+    assert_eq!(beams(&doc), [2, 3]);
+}

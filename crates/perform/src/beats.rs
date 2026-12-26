@@ -25,8 +25,7 @@ pub struct Beat {
 pub(crate) type Meter = (TimeSig, Frac);
 
 pub(crate) fn meters(score: &Score) -> Vec<Meter> {
-    let late = |m: usize, i: &MeasureInfo| if score.is_counted(m) { Frac::ZERO } else { i.time.len() - i.len() };
-    score.measures.iter().enumerate().map(|(m, i)| (i.time, late(m, i))).collect()
+    score.measures.iter().enumerate().map(|(m, i)| (i.time, score.late(m))).collect()
 }
 
 /// Beats in a stretch of a time signature that may be longer than one measure.
