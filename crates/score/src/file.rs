@@ -8,8 +8,8 @@ const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
 /// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing;
 /// 7 added clef changes inside a measure; 8 added lyrics, and notes
-/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols.
-const VERSION: u32 = 12;
+/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`.
+const VERSION: u32 = 13;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -124,7 +124,7 @@ impl Score {
             if m.actual.is_some_and(|a| a <= Frac::ZERO || !a.is_dyadic()) {
                 return Err(format!("measure {} has an impossible length", i + 1));
             }
-            if m.tempo.as_ref().is_some_and(|t| !(t.quarters > 0.0 && t.quarters <= 1000.0)) {
+            if !m.check_paces() {
                 return Err(format!("measure {} has an impossible tempo", i + 1));
             }
             if m.repeat_end.is_some_and(|n| !(2..=MOST_TIMES).contains(&n)) {

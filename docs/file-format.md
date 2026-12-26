@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 12,
+  "version": 13,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -40,7 +40,7 @@ events, and note values below `1/64`. Version 9 added `changes` to a part. Versi
 staff's `directions`, and `n`, `pppp`, `ffff`, `sfp`, `sffz`, `fz`, `rf` and `rfz`, `phrase_start` and `phrase_end`,
 and `mix` to a part. Version 11 allows more than two `voices`; it leaves out empty ones at the end, where older files always
 have two. Version 12 added
-`chord` to `directions`. Older files are valid version 12 files.
+`chord` to `directions`. Version 13 added `tempos` to `measures`. Older files are valid version 13 files.
 
 `style`, beside `header`, says how the score looks. Its only field is `hide_empty`: when true, printed pages leave out
 instruments that rest for a whole system, but for the first system. It changes no music, so it needed no new version:
@@ -61,7 +61,8 @@ readers that don't know it may ignore it.
 | `time` | `beats` over `unit`. Repeated in every measure; shown where it changes. |
 | `key` | Sounding key as a count of sharps, negative for flats, from -7 to 7. |
 | `actual` | Real length as a fraction of a whole note, such as `"1/4"`, when it differs from `time`, as in a pickup. |
-| `tempo` | `text`, and `quarters` per minute. |
+| `tempo` | `text`, and `quarters` per minute, from the start of the measure. |
+| `tempos` | What else is said about the speed, in order of `at`, the time since the start of the measure. Each has one of: `mark`, a new tempo later in the measure, with the same fields as `tempo`; `back`, words such as `"a tempo"` that bring back the last tempo marked; or `gradual`. |
 | `rehearsal` | Rehearsal mark text. |
 | `barline` | Right-hand barline: `single` (default), `double` or `final`. A repeat sign takes its place. |
 | `repeat_start` | A repeat goes back to the start of this measure. |
@@ -70,6 +71,10 @@ readers that don't know it may ignore it.
 | `segno`, `coda` | The sign stands at the start of this measure. |
 | `to_coda`, `fine` | The words stand at the end of this measure. |
 | `jump` | At the end of this measure, go back `to` the `start` or the `segno`, and play `until` the `end`, `fine` or `coda`. |
+
+A `gradual` change of speed has its `text`, such as `"rit."`, whether it is `faster`, its `len`, which can go past the end of the
+measure, and optionally `to`, the speed reached as a fraction of the one before. Without `to` it reaches the tempo marked where it
+ends, or else is moderate. The speed reached stays until something else is said, which also ends it early.
 
 A repeat with no `repeat_start` goes back to the end of the repeat before it, or to the beginning. After a jump, repeats are not
 taken again and only the last ending is played. Each jump is made once. `until: coda` leaves at `to_coda` for the next `coda`.

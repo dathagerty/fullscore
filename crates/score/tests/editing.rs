@@ -243,7 +243,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":12"#, r#""version":13"#),
+        (r#""version":13"#, r#""version":14"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -382,7 +382,7 @@ fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
     for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#, r#""version":8"#, r#""version":9"#] {
-        let old = new.replacen(r#""version":12"#, version, 1);
+        let old = new.replacen(r#""version":13"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -626,7 +626,7 @@ fn files_from_when_there_were_two_voices_open() {
     assert_eq!(text.matches(one).count(), 1);
     // They always held both.
     let end = text.find("]]").expect("the end of the voices");
-    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":12"#, r#""version":9"#);
+    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":13"#, r#""version":9"#);
     assert_eq!(from_json(&old).unwrap(), *doc.score());
 }
 
@@ -1173,4 +1173,49 @@ fn chord_symbols_are_transposed_with_the_notes() {
     // Never with two sharps or flats.
     let g: Harmony = "G#7".parse().unwrap();
     assert_eq!(g.transpose(Interval { diatonic: 0, chromatic: 1 }).to_string(), "A7");
+}
+
+#[test]
+fn changes_of_tempo_keep_their_moment_when_barlines_move() {
+    let mut doc = with_kit("snare-drum");
+    let mark = |q| Pace::Mark(Tempo { text: "Presto".into(), quarters: q });
+    let rit = Pace::Gradual(Gradual { text: "rit.".into(), faster: false, len: Frac::new(5, 4), to: None });
+    doc.edit(|t| {
+        t.set_info(0, |i| i.set_pace(Frac::new(1, 2), rit.clone()));
+        t.set_info(0, |i| i.set_pace(Frac::ZERO, mark(100.0)));
+        // One speed at a time.
+        t.set_info(1, |i| i.set_pace(Frac::new(3, 4), Pace::Back("a tempo".into())));
+        t.set_info(1, |i| i.set_pace(Frac::new(3, 4), mark(150.0)));
+    });
+    let all = |d: &Document| {
+        let mut start = Frac::ZERO;
+        let mut out = Vec::new();
+        for i in &d.score().measures {
+            out.extend(i.paces().into_iter().map(|t| (start + t.at, t.kind)));
+            start += i.len();
+        }
+        out
+    };
+    let before = all(&doc);
+    assert_eq!(before, [(Frac::ZERO, mark(100.0)), (Frac::new(1, 2), rit), (Frac::new(7, 4), mark(150.0))]);
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+    doc.edit(|t| assert!(t.set_time(0, TimeSig::new(3, 4))));
+    assert_eq!(all(&doc), before);
+    doc.score().check().unwrap();
+    // A measure put in the middle of it makes it longer.
+    doc.edit(|t| t.insert_measures(1, 1));
+    let Pace::Gradual(g) = &all(&doc)[1].1 else { panic!() };
+    assert_eq!(g.len, Frac::new(2, 1));
+}
+
+#[test]
+fn words_about_the_speed_are_understood() {
+    use PaceWords::*;
+    for (text, means) in [
+        ("rit.", Some(Slower)), ("poco rall.", Some(Slower)), ("Ritardando", Some(Slower)), ("molto accel.", Some(Faster)),
+        ("stringendo", Some(Faster)), ("a tempo", Some(Back)), ("ritmico", None), ("strings", None), ("cresc.", None),
+        ("wait for the soloist to finish the rit. here", None), ("", None),
+    ] {
+        assert_eq!(pace_words(text), means, "{text}");
+    }
 }

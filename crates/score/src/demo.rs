@@ -98,6 +98,8 @@ pub fn demo() -> Score {
     s.measures[7].barline = Barline::Double;
     s.measures[0].tempo = Some(Tempo { text: "Maestoso".into(), quarters: 92.0 });
     s.measures[8].tempo = Some(Tempo { text: "Tranquillo".into(), quarters: 66.0 });
+    let rit = Gradual { text: "poco rit.".into(), faster: false, len: Frac::new(2, 1), to: None };
+    s.measures[6].set_pace(Frac::ZERO, Pace::Gradual(rit));
     s.measures[4].rehearsal = Some("A".into());
     for &(part, staff, from, text) in MUSIC {
         for (i, bar) in text.split('|').enumerate() {

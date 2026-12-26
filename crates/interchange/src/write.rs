@@ -84,7 +84,9 @@ pub fn to_musicxml(s: &Score) -> String {
     // Marks off a very fine grid are nudged onto it.
     let grid = |a, b| Some(lcm(a, b)).filter(|n| *n <= 1 << 24).unwrap_or(a);
     let whole = events.chain(s.measures.iter().map(|m| m.len().den())).fold(4, lcm);
-    let whole = marks.chain(ends).chain(clefs).fold(whole, grid);
+    let tempos = s.measures.iter().flat_map(|m| &m.tempos).map(|t| t.at.den());
+    let over = (0..s.measures.len()).flat_map(|m| s.paces_ending_in(m)).map(Frac::den);
+    let whole = marks.chain(ends).chain(clefs).chain(tempos).chain(over).fold(whole, grid);
     for (i, p) in s.parts.iter().enumerate() {
         x.open(&format!("part id=\"P{}\"", i + 1));
         for m in 0..s.measures.len() {
@@ -322,7 +324,7 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, hairpins: &[H
         x.close("attributes");
     }
     if part == 0 {
-        directions(info, x);
+        directions(s, m, units, x);
     }
     if let Some(i) = change {
         let which = p.instruments().iter().position(|o| *o == i).unwrap_or(0);
@@ -452,7 +454,8 @@ fn jumps(info: &MeasureInfo, x: &mut Xml) {
     }
 }
 
-fn directions(info: &MeasureInfo, x: &mut Xml) {
+fn directions(s: &Score, m: usize, units: impl Fn(Frac) -> i64, x: &mut Xml) {
+    let info = &s.measures[m];
     if info.segno {
         sign("<segno/>", "segno=\"segno\"", x);
     }
@@ -466,23 +469,49 @@ fn directions(info: &MeasureInfo, x: &mut Xml) {
         x.close("direction-type");
         x.close("direction");
     }
-    if let Some(t) = &info.tempo {
+    for t in info.paces() {
+        let offset = |x: &mut Xml| if !t.at.is_zero() { x.text("offset", units(t.at)) };
         x.open("direction placement=\"above\"");
-        if !t.text.is_empty() {
-            x.open("direction-type");
-            x.text("words", &t.text);
-            x.close("direction-type");
+        match &t.kind {
+            Pace::Mark(t) => {
+                if !t.text.is_empty() {
+                    x.open("direction-type");
+                    x.text("words", &t.text);
+                    x.close("direction-type");
+                }
+                x.open("direction-type");
+                x.open("metronome");
+                x.text("beat-unit", "quarter");
+                x.text("per-minute", t.quarters);
+                x.close("metronome");
+                x.close("direction-type");
+                offset(x);
+                x.line(&format!("<sound tempo=\"{}\"/>", t.quarters));
+            }
+            Pace::Back(text) => {
+                x.line(&format!("<direction-type><words font-style=\"italic\">{}</words></direction-type>", escape(text)));
+                offset(x);
+            }
+            Pace::Gradual(g) => {
+                x.line(&format!("<direction-type><words font-style=\"italic\">{}</words></direction-type>", escape(&g.text)));
+                x.line(&format!("<direction-type><dashes type=\"start\" number=\"{SPEED}\"/></direction-type>"));
+                offset(x);
+            }
         }
-        x.open("direction-type");
-        x.open("metronome");
-        x.text("beat-unit", "quarter");
-        x.text("per-minute", t.quarters);
-        x.close("metronome");
-        x.close("direction-type");
-        x.line(&format!("<sound tempo=\"{}\"/>", t.quarters));
+        x.close("direction");
+    }
+    for at in s.paces_ending_in(m) {
+        x.open("direction placement=\"above\"");
+        x.line(&format!("<direction-type><dashes type=\"stop\" number=\"{SPEED}\"/></direction-type>"));
+        if !at.is_zero() {
+            x.text("offset", units(at));
+        }
         x.close("direction");
     }
 }
+
+/// The number of dashes that go with words about the speed, as those of others count from one.
+const SPEED: u8 = 9;
 
 /// Whether an event is at the start or end of a tuplet.
 struct Edge {

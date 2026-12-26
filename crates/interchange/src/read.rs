@@ -174,6 +174,8 @@ struct Marks {
     dynamics: Vec<Loud>,
     /// Hairpins begun and not ended, with the file's number for each, latest last.
     wedges: Vec<(String, (usize, Frac, usize, Hairpin))>,
+    /// Dashes after words about the speed, not ended yet: the file's number, and where they start.
+    dashes: Vec<(String, Moment)>,
     /// Where the last note under a trill ends, in each voice of a staff.
     trilled: HashMap<(usize, String), Option<Moment>>,
 }
@@ -258,12 +260,14 @@ struct Reader<'a> {
     signs: Signs,
     /// By part and measure, how to read notes without pitch where a player has drums.
     kits: Vec<Vec<Option<Rc<Sounds>>>>,
+    /// Gradual changes of speed that the file doesn't say the end of.
+    endless: Vec<Moment>,
 }
 
 impl<'a> Reader<'a> {
     fn new(root: Node<'a, 'a>) -> Self {
         let parts = all(root, "part").map(|p| all(p, "measure").collect()).collect();
-        Reader { root, parts, lost: BTreeMap::new(), signs: Signs::default(), kits: Vec::new() }
+        Reader { root, parts, lost: BTreeMap::new(), signs: Signs::default(), kits: Vec::new(), endless: Vec::new() }
     }
 
     fn lose(&mut self, what: &'static str) {
@@ -285,6 +289,7 @@ impl<'a> Reader<'a> {
             self.part(i, &mut score)?;
             self.signs.end_part(&mut score);
         }
+        self.end_paces(&mut score);
         if self.signs.settle(&mut score) {
             self.lose("where to stop after a D.C. or D.S., as no Fine or coda is marked");
         }
@@ -1102,6 +1107,7 @@ impl<'a> Reader<'a> {
         let mut italic = false;
         let mut words = Vec::new();
         let mut quarters = None;
+        let mut dashes = None;
         let mut coda = false;
         for d in all(n, "direction-type").flat_map(|t| t.children()).filter(Node::is_element) {
             match d.tag_name().name() {
@@ -1146,9 +1152,27 @@ impl<'a> Reader<'a> {
                 "octave-shift" if d.attribute("type") != Some("stop") => self.lose("octave lines (the notes are at true pitch)"),
                 "segno" => self.signs.segno(moment, m, score),
                 "coda" => coda = true,
+                "dashes" => {
+                    let key = d.attribute("number").unwrap_or("1").to_string();
+                    match (d.attribute("type"), marks.dashes.iter().position(|o| o.0 == key)) {
+                        (Some("start"), _) => dashes = Some(key),
+                        (Some("stop"), Some(i)) => {
+                            let (m0, at0) = marks.dashes.remove(i).1;
+                            let len = tidy(score.between((m0, at0), (m, moment)));
+                            for t in score.measures[m0].tempos.iter_mut().filter(|t| t.at == at0 && len > Frac::ZERO) {
+                                if let Pace::Gradual(g) = &mut t.kind {
+                                    g.len = len;
+                                    self.endless.retain(|e| *e != (m0, at0));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 _ => {}
             }
         }
+        let shown = quarters.is_some();
         let quarters = quarters.or_else(|| child(n, "sound")?.attribute("tempo")?.parse().ok());
         let quarters = quarters.filter(|q| *q > 0.0 && *q <= 1000.0);
         words.retain(|w| !w.is_empty());
@@ -1161,16 +1185,27 @@ impl<'a> Reader<'a> {
             }
             words.clear();
         }
+        let sentence = words.join(" ");
+        let way = pace_words(&sentence).filter(|_| !shown);
+        if let Some(way) = way.filter(|w| *w != PaceWords::Back || quarters.is_none()) {
+            let moment = self.pace((m, moment), way, sentence, score);
+            marks.dashes.extend(dashes.zip(moment));
+            return;
+        }
         match quarters {
-            Some(quarters) if at.is_zero() || score.measures[m].tempo.is_none() => {
-                if !at.is_zero() {
-                    self.lose("tempo changes inside a measure, moved to its start");
-                }
-                let tempo = Tempo { text: words.join(" "), quarters };
+            Some(quarters) if moment.is_zero() || shown || !words.is_empty() => {
+                let (m, moment) = if moment < score.measures[m].len() || m + 1 == score.measures.len() { (m, moment) } else { (m + 1, Frac::ZERO) };
                 let info = &mut score.measures[m];
-                info.tempo = info.tempo.take().or(Some(tempo));
+                // Often each part has it.
+                let tempo = Pace::Mark(Tempo { text: sentence, quarters });
+                if moment < info.len() && !info.paces().iter().any(|t| t.kind.slot() == 0 && (t.at == moment || t.kind == tempo)) {
+                    info.set_pace(moment, tempo);
+                }
             }
-            Some(_) => self.lose("tempo changes inside a measure"),
+            Some(quarters) if m == 0 && score.measures[0].tempo.is_none() => {
+                score.measures[0].tempo = Some(Tempo { text: String::new(), quarters });
+            }
+            Some(_) => self.lose("tempo changes inside a measure that aren't shown"),
             None if words.is_empty() => {}
             None => {
                 let below = match n.attribute("placement") {
@@ -1180,6 +1215,46 @@ impl<'a> Reader<'a> {
                 let words = words.join(" ");
                 let kind = if below { DirectionKind::Expression(words) } else { DirectionKind::Technique(words) };
                 self.mark((m, moment), StaffId { part, staff }, kind, score);
+            }
+        }
+    }
+
+    /// Puts a gradual change of speed, or the end of it, where it is for everyone, and says where
+    /// if it is a gradual one.
+    fn pace(&mut self, (m, at): Moment, way: PaceWords, text: String, score: &mut Score) -> Option<Moment> {
+        let (m, at) = if at < score.measures[m].len() { (m, at) } else { (m + 1, Frac::ZERO) };
+        let info = score.measures.get_mut(m)?;
+        let kind = match way {
+            PaceWords::Back => Pace::Back(text),
+            way => Pace::Gradual(Gradual { text, faster: way == PaceWords::Faster, len: info.len() - at, to: None }),
+        };
+        // Often each part has it.
+        let slot = kind.slot();
+        if info.paces().iter().any(|t| t.kind.slot() == slot && (t.at == at || std::mem::discriminant(&t.kind) == std::mem::discriminant(&kind))) {
+            return None;
+        }
+        info.set_pace(at, kind);
+        if slot == 1 {
+            self.endless.push((m, at));
+        }
+        (slot == 1).then_some((m, at))
+    }
+
+    /// Gradual changes with no end given last until something else is said about the speed, if
+    /// that is soon, or else until the end of the measure.
+    fn end_paces(&mut self, score: &mut Score) {
+        for (m, at) in std::mem::take(&mut self.endless) {
+            let near = m..(m + 5).min(score.measures.len());
+            let next = near.clone().find_map(|n| {
+                let mut there = score.measures[n].paces().into_iter().map(|t| t.at);
+                there.find(|x| (n, *x) > (m, at)).map(|x| (n, x))
+            });
+            let Some(next) = next else { continue };
+            let len = score.between((m, at), next);
+            for t in score.measures[m].tempos.iter_mut().filter(|t| t.at == at) {
+                if let Pace::Gradual(g) = &mut t.kind {
+                    g.len = len;
+                }
             }
         }
     }

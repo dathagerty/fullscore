@@ -924,9 +924,21 @@ impl Tx<'_> {
         }
     }
 
-    /// Changes the length of every hairpin that runs over the barline before a measure, given how
-    /// much of it lies after.
+    /// Changes the length of every hairpin and gradual change of tempo that runs over the barline
+    /// before a measure, given how much of it lies after.
     fn resize_hairpins_across(&mut self, measure: usize, change: impl Fn(Frac) -> Frac) {
+        for m in 0..measure.min(self.score.measures.len()) {
+            let mut info = self.score.measures[m].clone();
+            for t in &mut info.tempos {
+                let before = self.score.between((m, t.at), (measure, Frac::ZERO));
+                if let Pace::Gradual(g) = &mut t.kind
+                    && g.len > before
+                {
+                    g.len += change(g.len - before);
+                }
+            }
+            self.apply(Op::Info { measure: m, info });
+        }
         for staff in self.score.staff_ids().collect::<Vec<_>>() {
             for m in 0..measure.min(self.score.measures.len()) {
                 let mut all = self.score.staff_measure(staff, m).directions.clone();
@@ -1091,7 +1103,6 @@ impl Tx<'_> {
             let first = (bars(start).num() / bars(start).den()) as usize;
             let last = ((bars(stop).num() - 1) / bars(stop).den()) as usize;
             let i = &mut infos[first.min(count - 1)];
-            i.tempo = i.tempo.take().or_else(|| old.tempo.clone());
             i.rehearsal = i.rehearsal.take().or_else(|| old.rehearsal.clone());
             i.repeat_start |= old.repeat_start;
             i.segno |= old.segno;
@@ -1106,6 +1117,11 @@ impl Tx<'_> {
                 if i.ending.is_empty() {
                     i.ending = old.ending.clone();
                 }
+            }
+            for t in old.paces() {
+                let now = start + t.at;
+                let bar = now.floor_to(time.len());
+                infos[(bar / time.len()).num() as usize].set_pace(now - bar, t.kind);
             }
             start = stop;
         }

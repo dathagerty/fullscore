@@ -462,6 +462,51 @@ fn a_spread_chord_is_heard_from_one_end_and_a_breath_makes_room() {
 }
 
 #[test]
+fn the_speed_changes_bit_by_bit_and_comes_back() {
+    let mut doc = blank(&["violin"], 6);
+    let gradual = |faster, len, to| Pace::Gradual(Gradual { text: "rit.".into(), faster, len, to });
+    doc.edit(|t| {
+        t.set_info(1, |i| i.set_pace(f(1, 2), gradual(false, f(1, 1), Some(0.5))));
+        t.set_info(3, |i| i.set_pace(f(1, 4), Pace::Back("a tempo".into())));
+    });
+    let clock = Performance::new(doc.score()).clock;
+    // Until then a quarter note lasts a second.
+    assert!(close(clock.seconds_at(1, f(1, 2)), 6.0));
+    let speeds: Vec<(f64, f64)> = clock.speeds().map(|(at, s)| (at, 240.0 / s)).collect();
+    let at = |place: f64| speeds.iter().rfind(|s| s.0 <= place).unwrap().1;
+    assert!(speeds.iter().filter(|s| (1.5..2.5).contains(&s.0)).is_sorted_by(|a, b| a.1 > b.1));
+    assert!((at(2.0) - 45.0).abs() < 1.0, "halfway there");
+    assert!(close(at(2.5), 30.0) && close(at(3.2), 30.0), "it stays slow");
+    assert!(close(at(3.25), 60.0));
+    // Into a new tempo there is no jump, unless that is the other way.
+    let into = |quarters| {
+        let mut doc = blank(&["violin"], 3);
+        doc.edit(|t| {
+            t.set_info(1, |i| i.set_pace(Frac::ZERO, gradual(true, f(1, 1), None)));
+            t.set_info(2, |i| i.tempo = Some(Tempo { text: "Presto".into(), quarters }));
+        });
+        let clock = Performance::new(doc.score()).clock;
+        clock.speeds().filter(|s| s.0 < 2.0).last().map(|s| 240.0 / s.1).unwrap()
+    };
+    assert!((into(160.0) - 160.0).abs() < 4.0);
+    assert!((into(40.0) - 60.0 * f64::from(perform::FASTER)).abs() < 1.0);
+}
+
+#[test]
+fn a_repeat_starts_again_at_its_own_speed_after_slowing_down() {
+    let mut doc = blank(&["violin"], 3);
+    doc.edit(|t| {
+        t.set_info(1, |i| i.set_pace(f(1, 2), Pace::Gradual(Gradual { text: "rit.".into(), faster: false, len: f(1, 2), to: Some(0.5) })));
+        t.set_info(1, |i| i.repeat_end = Some(2));
+        t.set_info(2, |i| i.set_pace(Frac::ZERO, Pace::Back("a tempo".into())));
+    });
+    let c = Performance::new(doc.score()).clock;
+    let lasts = |m| c.seconds_at(m + 1, Frac::ZERO) - c.seconds_at(m, Frac::ZERO);
+    assert!(close(lasts(0), 4.0) && lasts(1) > 4.5);
+    assert!(close(lasts(2), 4.0) && close(lasts(3), lasts(1)) && close(lasts(4), 4.0));
+}
+
+#[test]
 fn a_note_by_itself_is_played_as_it_would_be_there() {
     let mut doc = blank(&["violin", "violin", "double-bass", "percussion"], 2);
     mark(&mut doc, 1, 1, f(1, 4), words("pizz."));

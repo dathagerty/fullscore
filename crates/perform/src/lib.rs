@@ -6,7 +6,7 @@ mod level;
 mod manner;
 mod unfold;
 
-pub use clock::Clock;
+pub use clock::{Clock, FASTER, SLOWER};
 pub use level::Curve;
 pub use manner::Manner;
 pub use unfold::Unfolded;

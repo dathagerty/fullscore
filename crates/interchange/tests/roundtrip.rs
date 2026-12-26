@@ -949,3 +949,53 @@ fn drums_and_bells_are_told_apart_without_being_named() {
     let staff = StaffId { part: 0, staff: 0 };
     assert_eq!([0, 2, 4].map(|m| i.score.clef_at(staff, m)), [Clef::Percussion, Clef::Treble, Clef::Percussion]);
 }
+
+#[test]
+fn changes_of_tempo_survive_the_trip() {
+    let i = ["flute", "violin"].map(|i| instrument(i).unwrap()).to_vec();
+    let mut doc = Document::new(Score::new("", i, 8, TimeSig::new(3, 4), Key::new(0)));
+    let f = Frac::new;
+    let gradual = |text: &str, faster, len| Pace::Gradual(Gradual { text: text.into(), faster, len, to: None });
+    let mark = |text: &str, quarters| Pace::Mark(Tempo { text: text.into(), quarters });
+    let all = [
+        (0, f(0, 1), mark("Andante", 72.0)),
+        (0, f(1, 4), gradual("poco accel.", true, f(1, 2))),
+        (1, f(1, 2), mark("", 90.0)),
+        (2, f(1, 8), gradual("rit.", false, f(3, 2))),
+        (4, f(0, 1), Pace::Back("a tempo".into())),
+        (4, f(0, 1), gradual("string.", true, f(9, 4))),
+        (7, f(0, 1), mark("Presto", 168.0)),
+        (7, f(2, 4), gradual("rall.", false, f(1, 4))),
+    ];
+    doc.edit(|t| all.iter().for_each(|(m, at, p)| t.set_info(*m, |i| i.set_pace(*at, p.clone()))));
+    let i = back(doc.score());
+    assert_eq!(i.lost, Vec::<String>::new());
+    assert_eq!(i.score.measures, doc.score().measures);
+    assert_eq!(i.score.parts, doc.score().parts);
+}
+
+#[test]
+fn words_about_the_speed_are_for_everyone_and_last_until_the_next() {
+    let words = |w: &str, more: &str| format!("<direction><direction-type><words>{w}</words></direction-type>{more}</direction>");
+    let half = |s: &str| note(s, 4, "half", "");
+    let measures = [
+        START.to_string() + &half("C") + &words("rit.", "<sound tempo=\"60\"/>") + &half("D"),
+        half("C") + &words("a tempo", "") + &half("D"),
+        half("C") + &words("accel.", "") + &half("D"),
+        half("C") + "<direction><sound tempo=\"99\"/></direction>" + &half("D"),
+    ];
+    let measures: String = measures.iter().enumerate().map(|(i, m)| format!("<measure number=\"{}\">{m}</measure>", i + 1)).collect();
+    // Both parts have the words.
+    let x = doc(&measures).replace("</part-list>", "<score-part id=\"P2\"><part-name>Oboe</part-name></score-part></part-list>")
+        .replace("</score-partwise>", &format!("<part id=\"P2\">{measures}</part></score-partwise>"));
+    let i = from_musicxml(x.as_bytes()).unwrap();
+    assert_eq!(i.lost, ["tempo changes inside a measure that aren't shown (2)"]);
+    let middle = Frac::new(1, 2);
+    let gradual = |text: &str, faster, len| Pace::Gradual(Gradual { text: text.into(), faster, len, to: None });
+    let got: Vec<Vec<TempoChange>> = i.score.measures.iter().map(MeasureInfo::paces).collect();
+    assert_eq!(got[0], [TempoChange { at: middle, kind: gradual("rit.", false, Frac::new(1, 1)) }]);
+    assert_eq!(got[1], [TempoChange { at: middle, kind: Pace::Back("a tempo".into()) }]);
+    assert_eq!(got[2], [TempoChange { at: middle, kind: gradual("accel.", true, middle) }]);
+    assert!(got[3].is_empty());
+    assert!(i.score.parts.iter().flat_map(|p| &p.staves[0].measures).all(|m| m.directions.is_empty()));
+}

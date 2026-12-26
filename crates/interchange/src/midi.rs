@@ -138,8 +138,14 @@ fn conductor(score: &Score, what: &Performance, starts: &[Frac], ticks: impl Fn(
         if key.replace(info.key) != Some(info.key) {
             lane.meta(at, 0x59, &[info.key.fifths.clamp(-7, 7) as u8, 0]);
         }
-        if let Some(t) = info.tempo.as_ref().filter(|t| !t.text.is_empty()) {
-            lane.text(at, 0x01, &t.text);
+        for t in info.paces() {
+            let text = match &t.kind {
+                Pace::Mark(t) => &t.text,
+                Pace::Back(text) | Pace::Gradual(Gradual { text, .. }) => text,
+            };
+            if !text.is_empty() {
+                lane.text(ticks((starts[m] + t.at).to_f64()), 0x01, text);
+            }
         }
         if let Some(r) = &info.rehearsal {
             lane.text(at, 0x06, r);

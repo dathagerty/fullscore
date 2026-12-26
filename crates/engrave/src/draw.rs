@@ -2,7 +2,7 @@
 
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::{Flow, Layout, NAME_SIZE, System, Unit};
-use crate::marks::{Above, HOOK, Mark, Ornate, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height};
+use crate::marks::{DASH, SPEED, Above, HOOK, Mark, Ornate, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height};
 use crate::measure::{Beam, CHORD, CLEF_CHANGE, Chord, SUNG, Spread, StaffEng, self};
 use crate::scene::{Elem, MUSIC, Pt, Rect, Scene, Shape, pt};
 use crate::smufl::*;
@@ -108,8 +108,7 @@ impl Layout {
                 out.music(f.glyph, s.x[s.x.len() - 1] + f.x, y + f.y, f.scale, None);
             }
         }
-        // Wide enough for the longest words to show while any of them might.
-        for o in s.marks.over.iter().filter(|o| o.x >= clip.min.x - 80.0 && o.x <= clip.max.x + 2.0) {
+        for o in s.marks.over.iter().filter(|o| o.x + o.what.width() >= clip.min.x - 2.0 && o.x <= clip.max.x + 2.0) {
             self.over(s, o, out);
         }
         self.stretching(s, clip, out);
@@ -318,6 +317,15 @@ impl Layout {
             Above::Tempo(t, mark) => {
                 out.text(Face::Bold, t, x, y, 2.6, 0.0);
                 out.text(Face::Roman, mark, x + text_width(Face::Bold, t, 2.6) + 0.8, y, 2.1, 0.0);
+            }
+            Above::Gradual(t, width) => {
+                out.text(Face::Italic, t, x, y, SPEED, 0.0);
+                let from = if t.is_empty() { x } else { x + text_width(Face::Italic, t, SPEED) + 0.7 };
+                let count = ((x + width - from + DASH) / (DASH * 2.0)).floor().max(0.0) as usize;
+                for i in 0..count {
+                    let a = from + i as f32 * DASH * 2.0;
+                    out.line(pt(a, y - 0.5), pt(a + DASH, y - 0.5), HAIRPIN);
+                }
             }
             Above::Jump(t, coda) => {
                 out.text(Face::Italic, t, x, y, 2.4, 0.0);

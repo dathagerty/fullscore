@@ -1,3 +1,4 @@
+use crate::clock::Speeds;
 use score::*;
 
 /// A score written out in the order it is played, so that nothing after needs to know of repeats.
@@ -11,24 +12,22 @@ pub struct Unfolded {
 impl Unfolded {
     pub fn new(score: &Score) -> Unfolded {
         let order = score.playing_order();
-        let mut tempo = None;
-        let mut entering: Vec<Option<&Tempo>> = vec![None; score.measures.len()];
-        let mut seen = vec![false; score.measures.len()];
-        let measures = order.iter().enumerate().map(|(i, &m)| {
+        let mut measures: Vec<MeasureInfo> = Vec::with_capacity(order.len());
+        let mut first: Vec<Option<usize>> = vec![None; score.measures.len()];
+        for (i, &m) in order.iter().enumerate() {
             let mut info = score.measures[m].without_signs();
             // Going back, the speed is what it was there the first time.
-            if i > 0 && m <= order[i - 1] && seen[m] && info.tempo.is_none() && tempo != entering[m] {
-                tempo = entering[m];
-                let quarters = tempo.map_or(crate::clock::USUAL, |t: &Tempo| t.quarters);
-                info.tempo = Some(Tempo { text: String::new(), quarters });
+            if let Some(j) = first[m].filter(|_| m <= order[i - 1] && info.tempo.is_none()) {
+                let (then, now) = (Speeds::new(&measures[..j]), Speeds::new(&measures));
+                if (then.now, then.marked) != (now.now, now.marked) {
+                    info.tempo = Some(Tempo { text: String::new(), quarters: then.now as f32 });
+                    // It stands for what brought the speed back, too.
+                    info.tempos.retain(|t| !(t.at.is_zero() && t.kind.slot() == 0));
+                }
             }
-            if !seen[m] {
-                (seen[m], entering[m]) = (true, tempo);
-            }
-            tempo = score.measures[m].tempo.as_ref().or(tempo);
-            info
-        });
-        let measures = measures.collect();
+            first[m].get_or_insert(i);
+            measures.push(info);
+        }
         let staff = |s: &Staff| Staff { measures: order.iter().map(|m| s.measures[*m].clone()).collect() };
         let part = |p: &Part| {
             let changed = |i: &usize| *i > 0 && p.at(order[*i]) != p.at(order[*i - 1]);

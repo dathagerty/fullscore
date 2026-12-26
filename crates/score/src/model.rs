@@ -1,4 +1,4 @@
-use crate::{Clef, Dur, Frac, Harmony, Instrument, Interval, Key, Pitch, Step};
+use crate::{Clef, Dur, Frac, Harmony, Instrument, Interval, Key, Pace, Pitch, Step, TempoChange};
 use serde::{Deserialize, Serialize};
 
 /// Independent rhythmic layers per staff. Where several are used, stems of the first and third go up.
@@ -77,6 +77,9 @@ pub struct MeasureInfo {
     pub actual: Option<Frac>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tempo: Option<Tempo>,
+    /// Changes of speed later in the measure, and those that take time. In order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tempos: Vec<TempoChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rehearsal: Option<String>,
     /// The right-hand barline, unless a repeat ends there.
@@ -161,6 +164,7 @@ impl MeasureInfo {
             key,
             actual: None,
             tempo: None,
+            tempos: Vec::new(),
             rehearsal: None,
             barline: Barline::Single,
             repeat_start: false,
@@ -177,6 +181,7 @@ impl MeasureInfo {
     pub fn without_signs(&self) -> Self {
         MeasureInfo {
             tempo: self.tempo.clone(),
+            tempos: self.tempos.clone(),
             rehearsal: self.rehearsal.clone(),
             actual: self.actual,
             barline: self.barline,
@@ -917,6 +922,12 @@ impl Score {
             measure += 1;
         }
         (measure, at)
+    }
+    /// The moments in a measure, by its end at the latest, where gradual changes of speed are over.
+    pub fn paces_ending_in(&self, measure: usize) -> Vec<Frac> {
+        let starts = (0..=measure).flat_map(|m| self.measures[m].tempos.iter().map(move |t| (m, t)));
+        let ends = starts.filter_map(|(m, t)| if let Pace::Gradual(g) = &t.kind { Some(self.later((m, t.at), g.len)) } else { None });
+        ends.filter(|e| e.0 == measure).map(|e| e.1).collect()
     }
     /// Time from one moment to a later one.
     pub fn between(&self, from: (usize, Frac), to: (usize, Frac)) -> Frac {

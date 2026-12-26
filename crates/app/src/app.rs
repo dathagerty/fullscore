@@ -15,6 +15,7 @@ use eframe::egui::{
     self, Align, Button, Color32, Layout as Flow, Mesh, Panel, Response, RichText, Role, ScrollArea, Sense, Shape, Ui, WidgetInfo,
     vec2,
 };
+use perform::{FASTER, SLOWER};
 use score::*;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -75,7 +76,9 @@ enum Dialog {
     /// The scores on the shelf, once they are known, and which is about to be deleted.
     Shelf { all: Option<Vec<shelf::Entry>>, deleting: Option<usize> },
     Header(Header),
-    Tempo { measure: usize, text: String, quarters: f32 },
+    Tempo { measure: usize, at: Frac, text: String, quarters: f32 },
+    /// A gradual change of tempo, or the end of it: where, and whether one is there.
+    Pace { measure: usize, at: Frac, len: Frac, text: String, way: PaceWords, to: Option<f32>, old: bool },
     /// Words for the selection: whether they are expression, and what they say.
     Words { expression: bool, text: String },
     /// The chord symbol at a place, as it is read there.
@@ -301,6 +304,8 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         let phone = ui.available_width() < PHONE;
+        // A phone on its side has room for little more.
+        let wide = ui.available_width() >= 800.0;
         ui.horizontal_centered(|ui| {
             ui.menu_button(RichText::new("☰").size(20.0), |ui| self.file_menu(ui)).response.named("Score menu");
             self.play_button(ui);
@@ -309,15 +314,17 @@ impl App {
                 let title = &self.ed.score().header.title;
                 let title = if title.is_empty() { "Untitled" } else { title };
                 ui.add_space(4.0);
-                let max = (ui.available_width() - 640.0).max(60.0);
-                ui.scope(|ui| {
-                    ui.set_max_width(max);
-                    ui.add(egui::Label::new(RichText::new(title).font(theme::title_font(20.0))).truncate());
-                });
+                let max = ui.available_width() - 640.0;
+                if max > 40.0 {
+                    ui.scope(|ui| {
+                        ui.set_max_width(max);
+                        ui.add(egui::Label::new(RichText::new(title).font(theme::title_font(20.0))).truncate());
+                    });
+                }
             }
             ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
                 // Phones pinch instead; there is no room for buttons.
-                if !phone {
+                if wide {
                     if tool(ui, "+", false, true).named("Zoom in").clicked() {
                         self.zoom(ui, 1.25);
                     }
@@ -1058,9 +1065,26 @@ impl App {
         if ui.button("Change instrument…").on_hover_text("As when a flute player takes up the piccolo").clicked() {
             self.dialog = Dialog::Takes(Takes::new(staff.part, from));
         }
-        if ui.button("Tempo…").clicked() {
-            let t = info.tempo.clone().unwrap_or(Tempo { text: String::new(), quarters: 100.0 });
-            self.dialog = Dialog::Tempo { measure: m, text: t.text, quarters: t.quarters };
+        // Where the selection starts, if that is known to the note.
+        let ((tm, tat), end) = self.ed.time_selected().unwrap_or(((m, Frac::ZERO), (m, info.len())));
+        let there: Vec<Pace> = self.ed.score().measures[tm].paces().into_iter().filter(|t| t.at == tat).map(|t| t.kind).collect();
+        if ui.button("Tempo…").on_hover_text("From the selected note on").clicked() {
+            let old = there.iter().find_map(|p| if let Pace::Mark(t) = p { Some(t.clone()) } else { None });
+            let t = old.unwrap_or(Tempo { text: String::new(), quarters: 100.0 });
+            self.dialog = Dialog::Tempo { measure: tm, at: tat, text: t.text, quarters: t.quarters };
+        }
+        if ui.button("Rit., accel., a tempo…").on_hover_text("Over the selected notes").clicked() {
+            let len = self.ed.score().between((tm, tat), end);
+            let (mut text, mut way, mut to, mut old) = ("rit.".to_string(), PaceWords::Slower, None, None);
+            for p in there {
+                match p {
+                    Pace::Back(t) => (text, way, old) = (t, PaceWords::Back, Some(len)),
+                    Pace::Gradual(g) => (text, way, to, old) = (g.text, if g.faster { PaceWords::Faster } else { PaceWords::Slower }, g.to, Some(g.len)),
+                    Pace::Mark(_) => {}
+                }
+            }
+            // One that is there keeps its length.
+            self.dialog = Dialog::Pace { measure: tm, at: tat, len: old.unwrap_or(len), text, way, to, old: old.is_some() };
         }
         let marked = info.rehearsal.is_some();
         if ui.button(if marked { "Remove rehearsal mark" } else { "Add rehearsal mark" }).clicked() {
@@ -1256,6 +1280,7 @@ impl App {
             Dialog::Mixer => "Mixer",
             Dialog::Header(_) => "Title and composer",
             Dialog::Tempo { .. } => "Tempo",
+            Dialog::Pace { .. } => "Change of tempo",
             Dialog::Words { .. } => "Text",
             Dialog::Chord { .. } => "Chord symbol",
             Dialog::Lost(_) => "Some markings were left out",
@@ -1396,7 +1421,7 @@ impl App {
                         }
                     });
                 }
-                Dialog::Tempo { measure, text, quarters } => {
+                Dialog::Tempo { measure, at, text, quarters } => {
                     field(ui, "Marking, such as Allegro", text);
                     ui.horizontal(|ui| {
                         ui.label("♩ =");
@@ -1405,13 +1430,64 @@ impl App {
                     if let Some(ok) = confirm(ui, "Apply") {
                         if ok {
                             let t = Tempo { text: text.trim().into(), quarters: *quarters };
-                            self.ed.edit(|x| x.set_info(*measure, |i| i.tempo = Some(t)));
+                            self.ed.edit(|x| x.set_info(*measure, |i| i.set_pace(*at, Pace::Mark(t))));
                         }
                         open = false;
                     }
-                    let set = self.ed.score().measures[*measure].tempo.is_some();
+                    let set = self.ed.score().measures[*measure].paces().iter().any(|t| t.at == *at && matches!(t.kind, Pace::Mark(_)));
                     if set && ui.button("Remove tempo").clicked() {
-                        self.ed.edit(|x| x.set_info(*measure, |i| i.tempo = None));
+                        self.ed.edit(|x| x.set_info(*measure, |i| i.clear_pace(*at, 0)));
+                        open = false;
+                    }
+                }
+                Dialog::Pace { measure, at, len, text, way, to, old } => {
+                    let most = ctx.content_rect().height() - if *old { 190.0 } else { 150.0 };
+                    ScrollArea::vertical().max_height(most).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for words in ["rit.", "rall.", "allarg.", "accel.", "string.", "a tempo"] {
+                                if ui.selectable_label(text == words, words).clicked() {
+                                    *text = words.into();
+                                    *way = pace_words(words).unwrap_or(*way);
+                                }
+                            }
+                        });
+                        if field(ui, "Words", text).changed() {
+                            *way = pace_words(text).unwrap_or(*way);
+                        }
+                        ui.radio_value(way, PaceWords::Slower, if *old { "Slows down" } else { "Slows down over the selection" });
+                        ui.radio_value(way, PaceWords::Faster, if *old { "Speeds up" } else { "Speeds up over the selection" });
+                        ui.radio_value(way, PaceWords::Back, "Goes back to the last tempo marked");
+                        let usual = if *way == PaceWords::Faster { FASTER } else { SLOWER };
+                        // Always as tall, so that the buttons stay in place.
+                        ui.add_enabled_ui(*way != PaceWords::Back, |ui| ui.horizontal(|ui| {
+                            let mut set = to.is_some();
+                            if ui.checkbox(&mut set, "End at").on_hover_text("Otherwise a tempo mark at the end is reached, or a moderate change is made").changed() {
+                                *to = set.then_some(usual);
+                            }
+                            let mut percent = to.unwrap_or(usual) * 100.0;
+                            let drag = egui::DragValue::new(&mut percent).range(20.0..=400.0).max_decimals(0).suffix("% of the speed");
+                            if ui.add_enabled(set, drag).changed() {
+                                *to = Some(percent / 100.0);
+                            }
+                        }));
+                    });
+                    if let Some(ok) = confirm(ui, "Apply") {
+                        let words = text.trim().to_string();
+                        if ok && !words.is_empty() {
+                            let kind = match way {
+                                PaceWords::Back => Pace::Back(words),
+                                way => Pace::Gradual(Gradual { text: words, faster: *way == PaceWords::Faster, len: *len, to: *to }),
+                            };
+                            // What was there is replaced, whichever it was. A tempo mark stays.
+                            self.ed.edit(|x| x.set_info(*measure, |i| {
+                                i.tempos.retain(|t| t.at != *at || matches!(t.kind, Pace::Mark(_)));
+                                i.set_pace(*at, kind);
+                            }));
+                        }
+                        open = false;
+                    }
+                    if *old && ui.button("Remove").clicked() {
+                        self.ed.edit(|x| x.set_info(*measure, |i| i.tempos.retain(|t| t.at != *at || matches!(t.kind, Pace::Mark(_)))));
                         open = false;
                     }
                 }

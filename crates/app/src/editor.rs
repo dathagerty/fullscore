@@ -1168,6 +1168,12 @@ impl Editor {
         }
     }
 
+    /// From the start of what is selected to its end, on any staff.
+    pub fn time_selected(&self) -> Option<((usize, Frac), (usize, Frac))> {
+        let all = self.stretches();
+        Some((all.iter().map(|s| s.1).min()?, all.iter().map(|s| s.2).max()?))
+    }
+
     /// By staff, the time from the first selected note to the end of the last. Staves with no
     /// notes are left out, unless that leaves nothing.
     fn stretches(&self) -> Vec<Stretch> {

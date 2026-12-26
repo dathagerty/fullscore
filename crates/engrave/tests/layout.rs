@@ -1100,3 +1100,39 @@ fn chord_symbols_stand_on_one_line_with_room_between() {
     let first = scene.items.iter().find(|i| i.direction.is_some_and(|d| (d.measure, d.index) == (0, 0))).unwrap();
     assert!(matches!(first.shape, Shape::Glyph { ch: 'F', .. }));
 }
+
+#[test]
+fn dashes_after_a_change_of_tempo_go_on_to_where_it_ends() {
+    let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap()], 24, TimeSig::new(4, 4), Key::new(0)));
+    let pitch = "C5".parse().unwrap();
+    doc.edit(|t| {
+        for measure in 0..24 {
+            for q in 0..4 {
+                t.enter(Loc { staff: StaffId { part: 0, staff: 0 }, measure, voice: 0, at: Frac::new(q, 4) }, Dur::new(Base::Quarter), &[pitch]);
+            }
+        }
+        let rit = Gradual { text: "rit.".into(), faster: false, len: Frac::new(12, 1), to: None };
+        t.set_info(2, |i| i.set_pace(Frac::new(1, 4), Pace::Gradual(rit)));
+        t.set_info(12, |i| i.set_pace(Frac::new(1, 2), Pace::Back("a tempo".into())));
+    });
+    // Dashes are the thin level lines above the staff.
+    let dashes = |flow: Flow| {
+        let l = Engraver::default().layout(&doc, &full(&doc), flow);
+        let scene = l.draw(doc.score(), Rect::EVERYTHING);
+        let lines = scene.items.iter().filter_map(|i| match i.shape {
+            Shape::Quad([_, a, b, _]) if a.y == b.y && (b.x - a.x - 1.0).abs() < 0.01 && i.elem.is_none() => Some((a, b)),
+            _ => None,
+        });
+        let heads: Vec<Rect> = scene.items.iter().filter(|i| i.elem.is_some() && matches!(i.shape, Shape::Glyph { .. })).map(bounds).collect();
+        (lines.collect::<Vec<_>>(), heads)
+    };
+    let (one, heads) = dashes(Flow::Continuous);
+    let (first, last) = (one[0].0.x, one[one.len() - 1].1.x);
+    // It ends with "a tempo", though it was to last longer.
+    assert!(first > heads[9].min.x && first < heads[11].max.x, "{first}");
+    assert!(last < heads[50].min.x && last > heads[48].min.x, "{last}");
+    let (wrapped, _) = dashes(Flow::Wrapped { width: 90.0 });
+    let mut lines: Vec<i32> = wrapped.iter().map(|d| (d.0.y * 10.0) as i32).collect();
+    lines.dedup();
+    assert!(lines.len() > 1, "on each line of music");
+}

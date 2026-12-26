@@ -24,6 +24,7 @@ mod model;
 mod pitch;
 mod rhythm;
 mod route;
+mod tempo;
 
 pub use chord::{Harmony, Tone};
 pub use demo::demo;
@@ -36,4 +37,5 @@ pub use frac::Frac;
 pub use instrument::{Clef, Family, Instrument, catalog, instrument};
 pub use model::*;
 pub use pitch::{Interval, Key, Pitch, Step};
+pub use tempo::{Gradual, Pace, PaceWords, TempoChange, pace_words};
 pub use rhythm::{Base, Dur, Tuplet, beat_len, decompose, tuplet_groups};

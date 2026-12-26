@@ -146,6 +146,8 @@ fn condense(score: &Score, staves: &[StaffId], condense: bool) -> Vec<Range<usiz
                 && a.key == b.key
                 && a.len() == b.len()
                 && b.tempo.is_none()
+                && a.tempos.is_empty()
+                && b.tempos.is_empty()
                 && b.rehearsal.is_none()
                 && a.barline == Barline::Single
                 && !(a.repeat_end.is_some() || a.to_coda || a.fine || a.jump.is_some())

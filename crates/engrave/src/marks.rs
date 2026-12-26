@@ -119,26 +119,39 @@ pub enum Above {
     Rehearsal(String),
     /// Words in bold, and a metronome mark.
     Tempo(String, String),
+    /// Words in italics about the speed, and how wide they are with the dashes after them.
+    Gradual(String, f32),
     /// Words in italics, with a small coda sign after them or without.
     Jump(String, bool),
 }
 
 pub const SIGN: f32 = 0.8;
 pub const SMALL_SIGN: f32 = 0.55;
-/// Height of a second line of words above a system, where they would run into each other.
-const LINE_ABOVE: f32 = 3.0;
+/// Height of each further line of words above a system, where they would run into each other.
+const LINE_ABOVE: f32 = 3.6;
 
 impl Above {
-    fn width(&self) -> f32 {
+    pub fn width(&self) -> f32 {
         let sign = |c, scale: f32| (music_bounds(c).max.x - music_bounds(c).min.x) * scale;
         match self {
             Above::Sign(c) => sign(*c, SIGN),
             Above::Rehearsal(t) => text_width(Face::Bold, t, 2.8) + 1.2,
             Above::Tempo(t, mark) if t.is_empty() => text_width(Face::Roman, mark, 2.3),
             Above::Tempo(t, mark) => text_width(Face::Bold, t, 2.6) + 0.8 + text_width(Face::Roman, mark, 2.1),
+            Above::Gradual(_, width) => *width,
             Above::Jump(t, coda) => text_width(Face::Italic, t, 2.4) + if *coda { 0.4 + sign(CODA, SMALL_SIGN) } else { 0.0 },
         }
     }
+}
+
+/// The size of words about the speed.
+pub const SPEED: f32 = 2.5;
+/// How long the dashes after them are, and as far apart.
+pub const DASH: f32 = 1.0;
+
+fn metronome(t: &Tempo) -> String {
+    let mark = format!("♩ = {}", t.quarters.round());
+    if t.text.is_empty() { mark } else { format!("({mark})") }
 }
 
 /// How far down the hooks of a bracket reach.
@@ -331,15 +344,22 @@ impl Line<'_> {
             out.top.push(top);
             out.bottom.push(bottom);
         }
-        self.over(&mut out);
+        self.over(&xs, &mut out);
         out
     }
 
     /// Signs, rehearsal and tempo marks, and instructions to jump.
-    fn over(&self, out: &mut Marks) {
+    fn over(&self, xs: &[Vec<f32>], out: &mut Marks) {
         let base = out.top[0].min(-2.0) - 0.8;
-        // How far the first and second lines are taken.
-        let mut taken = [f32::MIN; 2];
+        // What is taken on each line, upwards.
+        let mut taken: Vec<Vec<(f32, f32)>> = Vec::new();
+        // Above the measure numbers from one barline on as far as a place.
+        let clear = |from: usize, to: f32| {
+            let there = (from..self.units.len()).filter(|u| self.x[*u] < to && self.units[*u].measure > 0 && (self.numbered || *u == 0));
+            there.map(|u| -number_height(&self.units[u], u == 0) - 2.2).fold(0.0, f32::min)
+        };
+        // What still goes on from the line before.
+        let going = self.units.first().and_then(|u| self.slowing_into(u.measure));
         for (u, unit) in self.units.iter().enumerate() {
             let info = &self.score.measures[unit.measure];
             let mut y = base;
@@ -349,13 +369,24 @@ impl Line<'_> {
             }
             let mut put = |x: f32, y: f32, what: Above| {
                 let end = x + what.width();
-                let line = if x < taken[0] + 0.3 && x >= taken[1] + 0.3 { 1 } else { 0 };
-                taken[line] = taken[line].max(end);
+                let free = |l: &Vec<(f32, f32)>| l.iter().all(|t| x >= t.1 + 0.3 || end + 0.3 <= t.0);
+                let line = taken.iter().position(free).unwrap_or_else(|| {
+                    taken.push(vec![]);
+                    taken.len() - 1
+                });
+                taken[line].push((x, end));
                 let y = y - LINE_ABOVE * line as f32;
                 out.top_most = out.top_most.min(y);
                 out.over.push(Over { x, y, what });
                 end
             };
+            if let Some(end) = going.filter(|_| u == 0) {
+                let x = self.x[0] + unit.eng.x_at(Frac::ZERO, &xs[0]);
+                let width = self.x_near(end, xs) - 0.8 - x;
+                if width > DASH {
+                    put(x, y.min(clear(0, x + width)), Above::Gradual(String::new(), width));
+                }
+            }
             let mut x = self.x[u];
             let mut tx = x + if u == 0 { 4.0 } else { 0.3 };
             for sign in [(info.segno, SEGNO), (info.coda, CODA)].into_iter().filter(|s| s.0).map(|s| s.1) {
@@ -366,9 +397,25 @@ impl Line<'_> {
                 tx = tx.max(put(x, y, Above::Rehearsal(r.clone())) + 1.0);
             }
             if let Some(t) = &info.tempo {
-                let mark = format!("♩ = {}", t.quarters.round());
-                let mark = if t.text.is_empty() { mark } else { format!("({mark})") };
-                put(tx, y, Above::Tempo(t.text.clone(), mark));
+                let mark = metronome(t);
+                tx = put(tx, y, Above::Tempo(t.text.clone(), mark)) + 1.0;
+            }
+            for t in &info.tempos {
+                let x = self.x[u] + unit.eng.x_at(t.at, &xs[u]) - 0.2;
+                let x = if t.at.is_zero() { x.max(tx) } else { x };
+                let end = match &t.kind {
+                    Pace::Mark(t) => put(x, y, Above::Tempo(t.text.clone(), metronome(t))),
+                    Pace::Back(text) => put(x, y, Above::Gradual(text.clone(), text_width(Face::Italic, text, SPEED))),
+                    Pace::Gradual(g) => {
+                        let text = text_width(Face::Italic, &g.text, SPEED);
+                        let until = self.x_near(self.score.later((unit.measure, t.at), g.len), xs).min(self.x_near(self.next_pace((unit.measure, t.at)), xs));
+                        let width = text.max(until - 0.8 - x);
+                        put(x, y.min(clear(u, x + width)), Above::Gradual(g.text.clone(), width))
+                    }
+                };
+                if t.at.is_zero() {
+                    tx = end + 1.0;
+                }
             }
             let last = &self.score.measures[unit.measure + unit.eng.span - 1];
             let mut jumps = Vec::new();
@@ -382,6 +429,36 @@ impl Line<'_> {
                 right = x - 1.0;
             }
         }
+    }
+
+    /// Where a moment is on this line, or its nearer end.
+    fn x_near(&self, (measure, at): (usize, Frac), xs: &[Vec<f32>]) -> f32 {
+        let Some(u) = self.units.iter().rposition(|u| u.measure <= measure) else { return self.x[0] };
+        let unit = &self.units[u];
+        if measure >= unit.measure + unit.eng.span {
+            return self.x[u + 1];
+        }
+        self.x[u] + unit.eng.x_at(self.score.between((unit.measure, Frac::ZERO), (measure, at)), &xs[u])
+    }
+
+    /// The next moment after one where something is said about the speed, or the end.
+    fn next_pace(&self, (measure, at): (usize, Frac)) -> (usize, Frac) {
+        let all = &self.score.measures;
+        let next = (measure..all.len()).find_map(|m| {
+            let mut there = all[m].paces().into_iter().map(|t| t.at);
+            there.find(|x| (m, *x) > (measure, at)).map(|at| (m, at))
+        });
+        next.unwrap_or_else(|| (all.len() - 1, all[all.len() - 1].len()))
+    }
+
+    /// If the speed is still changing at the start of a measure, where that ends.
+    fn slowing_into(&self, measure: usize) -> Option<(usize, Frac)> {
+        let start = (measure, Frac::ZERO);
+        let last = |m: &usize| self.score.measures[*m].paces().pop().map(|t| (*m, t));
+        let (m, t) = (0..measure).rev().find_map(|m| last(&m))?;
+        let Pace::Gradual(g) = &t.kind else { return None };
+        let end = self.score.later((m, t.at), g.len).min(self.next_pace((m, t.at)));
+        (end > start).then_some(end)
     }
 
     /// Brackets over endings. Those side by side are level.

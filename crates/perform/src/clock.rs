@@ -2,6 +2,11 @@ use score::*;
 
 /// Speed where the score gives none, in quarter notes per minute.
 pub const USUAL: f32 = 120.0;
+/// How much slower or faster a gradual change makes it, if the score doesn't say.
+pub const SLOWER: f32 = 0.7;
+pub const FASTER: f32 = 1.35;
+/// While the speed changes bit by bit, it does so this many times in a whole note.
+const STEPS: i64 = 16;
 /// How much longer a note with a fermata lasts.
 const FERMATA: f64 = 2.0;
 
@@ -22,13 +27,7 @@ impl Clock {
             starts.push(starts[starts.len() - 1] + m.len());
         }
         // Speeds as marked, before fermatas.
-        let mut marks: Vec<(Frac, f64)> = Vec::new();
-        for (m, info) in score.measures.iter().enumerate() {
-            let quarters = info.tempo.as_ref().map(|t| t.quarters).filter(|q| q.is_finite() && *q > 0.0);
-            if let Some(q) = quarters.or((m == 0).then_some(USUAL)) {
-                marks.push((starts[m], 240.0 / f64::from(q.clamp(5.0, 1000.0))));
-            }
-        }
+        let marks: Vec<(Frac, f64)> = Speeds::new(&score.measures).places.into_iter().map(|(at, q)| (at, 240.0 / q)).collect();
         let holds = holds(score, &starts);
         let mut places: Vec<Frac> = marks.iter().map(|m| m.0).chain(holds.iter().flat_map(|h| [h.0, h.1])).collect();
         places.sort();
@@ -76,6 +75,64 @@ impl Clock {
     /// Seconds from the first barline to the last.
     pub fn length(&self) -> f64 {
         self.seconds(self.measures[self.measures.len() - 1])
+    }
+}
+
+/// Speeds in quarter notes per minute.
+pub(crate) struct Speeds {
+    /// Where the speed changes, in whole notes from the start, which is the first.
+    places: Vec<(Frac, f64)>,
+    /// At the end: the speed last marked, and the speed there is.
+    pub marked: f64,
+    pub now: f64,
+}
+
+impl Speeds {
+    pub fn new(measures: &[MeasureInfo]) -> Speeds {
+        let mut said: Vec<(Frac, Pace)> = Vec::new();
+        let mut end = Frac::ZERO;
+        for info in measures {
+            said.extend(info.paces().into_iter().map(|t| (end + t.at, t.kind)));
+            end += info.len();
+        }
+        let speed = |q: f32| f64::from(if q.is_finite() && q > 0.0 { q.clamp(5.0, 1000.0) } else { USUAL });
+        let mut out = Speeds { places: vec![(Frac::ZERO, speed(USUAL))], marked: speed(USUAL), now: speed(USUAL) };
+        for (i, (at, pace)) in said.iter().enumerate() {
+            let next = said.get(i + 1);
+            match pace {
+                Pace::Mark(t) => {
+                    out.marked = speed(t.quarters);
+                    out.turn(*at, out.marked);
+                }
+                Pace::Back(_) => out.turn(*at, out.marked),
+                Pace::Gradual(g) => {
+                    let from = out.now;
+                    let into = next.and_then(|n| if let Pace::Mark(t) = &n.1 { Some((n.0, speed(t.quarters))) } else { None });
+                    let into = into.filter(|(there, q)| *there == *at + g.len && if g.faster { *q > from } else { *q < from });
+                    let usual = f64::from(if g.faster { FASTER } else { SLOWER });
+                    let to = g.to.map_or(into.map_or(from * usual, |i| i.1), |to| from * f64::from(to));
+                    // Something else may be said before it is over.
+                    let stop = (*at + g.len).min(end).min(next.map_or(end, |n| n.0));
+                    let along = |place: Frac| (from + (to - from) * ((place - *at) / g.len).to_f64()).clamp(5.0, 1000.0);
+                    let mut place = *at;
+                    while place < stop {
+                        let after = (place + Frac::new(1, STEPS)).min(stop);
+                        out.turn(place, along((place + after) / Frac::new(2, 1)));
+                        place = after;
+                    }
+                    out.turn(stop, along(stop));
+                }
+            }
+        }
+        out
+    }
+
+    fn turn(&mut self, at: Frac, speed: f64) {
+        self.now = speed;
+        match self.places.last_mut() {
+            Some(l) if l.0 == at => l.1 = speed,
+            _ => self.places.push((at, speed)),
+        }
     }
 }
 
