@@ -25,6 +25,7 @@
 			projectRoot = "";
 			targets = (
 				F50000000000000000000005 /* Fullscore */,
+				F50000000000000000000010 /* Touch */,
 			);
 		};
 		F50000000000000000000003 = {
@@ -32,6 +33,7 @@
 			children = (
 				F50000000000000000000006 /* Info.plist */,
 				F50000000000000000000007 /* Assets.xcassets */,
+				F50000000000000000000011 /* Touch.swift */,
 				F50000000000000000000004 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -40,6 +42,7 @@
 			isa = PBXGroup;
 			children = (
 				F50000000000000000000008 /* Fullscore.app */,
+				F50000000000000000000012 /* Touch.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -82,6 +85,80 @@
 			productName = Fullscore;
 			productReference = F50000000000000000000008 /* Fullscore.app */;
 			productType = "com.apple.product-type.application";
+		};
+		F50000000000000000000010 /* Touch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F50000000000000000000013;
+			buildPhases = (
+				F50000000000000000000014 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F50000000000000000000015 /* PBXTargetDependency */,
+			);
+			name = Touch;
+			productName = Touch;
+			productReference = F50000000000000000000012 /* Touch.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		F50000000000000000000011 /* Touch.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Touch.swift;
+			sourceTree = "<group>";
+		};
+		F50000000000000000000012 /* Touch.xctest */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = Touch.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		F50000000000000000000013 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F50000000000000000000018 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F50000000000000000000014 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F50000000000000000000017 /* Touch.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F50000000000000000000015 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F50000000000000000000005 /* Fullscore */;
+			targetProxy = F50000000000000000000016 /* PBXContainerItemProxy */;
+		};
+		F50000000000000000000016 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F50000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F50000000000000000000005;
+			remoteInfo = Fullscore;
+		};
+		F50000000000000000000017 /* Touch.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = F50000000000000000000011 /* Touch.swift */;
+		};
+		F50000000000000000000018 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.dathagerty.fullscore.touch;
+				PRODUCT_NAME = Touch;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Fullscore;
+			};
+			name = Release;
 		};
 		F5000000000000000000000B /* Build with cargo */ = {
 			isa = PBXShellScriptBuildPhase;

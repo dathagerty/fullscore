@@ -13,7 +13,7 @@ fail() {
 python3 -m pip install -q --break-system-packages pillow || exit 1
 xcodebuild -version
 xcodebuild -quiet -project ios/Fullscore.xcodeproj -scheme Fullscore -configuration Release \
-  -destination 'generic/platform=iOS Simulator' -derivedDataPath target/xcode build || fail "It doesn't build"
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath target/xcode build-for-testing || fail "It doesn't build"
 bundle=target/xcode/Build/Products/Release-iphonesimulator/Fullscore.app
 plutil -p $bundle/Info.plist
 ls -l $bundle
@@ -21,11 +21,12 @@ ls -l $bundle
 try() {
   kind=$1
   device=$(KIND=$kind python3 -c '
-import json, os, subprocess
+import json, os, re, subprocess
 runtimes = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "-j", "devices", "available"]))["devices"]
-found = [(tuple(map(int, r.rsplit("iOS-", 1)[1].split("-"))), d["name"], d["udid"])
-         for r, ds in runtimes.items() if "iOS-" in r for d in ds if d["name"].startswith(os.environ["KIND"])]
-print(max(found)[2])')
+plain = {r: re.search(r"\.iOS-(\d+)-(\d+)$", r) for r in runtimes}  # some are for one new device only
+found = [(int(v[1]), int(v[2]), d["name"], d["udid"])
+         for r, v in plain.items() if v for d in runtimes[r] if d["name"].startswith(os.environ["KIND"])]
+print(max(found)[-1])')
   xcrun simctl list devices | grep "$device"
   xcrun simctl bootstatus "$device" -b >/dev/null || fail "The simulated $kind doesn't start"
   xcrun simctl install "$device" $bundle || fail "It doesn't install on the $kind"
@@ -44,9 +45,11 @@ print(max(found)[2])')
     fail "It stopped by itself on the $kind"
   fi
   [ $drawn -eq 0 ] || fail "It isn't on the screen of the $kind"
-  # Leaving it is when it saves.
-  xcrun simctl launch "$device" com.apple.Preferences >/dev/null
-  sleep 5
+  xcodebuild test-without-building -project ios/Fullscore.xcodeproj -scheme Fullscore -configuration Release \
+    -destination "id=$device" -derivedDataPath target/xcode -parallel-testing-enabled NO >"screens/$kind-touch.log" 2>&1
+  passed=$?
+  grep -E "^Test Case|error:|Executed|^    t = .*Tap" -A40 "screens/$kind-touch.log" | cut -c1-240 | tail -400
+  [ $passed -eq 0 ] || fail "Touching it on the $kind doesn't do what it should"
   ls -l "$(xcrun simctl get_app_container "$device" $app data)/Library/Application Support/Fullscore/app.ron" || fail "It kept nothing"
   xcrun simctl shutdown "$device"
 }

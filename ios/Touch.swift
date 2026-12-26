@@ -1,0 +1,80 @@
+import XCTest
+
+/// Uses the app as fingers do, on a simulated device. The app draws itself, so everything is found
+/// by the names it gives to VoiceOver.
+final class Touch: XCTestCase {
+    let app = XCUIApplication()
+
+    override func setUp() {
+        continueAfterFailure = false
+        app.launch()
+    }
+
+    func find(_ name: String, _ wait: TimeInterval = 10) -> XCUIElement {
+        let all = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name))
+        XCTAssert(all.firstMatch.waitForExistence(timeout: wait), "No \(name) in: \(app.debugDescription.prefix(6000))")
+        return all.firstMatch
+    }
+
+    func until(_ what: String, _ seconds: Double = 15, _ happened: () -> Bool) {
+        let end = Date().addingTimeInterval(seconds)
+        while !happened() {
+            if Date() > end { return XCTFail("\(what) didn't happen: \(app.debugDescription.prefix(6000))") }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+    }
+
+    /// The script around this looks at the file it leaves.
+    func test1WritesANoteAndKeepsIt() {
+        let undo = find("⟲")
+        XCTAssertFalse(undo.isEnabled, "There is something to undo before anything was done")
+        find("Write").tap()
+        // Not every place is on a staff.
+        for y in stride(from: 0.25, to: 0.65, by: 0.05) where !undo.isEnabled {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: y)).tap()
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTAssert(undo.isEnabled, "Touching the staves wrote nothing")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 3)
+        app.terminate()
+        app.launch()
+        _ = find("Write")
+    }
+
+    func test2Plays() {
+        find("Play").tap()
+        _ = find("Pause", 30)
+        Thread.sleep(forTimeInterval: 3)
+        find("Pause").tap()
+        _ = find("Play")
+    }
+
+    func test3Turns() {
+        for way in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            XCUIDevice.shared.orientation = way
+            until("Filling the turned screen") {
+                let (all, undo, write) = (app.frame, find("⟲").frame, find("Write").frame)
+                let turned = (all.width > all.height) == way.isLandscape
+                return turned && undo.maxX > all.width * 0.5 && undo.maxX <= all.width && write.maxY > all.height * 0.6 && write.maxY <= all.height
+            }
+        }
+    }
+
+    func test4SavesACopy() {
+        find("Score menu").tap()
+        find("Save a copy…").tap()
+        let save = app.buttons["Save"]
+        XCTAssert(save.waitForExistence(timeout: 30), "No picker: \(app.debugDescription.prefix(6000))")
+        save.tap()
+        let saved = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Saved '"))
+        until("Saving") { saved.count > 0 }
+    }
+
+    func test5OffersFilesToOpen() {
+        find("Score menu").tap()
+        find("Open…").tap()
+        let any = NSPredicate(format: "label IN {'Cancel', 'Browse', 'Recents'}")
+        until("Showing the files", 30) { app.descendants(matching: .any).matching(any).count > 0 }
+    }
+}
