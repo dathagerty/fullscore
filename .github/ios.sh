@@ -54,7 +54,7 @@ perl -e 'alarm shift; exec @ARGV' 600 xcodebuild test-without-building -project 
 passed=${PIPESTATUS[0]}
 data=$(xcrun simctl get_app_container "$device" $app data)
 echo "What iOS said:"
-tail -n 400 "$data/Library/trace.txt" | cut -c1-700
+tail -n 400 "$data/Library/trace.txt" | cut -c1-900
 kept="$data/Library/Application Support/Fullscore/app.ron"
 grep -q '"score":' "$kept" || fail "It didn't keep the score"
 [ $passed -eq 0 ] || fail "Touching it on the $kind doesn't do what it should"

@@ -111,11 +111,72 @@ pub fn keep_clear(ctx: &Context, input: &mut RawInput) {
         TURNING.set(Some(Instant::now() + Duration::from_secs(1)));
     }
     input.safe_area_insets = Some(now);
-    let v = VIEW.with_borrow(|v| v.as_ref().map(|v| (v.frame(), v.safeAreaInsets())));
-    let menu = eframe::egui::Popup::is_any_open(ctx);
-    trace(format!("rect {:?} window {:?} edges {now:?} view {v:?} menu {menu}", input.screen_rect, window.frame()));
-    for e in &input.events {
-        trace(format!("event {e:?}"));
+    if std::env::var_os("FULLSCORE_TRACE").is_some() {
+        probe(&window, input);
+    }
+}
+
+fn probe(window: &UIWindow, input: &RawInput) {
+    thread_local!(static TURN: Cell<(Option<Instant>, u32, u32)> = const { Cell::new((None, 0, 0)) });
+    let wide = input.screen_rect.is_some_and(|r| r.width() > r.height());
+    if !wide {
+        return TURN.set((None, 0, 0));
+    }
+    let (since, frames, step) = TURN.get();
+    let since = since.unwrap_or_else(Instant::now);
+    let passed = since.elapsed().as_secs() as u32;
+    let edges = |v: &UIView| {
+        let i = v.safeAreaInsets();
+        [i.left, i.top, i.right, i.bottom]
+    };
+    let bounds = |v: &UIView| (v.frame().size.width, v.frame().size.height);
+    let mut step = step;
+    let mut done = "";
+    if passed > step {
+        step = passed;
+        match step {
+            2 => {
+                window.setNeedsLayout();
+                window.layoutIfNeeded();
+                done = "laid out the window";
+            }
+            4 => {
+                if let Some(v) = window.rootViewController().and_then(|c| c.view()) {
+                    v.setNeedsLayout();
+                    v.layoutIfNeeded();
+                }
+                done = "laid out the view";
+            }
+            6 => {
+                window.setHidden(true);
+                window.makeKeyAndVisible();
+                done = "hid and showed it";
+            }
+            8 => {
+                let scene = window.windowScene();
+                window.setWindowScene(None);
+                window.setWindowScene(scene.as_deref());
+                window.makeKeyAndVisible();
+                done = "joined the scene again";
+            }
+            _ => {}
+        }
+    }
+    TURN.set((Some(since), frames + 1, step));
+    let mine = VIEW.with_borrow(|v| v.as_deref().map(edges));
+    let root = window.rootViewController().and_then(|c| c.view()).map(|v| (bounds(&v), edges(&v)));
+    let scene = window.windowScene();
+    #[expect(deprecated, reason = "what replaces it is not on older systems")]
+    let space = scene.as_ref().map(|s| s.coordinateSpace().bounds().size).map(|s| (s.width, s.height));
+    let windows = scene.as_ref().map(|s| s.windows().iter().map(|w| (bounds(&w), edges(&w))).collect::<Vec<_>>());
+    // Does a window made now know better?
+    let fresh = scene.as_ref().map(|s| {
+        let w = UIWindow::initWithWindowScene(main_thread().alloc(), s);
+        edges(&w)
+    });
+    trace(format!("{passed}s window {:?} {:?} view {mine:?} root {root:?} scene {space:?} {windows:?} fresh {fresh:?} {done}", bounds(window), edges(window)));
+    if frames % 20 == 0 {
+        trace(format!("{passed}s frame {frames}"));
     }
 }
 
@@ -137,7 +198,8 @@ fn trace(what: String) {
 /// Goes on drawing while the screen turns, as nothing tells when its edges have changed. To be
 /// called while drawing: egui forgets what is asked for before.
 pub fn settle(ctx: &Context) {
-    if TURNING.get().is_some_and(|end| Instant::now() < end) {
+    let probing = std::env::var_os("FULLSCORE_TRACE").is_some() && ctx.viewport_rect().width() > ctx.viewport_rect().height();
+    if probing || TURNING.get().is_some_and(|end| Instant::now() < end) {
         ctx.request_repaint_after(Duration::from_millis(50));
     }
 }
