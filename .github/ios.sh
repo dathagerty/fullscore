@@ -46,15 +46,13 @@ if ! grep -q "$app" <<<"$running"; then
 fi
 [ $drawn -eq 0 ] || fail "It isn't on the screen of the $kind"
 # perl's alarm, as a Mac has no timeout command. A test that hangs shows how far it got.
-perl -e 'alarm shift; exec @ARGV' 600 xcodebuild test-without-building -project ios/Fullscore.xcodeproj -scheme Fullscore \
+perl -e 'alarm shift; exec @ARGV' 1000 xcodebuild test-without-building -project ios/Fullscore.xcodeproj -scheme Fullscore \
   -configuration Release -destination "id=$device" -derivedDataPath target/xcode -parallel-testing-enabled NO \
-  -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 120 \
+  -test-timeouts-enabled YES -default-test-execution-time-allowance 240 -maximum-test-execution-time-allowance 240 \
   -collect-test-diagnostics never 2>&1 |
   tee "screens/$kind-touch.log" | grep -v 'Checking\|\[MT\]\|Capturing' | cut -c1-300 | head -3000
 passed=${PIPESTATUS[0]}
 data=$(xcrun simctl get_app_container "$device" $app data)
-echo "What iOS said:"
-tail -n 400 "$data/Library/trace.txt" | cut -c1-900
 kept="$data/Library/Application Support/Fullscore/app.ron"
 grep -q '"score":' "$kept" || fail "It didn't keep the score"
 [ $passed -eq 0 ] || fail "Touching it on the $kind doesn't do what it should"

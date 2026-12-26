@@ -16,7 +16,6 @@ use objc2_ui_kit::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
-use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,6 +25,8 @@ thread_local! {
     static SCENE: RefCell<Option<Retained<UIWindowScene>>> = const { RefCell::new(None) };
     /// Until when the screen may still be turning.
     static TURNING: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// How far the screen's edges are taken up, and when that was found out.
+    static EDGES: Cell<Option<(Instant, MarginF32)>> = const { Cell::new(None) };
 }
 
 define_class!(
@@ -101,105 +102,33 @@ pub fn set(options: &mut NativeOptions) {
     }
 }
 
-/// Says how far the screen's edges are taken up. egui asks for that too, but as soon as the screen
-/// turns, when UIKit doesn't know yet.
+/// Says how far the screen's edges are taken up. egui asks for that too, but asks winit's window,
+/// which keeps the edges it began with when a phone turns. Only a new window knows them.
 pub fn keep_clear(ctx: &Context, input: &mut RawInput) {
-    let Some(window) = window() else { return };
-    let i = window.safeAreaInsets();
-    let now = SafeAreaInsets(MarginF32 { left: i.left as f32, right: i.right as f32, top: i.top as f32, bottom: i.bottom as f32 });
     if input.screen_rect.is_some_and(|r| r != ctx.viewport_rect()) {
         TURNING.set(Some(Instant::now() + Duration::from_secs(1)));
     }
-    input.safe_area_insets = Some(now);
-    if std::env::var_os("FULLSCORE_TRACE").is_some() {
-        probe(&window, input);
+    let known = EDGES.get().filter(|(when, _)| !turning() && when.elapsed() < Duration::from_secs(1));
+    let edges = known.map(|(_, e)| e).or_else(|| {
+        let scene = window()?.windowScene()?;
+        let i = UIWindow::initWithWindowScene(main_thread().alloc(), &scene).safeAreaInsets();
+        let e = MarginF32 { left: i.left as f32, right: i.right as f32, top: i.top as f32, bottom: i.bottom as f32 };
+        EDGES.set(Some((Instant::now(), e)));
+        Some(e)
+    });
+    if let Some(e) = edges {
+        input.safe_area_insets = Some(SafeAreaInsets(e));
     }
 }
 
-fn probe(window: &UIWindow, input: &RawInput) {
-    thread_local!(static TURN: Cell<(Option<Instant>, u32, u32)> = const { Cell::new((None, 0, 0)) });
-    let wide = input.screen_rect.is_some_and(|r| r.width() > r.height());
-    if !wide {
-        return TURN.set((None, 0, 0));
-    }
-    let (since, frames, step) = TURN.get();
-    let since = since.unwrap_or_else(Instant::now);
-    let passed = since.elapsed().as_secs() as u32;
-    let edges = |v: &UIView| {
-        let i = v.safeAreaInsets();
-        [i.left, i.top, i.right, i.bottom]
-    };
-    let bounds = |v: &UIView| (v.frame().size.width, v.frame().size.height);
-    let mut step = step;
-    let mut done = "";
-    if passed > step {
-        step = passed;
-        match step {
-            2 => {
-                window.setNeedsLayout();
-                window.layoutIfNeeded();
-                done = "laid out the window";
-            }
-            4 => {
-                if let Some(v) = window.rootViewController().and_then(|c| c.view()) {
-                    v.setNeedsLayout();
-                    v.layoutIfNeeded();
-                }
-                done = "laid out the view";
-            }
-            6 => {
-                window.setHidden(true);
-                window.makeKeyAndVisible();
-                done = "hid and showed it";
-            }
-            8 => {
-                let scene = window.windowScene();
-                window.setWindowScene(None);
-                window.setWindowScene(scene.as_deref());
-                window.makeKeyAndVisible();
-                done = "joined the scene again";
-            }
-            _ => {}
-        }
-    }
-    TURN.set((Some(since), frames + 1, step));
-    let mine = VIEW.with_borrow(|v| v.as_deref().map(edges));
-    let root = window.rootViewController().and_then(|c| c.view()).map(|v| (bounds(&v), edges(&v)));
-    let scene = window.windowScene();
-    #[expect(deprecated, reason = "what replaces it is not on older systems")]
-    let space = scene.as_ref().map(|s| s.coordinateSpace().bounds().size).map(|s| (s.width, s.height));
-    let windows = scene.as_ref().map(|s| s.windows().iter().map(|w| (bounds(&w), edges(&w))).collect::<Vec<_>>());
-    // Does a window made now know better?
-    let fresh = scene.as_ref().map(|s| {
-        let w = UIWindow::initWithWindowScene(main_thread().alloc(), s);
-        edges(&w)
-    });
-    trace(format!("{passed}s window {:?} {:?} view {mine:?} root {root:?} scene {space:?} {windows:?} fresh {fresh:?} {done}", bounds(window), edges(window)));
-    if frames % 20 == 0 {
-        trace(format!("{passed}s frame {frames}"));
-    }
-}
-
-/// For tests on simulated devices: notes down what iOS says and what comes of it.
-fn trace(what: String) {
-    thread_local!(static LAST: RefCell<(String, Option<Instant>)> = const { RefCell::new((String::new(), None)) });
-    let Some(path) = std::env::var_os("FULLSCORE_TRACE").and(std::env::home_dir()).map(|h| h.join("Library/trace.txt")) else { return };
-    LAST.with_borrow_mut(|(last, begun)| {
-        if *last != what {
-            let t = begun.get_or_insert_with(Instant::now).elapsed().as_millis();
-            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(path) {
-                let _ = writeln!(f, "{t:6} {what}");
-            }
-            *last = what;
-        }
-    });
+fn turning() -> bool {
+    TURNING.get().is_some_and(|end| Instant::now() < end)
 }
 
 /// Goes on drawing while the screen turns, as nothing tells when its edges have changed. To be
 /// called while drawing: egui forgets what is asked for before.
 pub fn settle(ctx: &Context) {
-    let probing = std::env::var_os("FULLSCORE_TRACE").is_some() && ctx.viewport_rect().width() > ctx.viewport_rect().height();
-    if probing || TURNING.get().is_some_and(|end| Instant::now() < end) {
+    if turning() {
         ctx.request_repaint_after(Duration::from_millis(50));
     }
 }
