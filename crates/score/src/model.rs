@@ -1,3 +1,4 @@
+use crate::heading::{HeadingId, MovedHeading};
 use crate::TimeSig;
 use crate::{in_octaves, Clef, Dur, Frac, Harmony, Instrument, Interval, Key, Pace, Pages, Pitch, Reminder, Step, TempoChange, Turn};
 use serde::{Deserialize, Serialize};
@@ -103,6 +104,9 @@ pub struct MeasureInfo {
     /// A new line or page after this measure in the full score.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
+    /// What stands above the staves here and was moved by hand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<MovedHeading>,
 }
 
 /// An instruction to go back, such as "D.S. al Coda".
@@ -172,18 +176,22 @@ impl MeasureInfo {
             fine: false,
             jump: None,
             turn: None,
+            moved: Vec::new(),
         }
     }
     /// Without anything that says where to play next, or that may be aimed at.
     pub fn without_signs(&self) -> Self {
-        MeasureInfo {
+        let mut info = MeasureInfo {
             tempo: self.tempo.clone(),
             tempos: self.tempos.clone(),
             rehearsal: self.rehearsal.clone(),
             actual: self.actual,
             barline: self.barline,
+            moved: self.moved.clone(),
             ..MeasureInfo::new(self.time, self.key)
-        }
+        };
+        info.settle();
+        info
     }
     pub fn len(&self) -> Frac {
         self.actual.unwrap_or(self.time.len())
@@ -355,6 +363,7 @@ pub enum MarkId {
     Dynamic(Loc),
     /// This is pulled into shape rather than moved.
     Slur(SlurId),
+    Heading(HeadingId),
 }
 
 impl From<DirectionId> for MarkId {
@@ -1296,6 +1305,7 @@ impl Score {
             MarkId::Direction(id) => self.direction(id).map(|d| d.moved),
             MarkId::Dynamic(loc) => self.event(loc).filter(|e| e.dynamic.is_some()).map(|e| e.dynamic_moved),
             MarkId::Slur(_) => None,
+            MarkId::Heading(id) => self.measures.get(id.measure)?.heading_moved(id.heading),
         }
     }
     /// The moment `len` after another, staying before a barline rather than after it. Stops at the

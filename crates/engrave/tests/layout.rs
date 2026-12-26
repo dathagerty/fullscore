@@ -1340,7 +1340,7 @@ fn a_mark_moved_by_hand_leaves_the_rest_alone() {
     let ids: Vec<MarkId> = {
         let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
         let scene = layout.draw(doc.score(), Rect::EVERYTHING);
-        let mut all: Vec<MarkId> = scene.items.iter().filter_map(|i| i.mark).filter(|m| !matches!(m, MarkId::Slur(_))).collect();
+        let mut all: Vec<MarkId> = scene.items.iter().filter_map(|i| i.mark).filter(|m| !matches!(m, MarkId::Slur(_) | MarkId::Heading(_))).collect();
         all.dedup();
         all
     };
@@ -1355,7 +1355,7 @@ fn a_mark_moved_by_hand_leaves_the_rest_alone() {
         let part = match id {
             MarkId::Dynamic(l) => l.staff.part,
             MarkId::Direction(d) => d.staff.part,
-            MarkId::Slur(_) => unreachable!(),
+            MarkId::Slur(_) | MarkId::Heading(_) => unreachable!(),
         };
         let alone = View { parts: vec![part], concert: false };
         let (before, before_alone) = (rects(&doc, &full(&doc)), rects(&doc, &alone));
@@ -1437,4 +1437,37 @@ fn stems_beams_and_slurs_go_where_they_are_put() {
     assert_eq!([2, 5, 7].map(|n| stem(&doc, n).1), [6; 3]);
     let s = doc.score();
     assert_eq!(from_json(&to_json(s)).unwrap(), *s);
+}
+
+#[test]
+fn headings_move_one_by_one_and_go_by_themselves() {
+    let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap(), instrument("oboe").unwrap()], 6, TimeSig::new(4, 4), Key::new(0)));
+    let half = Frac::new(1, 2);
+    doc.edit(|t| {
+        t.set_info(0, |i| {
+            i.tempo = Some(Tempo { text: "Adagio".into(), quarters: 60.0 });
+            i.rehearsal = Some("A".into());
+            i.set_pace(half, Pace::Back("a tempo".into()));
+        });
+        t.set_info(5, |i| i.fine = true);
+    });
+    let boxes = |doc: &Document| Engraver::default().layout(doc, &full(doc), Flow::Continuous).headings().collect::<Vec<_>>();
+    let before = boxes(&doc);
+    let at = |measure, heading| HeadingId { measure, heading };
+    let pace = Heading::Pace { at: half, gradual: false };
+    let all = [at(0, Heading::Rehearsal), at(0, Heading::Tempo), at(0, pace), at(5, Heading::Fine)];
+    assert_eq!(before.iter().map(|b| b.0).collect::<Vec<_>>(), all, "a mark at the end of many empty measures is about the last");
+    for id in all {
+        doc.edit(|t| t.move_mark(MarkId::Heading(id), false, [20, 10]));
+        for (a, b) in before.iter().zip(boxes(&doc)) {
+            let by = if a.0 == id { (2.0, -1.0) } else { (0.0, 0.0) };
+            assert!((b.1.min.x - a.1.min.x - by.0).abs() + (b.1.min.y - a.1.min.y - by.1).abs() < 1e-3, "{id:?} {:?}", a.0);
+        }
+        assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+        doc.edit(|t| t.set_info(id.measure, |i| i.remove(id.heading)));
+        assert!(doc.score().measures[id.measure].moved.is_empty());
+        doc.undo();
+        doc.undo();
+    }
+    assert_eq!(boxes(&doc), before);
 }

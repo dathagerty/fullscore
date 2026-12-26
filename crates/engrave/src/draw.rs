@@ -115,7 +115,9 @@ impl Layout {
             }
         }
         for o in s.marks.over.iter().filter(|o| o.x + o.what.width() >= clip.min.x - 2.0 && o.x <= clip.max.x + 2.0) {
+            let before = out.items.len();
             self.over(s, o, out);
+            out.items[before..].iter_mut().for_each(|i| i.mark = o.id.map(MarkId::Heading));
         }
         self.stretching(s, clip, out);
     }

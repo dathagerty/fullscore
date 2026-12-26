@@ -123,6 +123,7 @@ fn start_of(ed: &Editor) -> Option<(usize, Frac)> {
         }
         Selection::Dynamic(l) => Some((l.measure, l.at)),
         Selection::Slur(SlurId::Slur(l) | SlurId::Phrase(l) | SlurId::Leap(l, _)) => Some((l.measure, l.at)),
+        Selection::Heading(id) => Some((id.measure, if let Heading::Pace { at, .. } = id.heading { at } else { Frac::ZERO })),
         Selection::None => None,
     }
 }

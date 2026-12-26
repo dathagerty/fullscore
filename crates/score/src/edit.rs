@@ -822,6 +822,11 @@ impl Tx<'_> {
                 self.modify(loc, |e| *e.dynamic_moved.of_mut(part) = to);
             }
             MarkId::Slur(_) => {}
+            MarkId::Heading(id) => self.set_info(id.measure, |i| {
+                let mut by = i.heading_moved(id.heading).unwrap_or_default();
+                *by.of_mut(part) = to;
+                i.move_heading(id.heading, by);
+            }),
         }
     }
 
@@ -970,6 +975,7 @@ impl Tx<'_> {
         info.time = old.time;
         info.key = old.key;
         info.actual = old.actual;
+        info.settle();
         self.apply(Op::Info { measure, info });
     }
 

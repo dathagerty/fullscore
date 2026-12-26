@@ -216,12 +216,19 @@ pub struct Bracket {
     pub closed: bool,
 }
 
+/// Whether it is about the end of a measure.
+fn ends(h: Heading) -> bool {
+    matches!(h, Heading::Jump | Heading::Fine | Heading::ToCoda)
+}
+
 /// What stands above the whole system, for everyone.
 pub struct Over {
     pub x: f32,
     /// Baseline.
     pub y: f32,
     pub what: Above,
+    /// None for what goes on from the line before.
+    pub id: Option<HeadingId>,
 }
 
 pub enum Above {
@@ -573,7 +580,7 @@ impl Line<'_> {
                 // Clear of the measure number.
                 y = y.min(-number_height(unit, u == 0) - 2.2);
             }
-            let mut put = |x: f32, y: f32, what: Above| {
+            let mut put = |x: f32, y: f32, what: Above, heading: Option<Heading>| {
                 let end = x + what.width();
                 let free = |l: &Vec<(f32, f32)>| l.iter().all(|t| x >= t.1 + 0.3 || end + 0.3 <= t.0);
                 let line = taken.iter().position(free).unwrap_or_else(|| {
@@ -583,40 +590,47 @@ impl Line<'_> {
                 taken[line].push((x, end));
                 let y = y - LINE_ABOVE * line as f32;
                 out.top_most = out.top_most.min(y);
-                out.over.push(Over { x, y, what });
+                // The others stay where they are.
+                let at = unit.measure + if heading.is_some_and(ends) { unit.eng.span - 1 } else { 0 };
+                let id = heading.map(|heading| HeadingId { measure: at, heading });
+                let moved = id.and_then(|id| self.score.moved(MarkId::Heading(id))).unwrap_or_default();
+                let [right, up] = moved.of(self.part).map(|x| f32::from(x) / 10.0);
+                out.over.push(Over { x: x + right, y: y - up, what, id });
+                out.strayed = out.strayed.max(up.abs());
                 end
             };
             if let Some(end) = going.filter(|_| u == 0) {
                 let x = self.x[0] + unit.eng.x_at(Frac::ZERO, &xs[0]);
                 let width = self.x_near(end, xs) - 0.8 - x;
                 if width > DASH {
-                    put(x, y.min(clear(0, x + width)), Above::Gradual(String::new(), width));
+                    put(x, y.min(clear(0, x + width)), Above::Gradual(String::new(), width), None);
                 }
             }
             let mut x = self.x[u];
             let mut tx = x + if u == 0 { 4.0 } else { 0.3 };
-            for sign in [(info.segno, SEGNO), (info.coda, CODA)].into_iter().filter(|s| s.0).map(|s| s.1) {
-                x = put(x, y, Above::Sign(sign)) + 0.8;
+            for (_, sign, what) in [(info.segno, SEGNO, Heading::Segno), (info.coda, CODA, Heading::Coda)].into_iter().filter(|s| s.0) {
+                x = put(x, y, Above::Sign(sign), Some(what)) + 0.8;
                 tx = tx.max(x);
             }
             if let Some(r) = &info.rehearsal {
-                tx = tx.max(put(x, y, Above::Rehearsal(r.clone())) + 1.0);
+                tx = tx.max(put(x, y, Above::Rehearsal(r.clone()), Some(Heading::Rehearsal)) + 1.0);
             }
             if let Some(t) = &info.tempo {
                 let mark = metronome(t);
-                tx = put(tx, y, Above::Tempo(t.text.clone(), mark)) + 1.0;
+                tx = put(tx, y, Above::Tempo(t.text.clone(), mark), Some(Heading::Tempo)) + 1.0;
             }
             for t in &info.tempos {
                 let x = self.x[u] + unit.eng.x_at(t.at, &xs[u]) - 0.2;
                 let x = if t.at.is_zero() { x.max(tx) } else { x };
+                let what = Some(Heading::of(t.at, &t.kind));
                 let end = match &t.kind {
-                    Pace::Mark(t) => put(x, y, Above::Tempo(t.text.clone(), metronome(t))),
-                    Pace::Back(text) => put(x, y, Above::Gradual(text.clone(), text_width(Face::Italic, text, SPEED))),
+                    Pace::Mark(t) => put(x, y, Above::Tempo(t.text.clone(), metronome(t)), what),
+                    Pace::Back(text) => put(x, y, Above::Gradual(text.clone(), text_width(Face::Italic, text, SPEED)), what),
                     Pace::Gradual(g) => {
                         let text = text_width(Face::Italic, &g.text, SPEED);
                         let until = self.x_near(self.score.later((unit.measure, t.at), g.len), xs).min(self.x_near(self.next_pace((unit.measure, t.at)), xs));
                         let width = text.max(until - 0.8 - x);
-                        put(x, y.min(clear(u, x + width)), Above::Gradual(g.text.clone(), width))
+                        put(x, y.min(clear(u, x + width)), Above::Gradual(g.text.clone(), width), what)
                     }
                 };
                 if t.at.is_zero() {
@@ -625,13 +639,13 @@ impl Line<'_> {
             }
             let last = &self.score.measures[unit.measure + unit.eng.span - 1];
             let mut jumps = Vec::new();
-            jumps.extend(last.jump.map(|j| Above::Jump(j.name().into(), false)));
-            jumps.extend(last.fine.then(|| Above::Jump("Fine".into(), false)));
-            jumps.extend(last.to_coda.then(|| Above::Jump("To Coda".into(), true)));
+            jumps.extend(last.jump.map(|j| (Above::Jump(j.name().into(), false), Heading::Jump)));
+            jumps.extend(last.fine.then(|| (Above::Jump("Fine".into(), false), Heading::Fine)));
+            jumps.extend(last.to_coda.then(|| (Above::Jump("To Coda".into(), true), Heading::ToCoda)));
             let mut right = self.x[u + 1] - 0.6;
-            for j in jumps {
+            for (j, what) in jumps {
                 let x = right - j.width();
-                put(x, y, j);
+                put(x, y, j, Some(what));
                 right = x - 1.0;
             }
         }

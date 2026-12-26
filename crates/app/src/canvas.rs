@@ -426,6 +426,7 @@ impl Canvas {
                 MarkId::Direction(id) => Selection::Direction(id),
                 MarkId::Dynamic(l) => Selection::Dynamic(l),
                 MarkId::Slur(id) => Selection::Slur(id),
+                MarkId::Heading(id) => Selection::Heading(id),
             };
         } else if let (None, Some((loc, verse))) = (hit, words) {
             // The first tap selects the note, and the next opens its words.
@@ -678,6 +679,7 @@ fn ink(item: &engrave::Item, selected: Selection, ranges: Option<&Score>) -> Col
             Selection::Direction(id) => m == id.into(),
             Selection::Dynamic(l) => m == MarkId::Dynamic(l),
             Selection::Slur(id) => m == MarkId::Slur(id),
+            Selection::Heading(id) => m == MarkId::Heading(id),
             _ => false,
         };
         return if on { theme::ACCENT } else { theme::INK };

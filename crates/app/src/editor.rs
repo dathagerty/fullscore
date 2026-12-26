@@ -20,6 +20,8 @@ pub enum Selection {
     /// The dynamic of a note or rest.
     Dynamic(Loc),
     Slur(SlurId),
+    /// A tempo, rehearsal mark, or something else above the staves.
+    Heading(HeadingId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -205,6 +207,7 @@ impl Editor {
             }
             Selection::Direction(id) => staff_ok(id.staff) && s.direction(id).is_some(),
             Selection::Dynamic(l) => loc_ok(l) && s.moved(MarkId::Dynamic(l)).is_some(),
+            Selection::Heading(id) => s.measures.get(id.measure).is_some_and(|m| m.has(id.heading)),
             Selection::Slur(id) => s.slur_ends(id).is_some_and(|(a, b)| loc_ok(a) && loc_ok(b)),
         };
         if !keep {
@@ -631,6 +634,8 @@ impl Editor {
             self.cursor = Loc { staff, measure: from.1.min(to.1), at: Frac::ZERO, voice: self.cursor.voice };
         } else if let Selection::Slur(SlurId::Slur(loc) | SlurId::Phrase(loc) | SlurId::Leap(loc, _)) = self.selection {
             self.cursor = loc;
+        } else if let Selection::Heading(id) = self.selection {
+            self.cursor = Loc { measure: id.measure, at: Frac::ZERO, ..self.cursor };
         } else if let Selection::Direction(id) = self.selection {
             self.cursor = Loc { staff: id.staff, measure: id.measure, at: Frac::ZERO, voice: self.cursor.voice };
         }
@@ -854,6 +859,10 @@ impl Editor {
             Selection::Measures { from, to } => (from, to),
             Selection::Direction(id) => ((id.staff, id.measure), (id.staff, id.measure)),
             Selection::Dynamic(l) => ((l.staff, l.measure), (l.staff, l.measure)),
+            Selection::Heading(id) => {
+                let first = *self.view.staves(self.score()).first()?;
+                ((first, id.measure), (first, id.measure))
+            }
             Selection::Slur(id) => self.score().slur_ends(id).map(|(a, b)| ((a.staff, a.measure), (b.staff, b.measure)))?,
         };
         let (a, b) = (from.0.min(to.0), from.0.max(to.0));
@@ -886,7 +895,7 @@ impl Editor {
     pub(crate) fn events(&self) -> Vec<Loc> {
         let s = self.score();
         match self.selection {
-            Selection::None | Selection::Direction(_) | Selection::Dynamic(_) | Selection::Slur(_) => vec![],
+            Selection::None | Selection::Direction(_) | Selection::Dynamic(_) | Selection::Slur(_) | Selection::Heading(_) => vec![],
             Selection::Note(e) => vec![e.loc],
             Selection::Span { from, to } => {
                 let mut out = vec![from];
@@ -968,6 +977,10 @@ impl Editor {
                 self.edit(|t| t.set_dynamic(l, None));
                 self.selection = Selection::None;
             }
+            Selection::Heading(id) => {
+                self.edit(|t| t.set_info(id.measure, |i| i.remove(id.heading)));
+                self.selection = Selection::None;
+            }
             Selection::Slur(id) => {
                 self.edit(|t| t.remove_slur(id));
                 self.selection = Selection::None;
@@ -1026,6 +1039,7 @@ impl Editor {
             Selection::Direction(id) => Some(MarkId::Direction(id)),
             Selection::Dynamic(l) => Some(MarkId::Dynamic(l)),
             Selection::Slur(id) => Some(MarkId::Slur(id)),
+            Selection::Heading(id) => Some(MarkId::Heading(id)),
             _ => None,
         }
     }

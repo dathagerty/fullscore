@@ -65,7 +65,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Recording from a MIDI keyboard in time: notes from one are written one after another
 - A real tam-tam: a slowed cymbal stands in for it
 - Groups of beats in MusicXML, unless the time signature shows them
-- Moving staves and tempo marks by hand. Dynamics, slurs and other marks can be moved, but MusicXML leaves that out, as every program has its own usual places
+- Moving staves by hand. Marks and slurs can be moved, but MusicXML leaves that out, as every program has its own usual places
 - An iPhone and iPad app in the App Store: you have to build it yourself, on a Mac
 
 ## Getting it

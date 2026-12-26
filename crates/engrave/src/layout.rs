@@ -581,6 +581,12 @@ impl Layout {
                 }
             }
         }
+        for (id, r) in self.headings() {
+            let d = (r.min.x - p.x).max(p.x - r.max.x).max(0.0).hypot((r.min.y - p.y).max(p.y - r.max.y).max(0.0));
+            if d <= radius && best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, MarkId::Heading(id)));
+            }
+        }
         for (id, c, _) in self.slurs() {
             let on = (0..=32).map(|i| bezier(&c, i as f32 / 32.0));
             let d = on.map(|q| (q.x - p.x).hypot(q.y - p.y)).fold(f32::MAX, f32::min);
@@ -589,6 +595,14 @@ impl Layout {
             }
         }
         best.map(|b| b.1)
+    }
+
+    /// What stands above the staves for everyone, and the box around each.
+    pub fn headings(&self) -> impl Iterator<Item = (HeadingId, Rect)> {
+        self.systems.iter().flat_map(|s| {
+            let y = s.staff_y.first().copied().unwrap_or_default();
+            s.marks.over.iter().filter_map(move |o| Some((o.id?, Rect::new(o.x, y + o.y - 2.3, o.x + o.what.width(), y + o.y + 0.5))))
+        })
     }
 
     /// Each slur, or each piece of one, and whether it starts and ends there.
