@@ -11,6 +11,8 @@ pub const ACCENT: Color32 = Color32::from_rgb(0x1F, 0x6F, 0xEB);
 pub const SECOND: Color32 = Color32::from_rgb(0x1B, 0x8A, 0x5A);
 /// The playing position.
 pub const PLAYING: Color32 = Color32::from_rgb(0xE0, 0x5A, 0x1C);
+/// For what can't be undone.
+pub const DANGER: Color32 = Color32::from_rgb(0xC0, 0x36, 0x36);
 pub const BAR: Color32 = Color32::from_rgb(0x22, 0x26, 0x2D);
 const RAISED: Color32 = Color32::from_rgb(0x32, 0x38, 0x42);
 const HOVER: Color32 = Color32::from_rgb(0x40, 0x48, 0x55);

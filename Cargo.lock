@@ -1262,6 +1262,7 @@ dependencies = [
  "rfd",
  "score",
  "serde",
+ "serde_json",
  "sound",
  "wasm-bindgen",
  "wasm-bindgen-futures",

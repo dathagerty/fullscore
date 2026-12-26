@@ -36,7 +36,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Notes heard as they are written, moved or selected, with the instrument's own sound. This can be turned off.
 - PDF export of the score or any part, and MusicXML import and export. Import lists whatever it had to leave out.
 - MIDI export, with the score's barlines kept and its tempo marks, fermatas and dynamics as played.
-- Undo for everything, and automatic saving of the open score.
+- Undo for everything. Scores are saved by themselves and stay in the app, under *My scores*.
 
 ## What doesn't, yet
 
@@ -51,6 +51,19 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 
 [Releases](https://github.com/dathagerty/fullscore/releases) have the desktop app for Mac, Windows and Linux. The builds are not
 signed, so Mac and Windows warn the first time; each release says how to get past that.
+
+## Where scores are
+
+Each is one file in the [open format](docs/file-format.md), yours to copy, back up or put under version control:
+
+| | |
+|---|---|
+| iPad and iPhone | the Files app, under *On My iPad* (or *iPhone*), *Fullscore* |
+| Mac | `~/Library/Application Support/fullscore/scores` |
+| Windows | `%APPDATA%\fullscore\data\scores` |
+| Linux | `~/.local/share/fullscore/scores` |
+
+In a browser they are in its own storage, which it may clear, as Safari does after a week without a visit. Use *Save a copy…* there.
 
 ## Building it
 

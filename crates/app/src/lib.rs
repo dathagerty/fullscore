@@ -12,6 +12,7 @@ mod playback;
 mod players;
 #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
 mod reach;
+mod shelf;
 mod sing;
 mod theme;
 
@@ -28,6 +29,7 @@ pub fn start() {
             .and_then(|d| d.get_element_by_id("score"))
             .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
             .expect("the page has a canvas with id \"score\"");
+        shelf::prepare().await;
         eframe::WebRunner::new()
             .start(canvas, eframe::WebOptions::default(), Box::new(|cc| Ok(Box::new(App::new(cc)))))
             .await

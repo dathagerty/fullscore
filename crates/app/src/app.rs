@@ -7,6 +7,7 @@ use crate::keyboards::{self, Keyboards};
 use crate::paint::icon;
 use crate::playback::Playback;
 use crate::players::{Change, Players};
+use crate::shelf::{self, Shelf};
 use crate::theme::{self, TOUCH};
 use eframe::egui::{
     self, Align, Button, Color32, Layout as Flow, Mesh, Panel, Response, RichText, Role, ScrollArea, Sense, Shape, Ui, WidgetInfo,
@@ -15,6 +16,7 @@ use eframe::egui::{
 use score::*;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+/// Where the open score was kept before there was a shelf, and still is where a browser has no room for one.
 const SAVED: &str = "score";
 const HEARS: &str = "hears";
 const ENSEMBLES: &str = "ensembles";
@@ -37,12 +39,22 @@ pub struct App {
     notice: Option<(String, f64)>,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
-    /// Version last written to browser or disk storage.
+    shelf: Shelf,
+    /// The open score's place on the shelf and the title it had there, once it has been put there.
+    place: Option<(String, String)>,
+    /// Version last written there, or `UNSAVED`.
     stored: u64,
+    /// The score was also in the old place, which is cleared once the shelf has it.
+    moving: bool,
+    /// What last went wrong with storing, so as to say it once.
+    trouble: Option<String>,
     fitted: bool,
     /// The next fit should show everything, however small.
     fit_whole: bool,
 }
+
+/// A version that no score has.
+const UNSAVED: u64 = u64::MAX;
 
 #[derive(Default)]
 enum Dialog {
@@ -50,6 +62,8 @@ enum Dialog {
     None,
     New(NewScore),
     Instruments(Players),
+    /// The scores on the shelf, once they are known, and which is about to be deleted.
+    Shelf { all: Option<Vec<shelf::Entry>>, deleting: Option<usize> },
     Header(Header),
     Tempo { measure: usize, text: String, quarters: f32 },
     /// Words for the selection: whether they are expression, and what they say.
@@ -84,16 +98,37 @@ impl App {
         cc.egui_ctx.add_plugin(crate::reach::Reach);
         // A two-finger pinch belongs to the score; shortcuts must not zoom the whole interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        let saved = cc.storage.and_then(|s| s.get_string(SAVED)).and_then(|t| from_json(&t).ok());
+        let shelf = Shelf::new(cc.egui_ctx.clone());
+        let old = |key| cc.storage.and_then(|s| s.get_string(key));
+        let last = old(shelf::OPEN).and_then(|id| Some((shelf.read(&id)?, id)));
+        let mut trouble = None;
+        let mut read = |text: &str| from_json(text).inspect_err(|e| trouble = Some(format!("Couldn't open the last score. {e}"))).ok();
+        let (score, place, moving) = match last {
+            Some((text, id)) => match read(&text) {
+                Some(s) => (Some(s), Some(id), false),
+                None => (None, None, false),
+            },
+            None => {
+                let s = old(SAVED).and_then(|t| read(&t));
+                let moving = s.is_some() && shelf.works();
+                (s, None, moving)
+            }
+        };
         let mut playback = Playback::new();
         playback.hears = cc.storage.and_then(|s| s.get_string(HEARS)).is_none_or(|t| t != "no");
         let mut keyboards = Keyboards::new();
         let wanted = cc.storage.and_then(|s| s.get_string(KEYBOARDS)).map_or(Keyboards::USUALLY, |t| t == "yes");
         keyboards.use_them(wanted && Keyboards::possible(), &cc.egui_ctx);
         let (tx, rx) = channel();
-        let ed = Editor::new(saved.unwrap_or_else(demo));
+        let place = place.zip(score.as_ref().map(|s| s.header.title.clone()));
+        let mut ed = Editor::new(score.unwrap_or_else(demo));
+        ed.notice = trouble;
         App {
-            stored: ed.doc.version(),
+            stored: if moving { UNSAVED } else { ed.doc.version() },
+            shelf,
+            place,
+            moving,
+            trouble: None,
             ed,
             canvas: Canvas::default(),
             playback,
@@ -111,14 +146,19 @@ impl App {
         }
     }
 
+    /// Opens a score that isn't on the shelf yet.
     fn load(&mut self, score: Score) {
+        self.keep();
         self.playback.stop();
         self.ed = Editor::new(score);
+        self.place = None;
+        self.stored = UNSAVED;
         self.fitted = false;
         self.dialog = Dialog::None;
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
+        self.look_at_shelf();
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for f in dropped {
             files::dropped(f, self.tx.clone(), ctx.clone());
@@ -143,6 +183,63 @@ impl App {
                 Reply::Notice(n) => self.ed.notice = Some(n),
             }
         }
+    }
+
+    /// Puts the open score on the shelf if it has changed.
+    fn keep(&mut self) {
+        if self.stored == self.ed.doc.version() || !self.shelf.works() {
+            return;
+        }
+        self.stored = self.ed.doc.version();
+        let s = self.ed.score();
+        let title = &s.header.title;
+        let renamed = self.place.as_ref().is_none_or(|p| p.1 != *title);
+        let id = self.shelf.put(self.place.as_ref().map(|p| &p.0[..]), renamed.then_some(title), to_json(s));
+        self.place = id.map(|id| (id, title.clone()));
+        self.look_at_shelf();
+    }
+
+    /// Takes in what the shelf has to say.
+    fn look_at_shelf(&mut self) {
+        for e in self.shelf.events() {
+            match e {
+                shelf::Event::Listed(l) => {
+                    if let Dialog::Shelf { all, .. } = &mut self.dialog {
+                        *all = Some(l);
+                    }
+                }
+                shelf::Event::Opened { id, text } => match from_json(&text) {
+                    Ok(s) => {
+                        let title = s.header.title.clone();
+                        self.load(s);
+                        self.place = Some((id, title));
+                        self.stored = self.ed.doc.version();
+                    }
+                    Err(e) => self.ed.notice = Some(format!("Couldn't open the score. {e}")),
+                },
+                shelf::Event::Kept => {
+                    self.trouble = None;
+                    self.moving = false;
+                }
+                shelf::Event::Trouble(t) => self.ed.notice = Some(t),
+                shelf::Event::NotKept(t) => {
+                    // To be tried again with the next automatic saving.
+                    self.stored = UNSAVED;
+                    if self.trouble.as_ref() != Some(&t) {
+                        self.ed.notice = Some(t.clone());
+                    }
+                    self.trouble = Some(t);
+                }
+            }
+        }
+    }
+
+    /// Leaves the open score for another without keeping it.
+    fn leave(&mut self) {
+        self.place = None;
+        self.stored = self.ed.doc.version();
+        self.load(demo());
+        self.stored = self.ed.doc.version();
     }
 
     /// Writes or plays what is pressed on MIDI keyboards.
@@ -360,10 +457,22 @@ impl App {
     fn file_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(230.0);
         let ctx = ui.ctx().clone();
+        if self.shelf.works() && ui.button("My scores…").clicked() {
+            self.keep();
+            self.shelf.list();
+            self.dialog = Dialog::Shelf { all: None, deleting: None };
+        }
         if ui.button("New score…").clicked() {
             self.dialog = Dialog::New(NewScore::default());
         }
-        if ui.button("Open…").clicked() {
+        if self.shelf.works() && ui.button("Duplicate this score").clicked() {
+            let mut copy = self.ed.score().clone();
+            copy.header.title = format!("{} copy", shelf::title(&copy));
+            self.load(copy);
+            self.ed.notice = Some("This is the copy now. The other is in My scores.".into());
+        }
+        ui.separator();
+        if ui.button("Open a file…").clicked() {
             files::open(self.tx.clone(), ctx.clone());
         }
         if ui.button("Save a copy…").clicked() {
@@ -414,6 +523,7 @@ impl App {
         ui.separator();
         if ui.button("Open the demonstration score").clicked() {
             self.load(demo());
+            self.stored = self.ed.doc.version();
         }
     }
 
@@ -1083,6 +1193,7 @@ impl App {
             Dialog::None => return,
             Dialog::New(NewScore { players: Some(p), .. }) | Dialog::Instruments(p) => p.title(),
             Dialog::New(_) => "New score",
+            Dialog::Shelf { .. } => "My scores",
             Dialog::Header(_) => "Title and composer",
             Dialog::Tempo { .. } => "Tempo",
             Dialog::Words { .. } => "Text",
@@ -1124,6 +1235,7 @@ impl App {
                         open = false;
                     }
                 }
+                Dialog::Shelf { all, deleting } => open = self.my_scores(ui, all.as_mut(), deleting),
                 Dialog::Instruments(players) => {
                     let now: Vec<Instrument> = self.ed.score().parts.iter().map(|p| p.instrument.clone()).collect();
                     let out = players.show(ui, &now);
@@ -1197,6 +1309,65 @@ impl App {
         }
     }
 
+    /// The list of all scores. Says whether to go on showing it.
+    fn my_scores(&mut self, ui: &mut Ui, all: Option<&mut Vec<shelf::Entry>>, deleting: &mut Option<usize>) -> bool {
+        let mut stay = true;
+        let height = ui.ctx().content_rect().height() * 0.6;
+        let now = Shelf::now();
+        let open = self.place.as_ref().map(|p| p.0.clone());
+        let Some(all) = all else {
+            ui.label("Looking…");
+            return !ui.button("Close").clicked();
+        };
+        if all.is_empty() {
+            ui.label("Scores you start or open are kept here.");
+        }
+        let mut gone = None;
+        ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+            for (i, e) in all.iter().enumerate() {
+                let title = if e.title.trim().is_empty() { "Untitled" } else { &e.title };
+                let is_open = open.as_ref() == Some(&e.id);
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW), Flow::right_to_left(Align::Center), |ui| {
+                    ui.add_space(6.0);
+                    if *deleting == Some(i) {
+                        if ui.button("Keep").clicked() {
+                            *deleting = None;
+                        }
+                        if ui.add(Button::new(RichText::new("Delete").strong().color(Color32::WHITE)).fill(theme::DANGER)).clicked() {
+                            gone = Some(i);
+                        }
+                        ui.with_layout(Flow::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(format!("Delete {title} for good?")).truncate()));
+                        return;
+                    }
+                    if ui.button("Delete…").clicked() {
+                        *deleting = Some(i);
+                    }
+                    let mut about = if is_open { "Open now".to_string() } else { shelf::ago(e.changed, now) };
+                    about += &if e.parts == 1 { ", 1 part".into() } else { format!(", {} parts", e.parts) };
+                    if !e.composer.is_empty() {
+                        about = format!("{}, {about}", e.composer);
+                    }
+                    if entry_button(ui, title, &about, is_open).clicked() {
+                        stay = false;
+                        if !is_open {
+                            self.shelf.get(&e.id);
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(i) = gone {
+            *deleting = None;
+            let e = all.remove(i);
+            self.shelf.remove(&e.id);
+            if open == Some(e.id) {
+                self.leave();
+            }
+        }
+        ui.add_space(8.0);
+        stay && !ui.button("Close").clicked()
+    }
+
     /// Makes a change to the instruments of the score.
     fn change_players(&mut self, change: Change) {
         let full = self.ed.view.parts.len() == self.ed.score().parts.len();
@@ -1244,7 +1415,7 @@ impl eframe::App for App {
         self.keys(&ctx);
         #[cfg(target_os = "ios")]
         crate::ios::settle(&ctx);
-        if !self.fitted && ctx.content_rect().width() < PHONE && self.ed.view.parts.len() > 1 && self.stored == self.ed.doc.version() && self.canvas.zoom == 8.0 {
+        if !self.fitted && ctx.content_rect().width() < PHONE && self.ed.view.parts.len() > 1 && !self.ed.doc.can_undo() && self.canvas.zoom == 8.0 {
             // A full score is unreadable on a phone: open on the first violins, or the first part.
             let first = self.ed.score().parts.iter().position(|p| p.instrument.id == "violin").unwrap_or(0);
             self.ed.show_part(Some(first));
@@ -1313,7 +1484,15 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if self.stored != self.ed.doc.version() {
+        if self.shelf.works() {
+            self.keep();
+            if let Some((id, _)) = &self.place {
+                storage.set_string(shelf::OPEN, id.clone());
+                if !self.moving && self.trouble.is_none() && storage.get_string(SAVED).is_some_and(|t| from_json(&t).is_ok()) {
+                    storage.remove_string(SAVED);
+                }
+            }
+        } else if self.stored != self.ed.doc.version() {
             self.stored = self.ed.doc.version();
             storage.set_string(SAVED, to_json(self.ed.score()));
         }
@@ -1336,6 +1515,25 @@ fn tall(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     let room = ui.ctx().content_rect().height() - 40.0;
     ui.set_max_height(room);
     egui::ScrollArea::vertical().max_height(room).show(ui, contents);
+}
+
+/// Height of a score in the list.
+const ROW: f32 = 52.0;
+
+/// A button as wide as there is room, with a second line in small print.
+fn entry_button(ui: &mut Ui, title: &str, about: &str, on: bool) -> Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, title));
+    let look = ui.style().interact_selectable(&r, on);
+    ui.painter().rect(rect, look.corner_radius, look.weak_bg_fill, look.bg_stroke, egui::StrokeKind::Inside);
+    let small = if on { look.text_color() } else { theme::FAINT };
+    for (text, size, y, colour) in [(title, 16.0, 7.0, look.text_color()), (about, 12.0, 29.0, small)] {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.into(), egui::FontId::proportional(size), colour);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 24.0);
+        let line = ui.painter().layout_job(job);
+        ui.painter().galley(rect.min + vec2(12.0, y), line, colour);
+    }
+    r
 }
 
 pub trait Named {
@@ -1428,7 +1626,6 @@ fn new_score(ui: &mut Ui, n: &mut NewScore, own: &mut Vec<Ensemble>, open: &mut 
     row(ui, "Measures", &mut |ui| {
         ui.add(egui::DragValue::new(&mut n.measures).range(1..=500));
     });
-    ui.label(RichText::new("This replaces the open score. Save a copy first if you want to keep it.").small().color(theme::FAINT));
     let ok = confirm(ui, "Create")?;
     *open = false;
     ok.then(|| {

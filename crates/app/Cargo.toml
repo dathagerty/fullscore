@@ -17,6 +17,7 @@ perform.workspace = true
 score.workspace = true
 sound.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 # Not used directly: switches on the bundled symbol font for icons such as undo.
 egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
 lyon_tessellation = "1"
@@ -54,8 +55,9 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
     "AddEventListenerOptions", "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioContextState", "AudioDestinationNode",
     "AudioNode", "AudioParam", "BaseAudioContext", "Document", "Element", "EventTarget", "GainNode", "HtmlCanvasElement", "HtmlElement",
+    "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode",
     "MidiAccess", "MidiConnectionEvent", "MidiInput", "MidiInputMap", "MidiMessageEvent", "MidiPort", "MidiPortDeviceState", "MidiPortType",
-    "Navigator", "Response", "Window",
+    "Navigator", "Response", "Storage", "Window",
 ] }
 js-sys = "0.3"
 

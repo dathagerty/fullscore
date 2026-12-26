@@ -84,7 +84,7 @@ final class Touch: XCTestCase {
 
     func test5OffersFilesToOpen() {
         find("Score menu").tap()
-        find("Open…").tap()
+        find("Open a file…").tap()
         let any = NSPredicate(format: "label IN {'Cancel', 'Browse', 'Recents'}")
         until("Showing the files", 30) { app.descendants(matching: .any).matching(any).count > 0 }
     }

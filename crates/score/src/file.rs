@@ -64,6 +64,25 @@ pub fn from_json(text: &str) -> Result<Score, FileError> {
     Ok(score)
 }
 
+/// What a file says of itself, read without the music.
+pub struct Glance {
+    pub title: String,
+    pub composer: String,
+    pub parts: usize,
+}
+
+/// Looks at a file without reading it all, nor checking that it could be opened.
+pub fn glance(text: &str) -> Option<Glance> {
+    #[derive(Deserialize)]
+    struct Seen {
+        format: String,
+        header: Header,
+        parts: Vec<serde::de::IgnoredAny>,
+    }
+    let s: Seen = serde_json::from_str(text).ok()?;
+    (s.format == FORMAT).then_some(Glance { title: s.header.title, composer: s.header.composer, parts: s.parts.len() })
+}
+
 impl Score {
     /// Verifies the invariants: aligned measures everywhere, and voices that fill them.
     pub fn check(&self) -> Result<(), String> {

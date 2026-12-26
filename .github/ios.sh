@@ -53,7 +53,7 @@ perl -e 'alarm shift; exec @ARGV' 1000 xcodebuild test-without-building -project
   tee "screens/$kind-touch.log" | grep -v 'Checking\|\[MT\]\|Capturing' | cut -c1-300 | head -3000
 passed=${PIPESTATUS[0]}
 data=$(xcrun simctl get_app_container "$device" $app data)
-kept="$data/Library/Application Support/Fullscore/app.ron"
-grep -q '"score":' "$kept" || fail "It didn't keep the score"
+ls -l "$data/Documents"
+grep -q '"format":"fullscore"' "$data/Documents/"*.fullscore || fail "It didn't keep the score"
 [ $passed -eq 0 ] || fail "Touching it on the $kind doesn't do what it should"
 xcrun simctl shutdown "$device"
