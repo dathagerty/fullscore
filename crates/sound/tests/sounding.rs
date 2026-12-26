@@ -388,3 +388,30 @@ fn mutes_and_the_place_of_the_bow_colour_the_sound() {
     // Only strings have a bow to move.
     assert_eq!(heard("horn-f", "F3", "", 700.0), heard("horn-f", "F3", "sul pont.", 700.0));
 }
+
+#[test]
+fn a_measure_is_counted_before_the_music_starts() {
+    let doc = piece(&["flute"], "A5", 2);
+    let whole = Performance::new(doc.score()).clock.pace(0.0);
+    let taps = |x: &[[f32; 2]]| {
+        // Moments that are loud after some that were quiet.
+        let loud: Vec<bool> = x.chunks(240).map(|c| c.iter().any(|f| f[0].abs() > 0.03)).collect();
+        loud.windows(2).filter(|w| !w[0] && w[1]).count() + usize::from(loud[0])
+    };
+    let mut p = player(&doc);
+    p.count_in(0.0);
+    let counted = play(&mut p, whole as f32 - 0.1);
+    assert_eq!((taps(&counted), p.now()), (4, 0.0));
+    assert!(p.is_counting());
+    play(&mut p, 1.0);
+    assert!(!p.is_counting() && (0.85..0.95).contains(&p.now()), "{}", p.now());
+
+    // The metronome alone, with the flute silent.
+    p.set_levels(|_| 0.0);
+    p.set_metronome(true);
+    p.seek(0.0);
+    assert_eq!(taps(&play(&mut p, whole as f32 * 2.0 - 0.1)), 8);
+    p.set_metronome(false);
+    p.seek(0.0);
+    assert_eq!(taps(&play(&mut p, whole as f32)), 0);
+}

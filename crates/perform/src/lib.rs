@@ -3,11 +3,13 @@
 
 mod clock;
 mod level;
+mod beats;
 mod manner;
 mod unfold;
 
 pub use clock::{Clock, FASTER, SLOWER};
 pub use level::Curve;
+pub use beats::{Beat, Weight};
 pub use manner::{Colour, Manner};
 pub use unfold::Unfolded;
 
@@ -91,6 +93,10 @@ pub struct Performance {
     pub clock: Clock,
     /// Which measure of the score each one played is.
     pub order: Vec<usize>,
+    /// For a metronome, in order.
+    pub beats: Vec<Beat>,
+    /// Of each measure played.
+    meters: Vec<beats::Meter>,
 }
 
 /// How long slurred notes go on into the next, in seconds.
@@ -194,7 +200,8 @@ impl Performance {
             }
         }
         notes.sort_by(|a, b| a.start.total_cmp(&b.start));
-        Performance { tracks, notes, clock, order: unfolded.order.clone() }
+        let meters = beats::meters(score);
+        Performance { tracks, notes, order: unfolded.order.clone(), beats: beats::beats(score, &clock, &meters), meters, clock }
     }
 
     /// Some notes by themselves for a moment, as whoever plays that staff would there, though
@@ -211,7 +218,15 @@ impl Performance {
             notes: pitches.iter().map(note).collect(),
             clock: Clock::new(score),
             order: (0..score.measures.len()).collect(),
+            beats: vec![],
+            meters: vec![],
         }
+    }
+
+    /// The beats to count before starting somewhere, from zero, and how long that takes.
+    pub fn count_in(&self, seconds: f64) -> (Vec<Beat>, f64) {
+        let (played, at) = self.clock.place(seconds);
+        self.meters.get(played).map_or((vec![], 0.0), |m| beats::count_in(*m, at, self.clock.pace(seconds)))
     }
 
     /// The measure of the score being played, and whole notes since its start.

@@ -3,7 +3,7 @@ use crate::hall::Hall;
 use crate::stage::{Seat, lift, patch, seat};
 use crate::colour::Shape;
 use crate::voice::{BLOCK, Voice};
-use perform::{Colour, Manner, Performance};
+use perform::{Beat, Colour, Manner, Performance, Weight};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -15,6 +15,9 @@ const MASTER: f32 = 0.45 / 32768.0;
 const RING: f64 = 15.0;
 /// How long the room rings on after the last note, in seconds.
 const TAIL: f32 = 2.0;
+
+/// How loud the metronome is, beside a limit of 1.
+const CLICK: f32 = 0.3;
 
 /// Plays a performance, from anywhere, at any speed.
 pub struct Player {
@@ -47,6 +50,40 @@ pub struct Player {
     quiet: f32,
     /// Frames of the block already given out.
     used: usize,
+    /// Whether the metronome sounds while playing.
+    clicking: bool,
+    clicks: Vec<Click>,
+    count: Option<Count>,
+}
+
+/// One tap of the metronome.
+struct Click {
+    weight: Weight,
+    /// Frames since it began.
+    age: usize,
+}
+
+/// Beats being counted before the music starts.
+struct Count {
+    beats: Vec<Beat>,
+    length: f64,
+    /// Seconds since it began, as if at the usual speed.
+    now: f64,
+}
+
+impl Click {
+    /// A short tap, higher the more it stands out.
+    fn next(&mut self, rate: f32) -> f32 {
+        let (pitch, loud) = match self.weight {
+            Weight::Measure => (1760.0, 1.0),
+            Weight::Group => (1320.0, 0.8),
+            Weight::Beat => (1175.0, 0.55),
+        };
+        let t = self.age as f32 / rate;
+        self.age += 1;
+        let rise = (t / 0.0005).min(1.0);
+        (t * pitch * std::f32::consts::TAU).sin() * rise * (-t / 0.018).exp() * loud * CLICK
+    }
 }
 
 struct Sounding {
@@ -99,6 +136,9 @@ impl Player {
             ahead: [[0.0; 2]; BLOCK],
             quiet: 0.0,
             used: BLOCK,
+            clicking: false,
+            clicks: Vec::new(),
+            count: None,
             bank,
             what,
         }
@@ -110,6 +150,14 @@ impl Player {
     }
     pub fn set_speed(&mut self, speed: f64) {
         self.speed = speed.clamp(0.1, 4.0);
+    }
+    /// Whether a metronome sounds along with the music.
+    pub fn set_metronome(&mut self, on: bool) {
+        self.clicking = on;
+    }
+    /// Whether it is still counting before starting to play.
+    pub fn is_counting(&self) -> bool {
+        self.count.is_some()
     }
     /// Sets how loud each track is beside the others: 1 is as usual, and 0 silent. While playing,
     /// this comes about smoothly.
@@ -130,6 +178,20 @@ impl Player {
 
     /// Goes to a place, joining notes already being held there.
     pub fn seek(&mut self, seconds: f64) {
+        self.stand(seconds);
+        self.join(|_| true);
+    }
+
+    /// Goes to a place, and counts a measure before playing from there.
+    pub fn count_in(&mut self, seconds: f64) {
+        self.stand(seconds);
+        let (beats, length) = self.what.count_in(self.now);
+        self.count = Some(Count { beats, length, now: 0.0 });
+    }
+
+    fn stand(&mut self, seconds: f64) {
+        self.clicks.clear();
+        self.count = None;
         self.now = seconds.max(0.0);
         self.voices.clear();
         self.used = BLOCK;
@@ -142,7 +204,6 @@ impl Player {
         self.next = self.what.notes.partition_point(|n| n.start < now - 1e-6);
         (self.levels_now, self.master_now) = (self.levels.clone(), self.master);
         self.joining.clear();
-        self.join(|_| true);
     }
 
     /// Starts notes that some tracks have been holding for a while.
@@ -210,15 +271,36 @@ impl Player {
     }
 
     fn advance(&mut self) {
-        let step = BLOCK as f64 / f64::from(self.rate) * self.speed;
+        let whole = BLOCK as f64 / f64::from(self.rate) * self.speed;
         let what = self.what.clone();
+        let due = |beats: &[Beat], now: f64| -> Vec<Click> {
+            let begun = |t: f64| beats.partition_point(|b| b.at < t - 1e-6);
+            beats[begun(now)..begun(now + whole)].iter().map(|b| Click { weight: b.weight, age: 0 }).collect()
+        };
+        // The music stands still until everything has been counted.
+        let step = match &mut self.count {
+            Some(c) if c.now < c.length - 1e-6 => {
+                self.clicks.extend(due(&c.beats, c.now));
+                c.now += whole;
+                0.0
+            }
+            counted => {
+                if counted.take().is_some() {
+                    self.join(|_| true);
+                }
+                if self.clicking {
+                    self.clicks.extend(due(&what.beats, self.now));
+                }
+                whole
+            }
+        };
         if !self.joining.is_empty() {
             // What has not faded yet only comes back.
             let mut new = std::mem::take(&mut self.joining);
             new.retain(|t| self.voices.iter().all(|s| s.track != *t));
             self.join(|t| new.contains(&t));
         }
-        while let Some(n) = what.notes.get(self.next).filter(|n| n.start < self.now + step) {
+        while let Some(n) = what.notes.get(self.next).filter(|n| step > 0.0 && n.start < self.now + step) {
             self.start(n);
             self.next += 1;
         }
@@ -259,13 +341,14 @@ impl Player {
         let silent = |t: usize| self.levels[t] == 0.0 && self.levels_now[t] == 0.0;
         self.voices.retain(|s| !s.voice.done && !silent(s.track));
         let faint = self.voices.iter().all(|s| s.voice.is_released() && s.voice.loudness() < 0.001);
-        self.quiet = if faint { self.quiet + BLOCK as f32 / self.rate } else { 0.0 };
+        self.quiet = if faint && step > 0.0 { self.quiet + BLOCK as f32 / self.rate } else { 0.0 };
         self.block = self.ahead;
         let mut peak = 0.0f32;
         for (i, ((out, d), w)) in self.ahead.iter_mut().zip(&dry).zip(&sent).enumerate() {
             let back = self.hall.next(*w);
             let master = master_was + (self.master_now - master_was) * i as f32 / BLOCK as f32;
-            *out = [(d[0] + back[0]) * master, (d[1] + back[1]) * master];
+            let tap: f32 = self.clicks.iter_mut().map(|c| c.next(self.rate)).sum();
+            *out = [(d[0] + back[0]) * master + tap, (d[1] + back[1]) * master + tap];
             peak = peak.max(out[0].abs()).max(out[1].abs());
         }
         // Turns down smoothly before anything too loud, and comes back slowly.
@@ -275,6 +358,7 @@ impl Player {
             let g = was + (self.limit - was) * i as f32 / BLOCK as f32;
             *out = out.map(|x| x * g);
         }
+        self.clicks.retain(|c| (c.age as f32) < self.rate * 0.2);
         self.now += step;
         self.used = 0;
     }

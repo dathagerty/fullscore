@@ -44,6 +44,9 @@ struct Start {
     speed: f64,
     /// How loud each track is to be, 1 being as usual.
     levels: Vec<f32>,
+    metronome: bool,
+    /// Whether to count a measure first.
+    count_in: bool,
 }
 
 /// A moment in the score, as a measure and whole notes into it.
@@ -63,6 +66,9 @@ pub struct Playback {
     pub only_shown: bool,
     /// Whether notes are heard as they are written.
     pub hears: bool,
+    metronome: bool,
+    /// Whether a measure is counted before playing.
+    pub counts_in: bool,
     /// Notes to be heard as soon as there are sounds, and when they were written.
     wanted: Option<(Arc<Performance>, f64)>,
     /// Whether some are being heard now.
@@ -88,6 +94,7 @@ struct Now {
     state: State,
     /// How loud each track was last said to be.
     levels: Vec<f32>,
+    count_in: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -129,6 +136,8 @@ impl Playback {
             speed: 1.0,
             only_shown: false,
             hears: true,
+            metronome: false,
+            counts_in: false,
             wanted: None,
             hearing: false,
             now: None,
@@ -163,14 +172,14 @@ impl Playback {
         }
         let same = |n: &&Now| n.version == ed.doc.version() && n.selection == ed.selection && n.cursor == ed.cursor;
         let paused = self.now.as_ref().filter(same).map(|n| n.at);
-        self.play(ed, paused);
+        self.play(ed, paused, self.counts_in);
     }
 
     pub fn restart(&mut self, ed: &Editor) {
-        self.play(ed, Some(0.0));
+        self.play(ed, Some(0.0), self.counts_in);
     }
 
-    fn play(&mut self, ed: &Editor, from: Option<f64>) {
+    fn play(&mut self, ed: &Editor, from: Option<f64>, count_in: bool) {
         let what = Arc::new(Performance::new(ed.score()));
         let at = from.or_else(|| start_of(ed).and_then(|(m, at)| what.first(m, at))).unwrap_or(0.0);
         self.now = Some(Now {
@@ -181,6 +190,7 @@ impl Playback {
             at,
             state: State::Wanted,
             levels: vec![],
+            count_in,
         });
     }
 
@@ -196,6 +206,14 @@ impl Playback {
     pub fn set_speed(&mut self, speed: f32) {
         self.speed = speed;
         self.out.set_speed(f64::from(speed));
+    }
+
+    pub fn metronome(&self) -> bool {
+        self.metronome
+    }
+    pub fn set_metronome(&mut self, on: bool) {
+        self.metronome = on;
+        self.out.set_metronome(on);
     }
 
     /// Plays with the sounds of a SoundFont file from now on, or with ours again.
@@ -239,7 +257,7 @@ impl Playback {
             && let Some((what, _)) = self.wanted.take()
         {
             // With no loudspeaker the play button says so; writing goes on in silence.
-            self.hearing = self.out.start(Start { bank, what, from: 0.0, speed: 1.0, levels: vec![1.0] }).is_ok();
+            self.hearing = self.out.start(Start { bank, what, from: 0.0, speed: 1.0, levels: vec![1.0], metronome: false, count_in: false }).is_ok();
         }
         if self.hearing {
             match self.out.status() {
@@ -294,7 +312,7 @@ impl Playback {
             n.selection = ed.selection;
             if ed.has_selection() {
                 self.out.stop();
-                self.play(ed, None);
+                self.play(ed, None, false);
             }
         }
         ctx.request_repaint();
@@ -313,7 +331,7 @@ impl Playback {
             let n = self.now.as_mut()?;
             let levels = n.levels.clone();
             self.hearing = false;
-            if let Err(e) = self.out.start(Start { bank, what: n.what.clone(), from: n.at, speed: f64::from(self.speed), levels }) {
+            if let Err(e) = self.out.start(Start { bank, what: n.what.clone(), from: n.at, speed: f64::from(self.speed), levels, metronome: self.metronome, count_in: n.count_in }) {
                 self.stop();
                 return Some(e);
             }

@@ -29,6 +29,7 @@ struct Desk {
     turn: u64,
     speed: f64,
     levels: Vec<f32>,
+    metronome: bool,
     /// Seconds it takes the device to play one frame.
     frame: f32,
     /// What played before, still fading out.
@@ -80,7 +81,7 @@ impl Output {
             let mut d = lock(&self.desk);
             d.fade(OVERLAP);
             (d.turn, d.speed, d.frame) = (d.turn + 1, s.speed, 1.0 / rate);
-            d.levels = s.levels.clone();
+            (d.levels, d.metronome) = (s.levels.clone(), s.metronome);
             (d.finished, d.heard) = (false, None);
             d.turn
         };
@@ -94,11 +95,12 @@ impl Output {
                 let Some(mut player) = waiting.take() else { return true };
                 let levels = lock(&desk).levels.clone();
                 player.set_levels(|t| levels[t]);
-                player.seek(s.from);
+                if s.count_in { player.count_in(s.from) } else { player.seek(s.from) }
                 let mut d = lock(&desk);
                 if d.turn == turn {
                     player.set_speed(d.speed);
                     player.set_levels(|t| d.levels[t]);
+                    player.set_metronome(d.metronome);
                     d.player = Some(player);
                 }
                 d.turn == turn
@@ -138,6 +140,14 @@ impl Output {
         }
     }
 
+    pub fn set_metronome(&mut self, on: bool) {
+        let mut d = lock(&self.desk);
+        d.metronome = on;
+        if let Some(p) = &mut d.player {
+            p.set_metronome(on);
+        }
+    }
+
     pub fn status(&mut self) -> Status {
         let mut d = lock(&self.desk);
         if let Some(e) = d.failed.take() {
@@ -150,6 +160,7 @@ impl Output {
         }
         match d.heard {
             // Before the instant it is heard, elapsed time counts as none.
+            Some((_, at)) if d.player.as_ref().is_some_and(Player::is_counting) => Status::At(at),
             Some((when, at)) => Status::At(at + when.elapsed().as_secs_f64() * d.speed),
             None => Status::Preparing,
         }

@@ -22,6 +22,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 /// Where the open score was kept before there was a shelf, and still is where a browser has no room for one.
 const SAVED: &str = "score";
 const HEARS: &str = "hears";
+const METRONOME: &str = "metronome";
+const COUNTS_IN: &str = "counts-in";
 const ENSEMBLES: &str = "ensembles";
 const KEYBOARDS: &str = "keyboards";
 /// Below this width, the window is treated as a phone's.
@@ -142,6 +144,9 @@ impl App {
             }
         };
         let mut playback = Playback::new();
+        let on = |key| cc.storage.and_then(|s| s.get_string(key)).is_some_and(|t| t == "yes");
+        playback.set_metronome(on(METRONOME));
+        playback.counts_in = on(COUNTS_IN);
         playback.hears = cc.storage.and_then(|s| s.get_string(HEARS)).is_none_or(|t| t != "no");
         let mut keyboards = Keyboards::new();
         let wanted = cc.storage.and_then(|s| s.get_string(KEYBOARDS)).map_or(Keyboards::USUALLY, |t| t == "yes");
@@ -431,6 +436,11 @@ impl App {
                 self.playback.set_speed(percent / 100.0);
             }
         });
+        let mut clicks = self.playback.metronome();
+        if ui.checkbox(&mut clicks, "Metronome").changed() {
+            self.playback.set_metronome(clicks);
+        }
+        ui.checkbox(&mut self.playback.counts_in, "Count a measure first");
         let part = self.ed.view.parts.len() < self.ed.score().parts.len();
         ui.add_enabled(part, egui::Checkbox::new(&mut self.playback.only_shown, "Only the part shown"));
         let score = self.ed.score();
@@ -2096,6 +2106,9 @@ impl eframe::App for App {
         }
         storage.set_string(KEYBOARDS, if self.keyboards.used() { "yes" } else { "no" }.into());
         storage.set_string(ENSEMBLES, ensembles_to_json(&self.ensembles));
+        for (key, on) in [(METRONOME, self.playback.metronome()), (COUNTS_IN, self.playback.counts_in)] {
+            storage.set_string(key, if on { "yes" } else { "no" }.into());
+        }
         storage.set_string(HEARS, if self.playback.hears { "yes" } else { "no" }.into());
     }
 

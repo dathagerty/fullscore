@@ -26,6 +26,8 @@ pub struct Clock {
     turns: Vec<(f64, f64, f64)>,
     /// Where each caesura cuts notes short, and where it ends.
     cuts: Vec<(f64, f64)>,
+    /// Speeds as marked: whole notes from the start, and seconds per whole note.
+    marks: Vec<(f64, f64)>,
 }
 
 impl Clock {
@@ -51,7 +53,8 @@ impl Clock {
             let secs = turns.last().map_or(0.0, |t| t.1 + (at - t.0) * t.2);
             turns.push((at, secs, pace * held + stop));
         }
-        Clock { measures: starts.into_iter().map(Frac::to_f64).collect(), turns, cuts: cuts.into_iter().map(|c| (c.0.to_f64(), c.1.to_f64())).collect() }
+        let marks = marks.into_iter().map(|m| (m.0.to_f64(), m.1)).collect();
+        Clock { marks, measures: starts.into_iter().map(Frac::to_f64).collect(), turns, cuts: cuts.into_iter().map(|c| (c.0.to_f64(), c.1.to_f64())).collect() }
     }
 
     /// Seconds at a place given in whole notes from the start.
@@ -74,6 +77,12 @@ impl Clock {
     pub fn whole(&self, seconds: f64) -> f64 {
         let t = self.turns[self.turns.partition_point(|t| t.1 <= seconds).saturating_sub(1)];
         t.0 + (seconds.max(0.0) - t.1) / t.2
+    }
+
+    /// Seconds a whole note takes at a moment, but for fermatas.
+    pub fn pace(&self, seconds: f64) -> f64 {
+        let whole = self.whole(seconds) + 1e-9;
+        self.marks[self.marks.partition_point(|m| m.0 <= whole).max(1) - 1].1
     }
 
     /// Where the speed changes, in whole notes from the start, and the seconds a whole note takes

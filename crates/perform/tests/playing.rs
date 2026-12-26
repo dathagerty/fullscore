@@ -1,4 +1,4 @@
-use perform::{Colour, Manner, Note, Performance};
+use perform::{Colour, Manner, Note, Performance, Weight};
 use score::*;
 
 fn f(n: i64, d: i64) -> Frac {
@@ -638,4 +638,31 @@ fn a_plus_mutes_a_horn_and_plucks_a_violin() {
     let how = |track: usize| p.notes.iter().filter(|n| n.track == track).map(|n| (n.manner, n.colour)).collect::<Vec<_>>();
     assert_eq!(how(0), [(Manner::Solo, Colour::Muted), (Manner::Solo, Colour::Plain)]);
     assert_eq!(how(1), [(Manner::Pizzicato, Colour::Plain), (Manner::Solo, Colour::Plain)]);
+}
+
+#[test]
+fn a_metronome_follows_the_groups_of_each_measure() {
+    let mut doc = blank(&["flute"], 3);
+    doc.edit(|t| {
+        t.set_length(0, f(1, 4));
+        t.set_time(2, TimeSig::new(7, 8));
+    });
+    let p = Performance::new(doc.score());
+    let all: Vec<(f64, char)> = p.beats.iter().map(|b| (b.at, match b.weight { Weight::Measure => 'M', Weight::Group => 'G', Weight::Beat => 'b' })).collect();
+    let said: String = all.iter().map(|b| b.1).collect();
+    assert_eq!(&said[..12], "bMbbbMbGbGbb");
+    assert!(close(all[1].0, 1.0) && close(all[5].0, 5.0) && close(all[6].0, 5.5));
+}
+
+#[test]
+fn a_whole_measure_is_counted_and_what_comes_before_the_start() {
+    let mut doc = blank(&["flute"], 3);
+    let count = |doc: &Document, seconds: f64| {
+        let (beats, length) = Performance::new(doc.score()).count_in(seconds);
+        (beats.len(), beats.iter().filter(|b| b.weight == Weight::Measure).count(), length)
+    };
+    assert_eq!(count(&doc, 4.0), (4, 1, 4.0));
+    assert_eq!(count(&doc, 6.0), (6, 2, 6.0));
+    doc.edit(|t| t.set_length(0, f(1, 4)));
+    assert_eq!(count(&doc, 0.0), (7, 2, 7.0), "one two three four, one two three");
 }

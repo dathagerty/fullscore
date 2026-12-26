@@ -60,6 +60,7 @@ struct Playing {
     player: Player,
     needs: VecDeque<Need>,
     from: f64,
+    count_in: bool,
     begun: bool,
     volume: GainNode,
     /// When everything handed over so far will have been heard, by the browser's sound clock.
@@ -113,10 +114,11 @@ impl Output {
         let mut player = Player::new(s.bank.clone(), s.what, audio.sample_rate());
         player.set_levels(|t| s.levels[t]);
         player.set_speed(s.speed);
+        player.set_metronome(s.metronome);
         d.speed = s.speed;
         d.fade(f64::from(OVERLAP));
         let needs = player.needs(s.from).into();
-        d.playing = Some(Playing { bank: s.bank, player, needs, from: s.from, begun: false, volume, until: 0.0, marks: VecDeque::new() });
+        d.playing = Some(Playing { bank: s.bank, player, needs, from: s.from, count_in: s.count_in, begun: false, volume, until: 0.0, marks: VecDeque::new() });
         Ok(())
     }
 
@@ -142,6 +144,12 @@ impl Output {
             p.player.set_levels(|t| levels[t]);
             // Others may be needed sooner now.
             p.needs = p.player.needs(if p.begun { p.player.now() } else { p.from }).into();
+        }
+    }
+
+    pub fn set_metronome(&mut self, on: bool) {
+        if let Some(p) = &mut self.0.borrow_mut().playing {
+            p.player.set_metronome(on);
         }
     }
 
@@ -229,7 +237,7 @@ impl Desk {
                 }
                 p.unpack();
             }
-            p.player.seek(p.from);
+            if p.count_in { p.player.count_in(p.from) } else { p.player.seek(p.from) }
             p.begun = true;
             p.until = audio.current_time() + 0.05;
         }
@@ -242,7 +250,9 @@ impl Desk {
             p.until = p.until.max(audio.current_time() + 0.01);
             let at = p.player.now();
             let Some(length) = p.hand_over(audio, next) else { return };
-            p.marks.push_back((p.until, at, self.speed));
+            // While counting, it stands still.
+            let speed = if p.player.now() == at { 0.0 } else { self.speed };
+            p.marks.push_back((p.until, at, speed));
             p.until += length;
         }
         while spent() < spare && !p.needs.is_empty() {
