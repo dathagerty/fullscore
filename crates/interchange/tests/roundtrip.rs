@@ -1157,3 +1157,32 @@ fn fingerings_belong_to_one_note_of_a_chord() {
     let read = from_musicxml(self::doc(&format!("<measure number=\"1\">{START}{two}</measure>")).as_bytes()).unwrap();
     assert_eq!(read.lost.len(), 1);
 }
+
+#[test]
+fn beams_and_stems_are_by_hand_only_where_the_rules_differ() {
+    let e = |step: &str, stem: &str, beam: &str| note(step, 1, "eighth", &format!("<stem>{stem}</stem>{}", if beam.is_empty() { String::new() } else { format!("<beam number=\"1\">{beam}</beam>") }));
+    let usual = ["begin", "continue", "continue", "end"].map(|b| e("C", "down", b)).concat();
+    // Two by two, then one alone and a stem the wrong way.
+    let other = [e("C", "down", "begin"), e("C", "down", "end"), e("C", "down", ""), e("C", "up", "")].concat();
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{usual}{other}</measure>")).as_bytes()).unwrap();
+    let id = StaffId { part: 0, staff: 0 };
+    let set = |s: &Score| s.voice(id, 0, 0).iter().map(|e| (e.set.beam, e.set.stem)).collect::<Vec<_>>();
+    let plain = (Beaming::Usual, None);
+    let apart = (Beaming::Apart, None);
+    assert_eq!(set(&i.score), [plain, plain, plain, plain, plain, plain, apart, (Beaming::Apart, Some(Way::Up))]);
+    assert_eq!(set(&back(&i.score).score), set(&i.score));
+
+    // A file that has no beams at all says nothing about them.
+    let bare = "C".repeat(8).chars().map(|c| note(&c.to_string(), 1, "eighth", "")).collect::<String>();
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{bare}</measure>")).as_bytes()).unwrap();
+    assert_eq!(set(&i.score), [plain; 8]);
+    let mut sung = Document::new(i.score);
+    sung.edit(|t| (0..8).for_each(|n| {
+        t.set_beaming(Loc { staff: id, measure: 0, voice: 0, at: Frac::new(n, 8) }, Beaming::Apart);
+    }));
+    let i = back(sung.score());
+    assert_eq!(set(&i.score), [plain, apart, apart, apart, plain, apart, apart, apart]);
+    // Neither does one with beams as usual, across the beats of a tuplet or not.
+    let i = back(&demo());
+    assert!(i.score.parts.iter().flat_map(|p| &p.staves).flat_map(|s| &s.measures).flat_map(|m| m.voices.iter().flatten()).all(|e| e.set == ByHand::default()));
+}

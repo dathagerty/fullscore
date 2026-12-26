@@ -4,7 +4,7 @@
 
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::Unit;
-use crate::measure::{CHORD, Chord, SUNG, goes_up};
+use crate::measure::{CHORD, Chord, SUNG};
 use crate::scene::{Pt, across, pt};
 use crate::smufl::{self, CODA, HEAD, PED, SEGNO, SMALL, WAVE_STEP, barline};
 use score::*;

@@ -1,5 +1,6 @@
 use crate::chords;
 use score::*;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 struct Xml {
@@ -63,6 +64,7 @@ pub fn to_musicxml(s: &Score) -> String {
     }
     x.open("encoding");
     x.text("software", "fullscore");
+    x.line("<supports element=\"beam\" type=\"yes\"/>");
     x.close("encoding");
     x.close("identification");
     if !s.header.subtitle.is_empty() {
@@ -374,6 +376,7 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
 
     let mut first = true;
     for id in &ids {
+        let beams = beams(s, *id, m);
         for v in 0..VOICES {
             let events = s.voice(*id, m, v);
             if events.is_empty() && v > 0 {
@@ -425,6 +428,7 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
             for (i, e) in events.iter().enumerate() {
                 let loc = Loc { staff: *id, measure: m, voice: v, at: events[..i].iter().map(|e| e.dur.len()).sum() };
                 let edge = Edge {
+                    beams: beams.get(&(v, i)).cloned().unwrap_or_default(),
                     start: groups.iter().any(|(r, _)| r.start == i),
                     stop: groups.iter().any(|(r, _)| r.end == i + 1),
                     leaps: leaps.iter().enumerate().flat_map(|(n, l)| {
@@ -553,12 +557,35 @@ fn directions(s: &Score, m: usize, units: impl Fn(Frac) -> i64, x: &mut Xml) {
 /// The number of dashes that go with words about the speed, as those of others count from one.
 const SPEED: u8 = 9;
 
-/// Whether an event is at the start or end of a tuplet.
+/// What each beam does at each note, by voice and event, from the outermost.
+fn beams(s: &Score, id: StaffId, m: usize) -> HashMap<(usize, usize), Vec<&'static str>> {
+    let content = s.staff_measure(id, m);
+    let mut out: HashMap<_, Vec<_>> = HashMap::new();
+    for g in content.beams(s.measures[m].time, s.late(m), true).into_iter().filter(|g| g.events.len() > 1) {
+        let flags: Vec<usize> = content.voices[g.voice][g.events.clone()].iter().map(|e| e.dur.base.flags()).collect();
+        for (_, run, right) in beam_runs(&flags) {
+            for i in run.clone() {
+                out.entry((g.voice, g.events.start + i)).or_default().push(match (run.len(), i) {
+                    (1, _) if right => "forward hook",
+                    (1, _) => "backward hook",
+                    (_, i) if i == run.start => "begin",
+                    (n, i) if i + 1 == run.start + n => "end",
+                    _ => "continue",
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Whether an event is at the start or end of a tuplet, and its beams.
 struct Edge {
     start: bool,
     stop: bool,
     /// Slurs to and from other voices, by number, and whether they start here.
     leaps: Vec<(usize, bool, Option<Way>)>,
+    /// What each beam does at this note, from the outermost.
+    beams: Vec<&'static str>,
 }
 
 /// The numbers of slurs between voices are after those of all others.
@@ -631,6 +658,9 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         staff.iter().for_each(|n| x.text("staff", n));
 
         let first = i == 0;
+        for (level, kind) in edge.beams.iter().enumerate().filter(|_| first) {
+            x.line(&format!("<beam number=\"{}\">{kind}</beam>", level + 1));
+        }
         // What belongs to the start goes on the first side of a tremolo, and to the end on the last.
         let shown = Event {
             artics: if second { vec![] } else { e.artics.clone() },
@@ -642,7 +672,7 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             ..Event::rest(e.dur)
         };
         let leaps = edge.leaps.iter().copied().filter(|(_, starts, _)| if *starts { !second } else { second == pair }).collect();
-        let edge = Edge { start: edge.start && !second, stop: edge.stop && second == pair, leaps };
+        let edge = Edge { start: edge.start && !second, stop: edge.stop && second == pair, leaps, beams: edge.beams.clone() };
         // A slur from the graces before ends on the first note, and one to those after starts on the last.
         let graced = first && (e.before.slur && !second || e.after.slur && second == pair);
         let gliss_out = if second == pair { slid(e, s.next_event(loc).map(|n| n.1), i, second) } else { None };

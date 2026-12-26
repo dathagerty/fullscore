@@ -791,11 +791,6 @@ fn place_beside(chords: &mut [Chord], clefs: &mut [SmallClef]) {
 /// Which voices have something in a measure of a staff.
 type Among = [bool; VOICES];
 
-/// Whether the stems of a voice go up when there are others: those of the first and third do.
-pub fn goes_up(voice: usize) -> bool {
-    voice.is_multiple_of(2)
-}
-
 /// Engraves one chord or rest, its stem pointing `up` or down if that is settled already.
 fn chord(
     e: &Event,
@@ -875,8 +870,7 @@ fn chord(
     if let Some(way) = e.set.stem {
         c.up = way == Way::Up;
     } else if !both {
-        // On a single line stems all go up.
-        c.up = up.unwrap_or(r.of.lines == 1 || lo - 4 > 4 - hi);
+        c.up = up.unwrap_or(stem_goes_up(r.of.lines, hi, lo));
     }
     let shape = |p: Pitch| r.of.drum(p).map_or(score::Head::Normal, |d| d.head);
     let glyphs: Vec<char> = notes.iter().map(|n| smufl::head(shape(n.1), e.dur.base)).collect();
@@ -1150,96 +1144,16 @@ fn collide(u: &Chord, l: &Chord) -> Option<Aside> {
 
 /// Joins short notes by beams. For `late` see [`Score::late`].
 fn group_beams(e: &mut StaffEng, content: &StaffMeasure, time: TimeSig, late: Frac) {
-    let beat = time.beat();
-    let half = Frac::new(1, 2);
-    // Plain eighths in common time are beamed by the half bar.
-    let by_half = time.unit == 4 && time.beats.is_multiple_of(2) && time.groups.is_empty();
-    let unit = if time.unit >= 8 && beat.num() == 1 {
-        if time.beats == 3 { time.len() } else { Frac::new(1, 4) }
-    } else {
-        beat
-    };
-    // From where to where a moment is beamed together with others.
-    let span = |at: Frac| match time.group_at(late + at).filter(|_| time.unit >= 8) {
-        Some((start, len)) => (start - late, start + len - late),
-        None => ((late + at).floor_to(unit) - late, (late + at).floor_to(unit) + unit - late),
-    };
-    // The same for plain eighths, over two quarters.
-    let pair = |at: Frac| match time.group_at(late + at).map(|(start, len)| (start - late, len)) {
-        Some((start, len)) if len.is_multiple_of(half) => start + (at - start).floor_to(half),
-        Some(_) => (late + at).floor_to(unit),
-        None => (late + at).floor_to(half),
-    };
-    // A tuplet that lasts beyond a beat is beamed as one all the same.
-    let mut long: HashMap<usize, Frac> = HashMap::new();
-    let mut offset = 0;
-    for events in &content.voices {
-        for (r, _) in tuplet_groups(events) {
-            let r = r.start + offset..r.end + offset;
-            let (first, last) = (&e.chords[r.start], &e.chords[r.end - 1]);
-            if last.at + last.dur.len() > span(first.at).1 {
-                long.extend(r.map(|i| (i, first.at)));
-            }
-        }
-        offset += events.len();
-    }
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut open: Option<(usize, Frac, bool)> = None;
-    for (i, c) in e.chords.iter().enumerate() {
-        if c.heads.is_empty() || c.dur.base.flags() == 0 || c.other.is_some() {
-            open = None;
-            continue;
-        }
-        let key = (c.voice, long.get(&i).copied().unwrap_or(span(c.at).0), c.dur.tuplet.is_some());
-        match groups.last_mut() {
-            Some(g) if open == Some(key) => g.push(i),
-            _ => groups.push(vec![i]),
-        }
-        open = Some(key);
-    }
-    if by_half || time.unit == 4 && !time.groups.is_empty() {
-        let eighths = |g: &[usize], e: &StaffEng| {
-            g.len() == 2 && g.iter().all(|i| e.chords[*i].dur == Dur::new(Base::Eighth))
-        };
-        let mut merged: Vec<Vec<usize>> = Vec::new();
-        for g in groups {
-            if let Some(last) = merged.last_mut()
-                && eighths(last, e)
-                && eighths(&g, e)
-                && last[1] + 1 == g[0]
-                && pair(e.chords[last[0]].at) == pair(e.chords[g[0]].at)
-                && e.chords[last[0]].voice == e.chords[g[0]].voice
-            {
-                last.extend(g);
-            } else {
-                merged.push(g);
-            }
-        }
-        groups = merged;
-    }
-    // Then what was chosen by hand.
-    let mut chosen: Vec<Vec<usize>> = Vec::new();
-    for (first, i) in groups.iter().flat_map(|g| g.iter().enumerate().map(|(n, i)| (n == 0, *i))) {
-        let c = &e.chords[i];
-        let after = chosen.last().and_then(|g| g.last()).is_some_and(|l| l + 1 == i && e.chords[*l].voice == c.voice);
-        let joined = match c.set.beam {
-            Beaming::Usual => !first,
-            Beaming::Apart => false,
-            Beaming::Together => after,
-        };
-        match chosen.last_mut() {
-            Some(g) if joined => g.push(i),
-            _ => chosen.push(vec![i]),
-        }
-    }
-    let groups = chosen;
-
-    for g in groups.into_iter().filter(|g| g.len() > 1) {
+    // Chords are one for each event, voice after voice.
+    let before = |voice: usize| content.voices[..voice].iter().map(Vec::len).sum::<usize>();
+    let groups = content.beams(time, late, true).into_iter();
+    let groups = groups.map(|g| g.events.map(|i| i + before(g.voice)).collect::<Vec<usize>>());
+    for g in groups.filter(|g| g.len() > 1) {
         let both = e.chords.iter().any(|c| c.voice != e.chords[g[0]].voice);
         let hi = g.iter().filter_map(|i| e.chords[*i].heads.first()).map(|h| h.pos).min().unwrap_or(4);
         let lo = g.iter().filter_map(|i| e.chords[*i].heads.last()).map(|h| h.pos).max().unwrap_or(4);
         let chosen = g.iter().find_map(|i| e.chords[*i].set.stem);
-        let up = if let Some(way) = chosen { way == Way::Up } else if both { goes_up(e.chords[g[0]].voice) } else { e.lines == 1 || lo - 4 > 4 - hi };
+        let up = if let Some(way) = chosen { way == Way::Up } else if both { goes_up(e.chords[g[0]].voice) } else { stem_goes_up(e.lines, hi, lo) };
         let flags: Vec<usize> = g.iter().map(|i| e.chords[*i].dur.base.flags()).collect();
         let runs = beam_runs(&flags);
         for &i in &g {
@@ -1251,26 +1165,6 @@ fn group_beams(e: &mut StaffEng, content: &StaffMeasure, time: TimeSig, late: Fr
         }
         e.beams.push(Beam { chords: g, up, y: (0.0, 0.0), runs });
     }
-}
-
-/// Runs of beam at each level, for notes with these many flags.
-fn beam_runs(flags: &[usize]) -> Vec<(usize, Range<usize>, bool)> {
-    let mut runs = Vec::new();
-    for level in 0..flags.iter().copied().max().unwrap_or(0) {
-        let mut i = 0;
-        while i < flags.len() {
-            if flags[i] <= level {
-                i += 1;
-                continue;
-            }
-            let start = i;
-            while i < flags.len() && flags[i] > level {
-                i += 1;
-            }
-            runs.push((level, start..i, start == 0));
-        }
-    }
-    runs
 }
 
 /// Points a chord's stem the other way.

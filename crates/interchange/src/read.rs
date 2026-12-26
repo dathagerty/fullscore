@@ -3,7 +3,7 @@ use crate::kits::{self, Sounds};
 use crate::signs::Signs;
 use roxmltree::{Document, Node, ParsingOptions};
 use score::{Note, *};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::fmt;
 use std::io::{Cursor, Read};
@@ -122,6 +122,8 @@ struct Raw {
     signs: [Option<i8>; 2],
     /// Whether its stem points up, if the file says.
     up: Option<bool>,
+    /// The beam it is under, by number, and whether that goes on from a note before.
+    beam: Option<(usize, bool)>,
 }
 
 impl Raw {
@@ -207,6 +209,8 @@ type Spot = (usize, Frac, usize, String);
 
 #[derive(Default)]
 pub struct PartState {
+    /// The last beam begun in each voice, and on which staff.
+    beams: HashMap<String, (usize, usize)>,
     divisions: i64,
     clock: Clock,
     transposition: Interval,
@@ -281,12 +285,23 @@ struct Reader<'a> {
     kits: Vec<Vec<Option<Rc<Sounds>>>>,
     /// Gradual changes of speed that the file doesn't say the end of.
     endless: Vec<Moment>,
+    /// Whether the file says which notes have beams.
+    beamed: bool,
+    /// How many beams there were so far, and those from one staff to another.
+    beams: usize,
+    between: HashSet<usize>,
 }
 
 impl<'a> Reader<'a> {
     fn new(root: Node<'a, 'a>) -> Self {
         let parts = all(root, "part").map(|p| all(p, "measure").collect()).collect();
-        Reader { root, parts, lost: BTreeMap::new(), signs: Signs::default(), kits: Vec::new(), endless: Vec::new() }
+        // Or else that nothing has one.
+        let says = |n: Node| n.has_tag_name("supports") && n.attribute("element") == Some("beam") && n.attribute("type") == Some("yes");
+        let beamed = root.descendants().any(|n| n.has_tag_name("beam") || says(n));
+        Reader {
+            root, parts, beamed,
+            lost: BTreeMap::new(), signs: Signs::default(), kits: Vec::new(), endless: Vec::new(), beams: 0, between: HashSet::new(),
+        }
     }
 
     fn lose(&mut self, what: &'static str) {
@@ -313,6 +328,12 @@ impl<'a> Reader<'a> {
             self.lose("where to stop after a D.C. or D.S., as no Fine or coda is marked");
         }
         score.check().map_err(bad)?;
+        // Files say it for every note.
+        for part in 0..score.parts.len() {
+            for staff in 0..score.parts[part].staves.len() {
+                (0..count).for_each(|m| score.forget_usual(StaffId { part, staff }, m));
+            }
+        }
         let lost = self.lost.iter().map(|(what, n)| format!("{what} ({n})")).collect();
         Ok(Import { score, lost })
     }
@@ -726,8 +747,23 @@ impl<'a> Reader<'a> {
             Some(i) if list[i].len != len || pitch.is_none() => return self.lose("overlapping notes in one voice"),
             Some(i) => i,
             None => {
+                let beam = all(n, "beam").find(|b| b.attribute("number").is_none_or(|n| n == "1")).and_then(|b| b.text());
+                let beam = match beam.map(str::trim) {
+                    Some("begin") => {
+                        self.beams += 1;
+                        st.beams.insert(voice.clone(), (self.beams, staff));
+                        Some((self.beams, false))
+                    }
+                    Some("continue" | "end") => st.beams.get(&voice).map(|(b, from)| {
+                        if *from != staff {
+                            self.between.insert(*b);
+                        }
+                        (*b, true)
+                    }),
+                    _ => None,
+                };
                 let up = text(n, "stem").and_then(|s| ["down", "up"].iter().position(|w| *w == s)).map(|i| i == 1);
-                list.push(Raw { at, len, dur, event: Event::rest(Dur::new(Base::Quarter)), pair: None, signs: [None; 2], up });
+                list.push(Raw { at, len, dur, event: Event::rest(Dur::new(Base::Quarter)), pair: None, signs: [None; 2], up, beam });
                 list.len() - 1
             }
         };
@@ -1679,6 +1715,8 @@ impl<'a> Reader<'a> {
         raw.sort_by_key(|r| r.at);
         let raw = self.join_pairs(raw);
         let mut out = Vec::new();
+        // The beam of the note before.
+        let mut under = None;
         let mut at = Frac::ZERO;
         for r in raw {
             if r.at < at || r.at + r.len > full {
@@ -1716,6 +1754,13 @@ impl<'a> Reader<'a> {
                     e.phrase_end = r.event.phrase_end;
                     e.before = r.event.before.clone();
                     e.lyrics = r.event.lyrics.clone();
+                    if self.beamed && !e.is_rest() && e.dur.base.flags() > 0 {
+                        let on = r.beam.is_some_and(|(b, on)| on && under == Some(b));
+                        e.set.beam = if on { Beaming::Together } else { Beaming::Apart };
+                    }
+                }
+                if !e.is_rest() && r.beam.is_none_or(|b| !self.between.contains(&b.0)) {
+                    e.set.stem = r.up.map(Way::of);
                 }
                 if i + 1 == n {
                     e.gliss = r.event.gliss && !e.is_rest();
@@ -1724,6 +1769,7 @@ impl<'a> Reader<'a> {
                 out.push(e);
             }
             at = r.at + r.len;
+            under = r.beam.map(|b| b.0);
         }
         rests(&mut out, at, full, time)?;
         Some(out)

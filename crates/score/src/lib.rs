@@ -11,6 +11,7 @@
 //! All mutation goes through [`Document::edit`], which records inverse operations for undo and
 //! bumps a revision per touched measure so that layout can be incremental.
 
+mod beams;
 mod chord;
 mod cue;
 mod demo;
@@ -35,6 +36,7 @@ mod signs;
 mod tempo;
 mod time;
 
+pub use beams::{BeamRun, Beamed, beam_runs, goes_up, stem_goes_up};
 pub use chord::{Harmony, Tone};
 pub use cue::Cue;
 pub use demo::demo;
