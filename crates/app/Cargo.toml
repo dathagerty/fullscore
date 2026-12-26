@@ -49,7 +49,7 @@ homepage = "https://github.com/dathagerty/fullscore"
 publisher = "Fullscore"
 authors = ["The Fullscore authors"]
 category = "Music"
-icons = ["../../assets/icon.png", "../../assets/icon-256.png", "../../assets/icon.ico"]
+icons = ["../../assets/icon.icns", "../../assets/icon.ico", "../../assets/icon.png"]
 resources = [
     { src = "../../LICENSE", target = "licenses/Fullscore.txt" },
     { src = "../../sounds/LICENSE", target = "licenses/Sounds.txt" },

@@ -6,7 +6,7 @@ fn main() -> eframe::Result {
     // On a Mac the icon comes with the app bundle, and an empty one here leaves it alone.
     let icon = match cfg!(target_os = "macos") {
         true => IconData::default(),
-        false => eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon-256.png")).expect("our own icon"),
+        false => eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon.png")).expect("our own icon"),
     };
     let viewport = ViewportBuilder::default()
         .with_title("Fullscore")

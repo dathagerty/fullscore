@@ -25,7 +25,8 @@ left, _, right, _ = font.getbbox(CLEF, anchor="ls")
 # The clef's baseline is the G line, the second from below.
 draw.text((middle - (left + right) / 2, middle + space), CLEF, font=font, fill=PAPER, anchor="ls")
 
-icon.resize((256, 256), Image.LANCZOS).save(ASSETS / "icon-256.png", optimize=True)
 icon = icon.resize((SIZE, SIZE), Image.LANCZOS)
-icon.save(ASSETS / "icon.png", optimize=True)
+icon.save(ASSETS / "icon.icns")
 icon.save(ASSETS / "icon.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 256)])
+# For Linux, where AppImage takes none over 512.
+icon.resize((256, 256), Image.LANCZOS).save(ASSETS / "icon.png", optimize=True)
