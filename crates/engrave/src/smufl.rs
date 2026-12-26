@@ -157,6 +157,11 @@ pub fn ornament(o: OrnamentKind) -> char {
 /// The size of cues.
 pub const CUE: f32 = 0.72;
 
+/// Time signatures that are signs rather than numbers, and what joins the numbers of a sum.
+pub const COMMON_TIME: char = '\u{E08A}';
+pub const CUT_TIME: char = '\u{E08B}';
+pub const TIME_PLUS: [char; 1] = ['\u{E08D}'];
+
 /// "Ped."
 pub const PED: char = '\u{E650}';
 

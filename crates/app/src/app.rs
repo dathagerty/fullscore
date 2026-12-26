@@ -76,6 +76,8 @@ enum Dialog {
     /// The scores on the shelf, once they are known, and which is about to be deleted.
     Shelf { all: Option<Vec<shelf::Entry>>, deleting: Option<usize> },
     Header(Header),
+    /// A time signature: from which measure, how it is written and how its beats go together, as typed.
+    Time { measure: usize, beats: u8, unit: u8, groups: String, shown: bool },
     Tempo { measure: usize, at: Frac, text: String, quarters: f32 },
     /// A gradual change of tempo, or the end of it: where, and whether one is there.
     Pace { measure: usize, at: Frac, len: Frac, text: String, way: PaceWords, to: Option<f32>, old: bool },
@@ -1135,20 +1137,32 @@ impl App {
         }
     }
 
+    fn set_time(&mut self, m: usize, t: TimeSig) {
+        if !self.ed.edit(|x| x.set_time(m, t)) {
+            self.ed.notice = Some("A tuplet would cross a barline in that time signature.".into());
+        }
+    }
+
     fn measure_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(230.0);
         let m = self.ed.current_measure();
         let info = self.ed.score().measures[m].clone();
         ui.label(RichText::new(format!("From measure {}", m + 1)).small().color(theme::FAINT));
         ui.menu_button("Time signature", |ui| tall(ui, |ui| {
-            for (b, u) in [(4, 4), (3, 4), (2, 4), (2, 2), (5, 4), (6, 4), (3, 8), (6, 8), (7, 8), (9, 8), (12, 8)] {
-                let t = TimeSig::new(b, u);
-                if ui.selectable_label(info.time == t, format!("{b}/{u}")).clicked() {
-                    if !self.ed.edit(|x| x.set_time(m, t)) {
-                        self.ed.notice = Some("A tuplet would cross a barline in that time signature.".into());
-                    }
+            let signs = [(4, "C  (4/4)"), (2, "C with a stroke  (2/2)")].map(|(n, name)| (TimeSig::new(n, n).symbol(), name.to_string()));
+            let plain = [(4, 4), (3, 4), (2, 4), (2, 2), (5, 4), (6, 4), (3, 8), (5, 8), (6, 8), (7, 8), (9, 8), (12, 8)]
+                .map(|(b, u)| (Some(TimeSig::new(b, u)), format!("{b}/{u}")));
+            for (t, name) in signs.into_iter().chain(plain) {
+                let Some(t) = t else { continue };
+                if ui.selectable_label(info.time == t, name).clicked() {
+                    self.set_time(m, t);
                     ui.close();
                 }
+            }
+            if ui.button("Other, or in groups…").on_hover_text("Such as 7/8 as 3+2+2").clicked() {
+                let t = info.time;
+                self.dialog = Dialog::Time { measure: m, beats: t.beats, unit: t.unit, groups: t.groups.to_string(), shown: t.look == TimeLook::Sum };
+                ui.close();
             }
         }));
         ui.menu_button("Key signature", |ui| tall(ui, |ui| {
@@ -1397,6 +1411,7 @@ impl App {
             Dialog::Sounds { kit, .. } => kit.title(),
             Dialog::Mixer => "Mixer",
             Dialog::Header(_) => "Title and composer",
+            Dialog::Time { .. } => "Time signature",
             Dialog::Tempo { .. } => "Tempo",
             Dialog::Pace { .. } => "Change of tempo",
             Dialog::Pages { .. } => "Page setup",
@@ -1539,6 +1554,26 @@ impl App {
                             self.canvas.reveal = true;
                         }
                     });
+                }
+                Dialog::Time { measure, beats, unit, groups, shown } => {
+                    ui.horizontal(|ui| time_fields(ui, beats, unit));
+                    field(ui, "Groups of beats, such as 3+2 (or leave empty)", groups);
+                    ui.checkbox(shown, "Write the groups out");
+                    let plain = TimeSig::new(*beats, *unit);
+                    let parsed = groups.parse::<Groups>().ok();
+                    let time = parsed.and_then(|g| plain.grouped(g, *shown && !g.is_empty()));
+                    if time.is_none() {
+                        ui.label(RichText::new(format!("The groups should add up to {beats}.")).color(theme::FAINT));
+                    }
+                    if let Some(ok) = confirm(ui, "Apply") {
+                        match time {
+                            Some(t) if ok => {
+                                self.set_time(*measure, t);
+                                open = false;
+                            }
+                            _ => open = ok,
+                        }
+                    }
                 }
                 Dialog::Tempo { measure, at, text, quarters } => {
                     field(ui, "Marking, such as Allegro", text);
@@ -2006,6 +2041,17 @@ pub fn confirm(ui: &mut Ui, accept: &str) -> Option<bool> {
     .inner
 }
 
+/// How many beats of which value.
+fn time_fields(ui: &mut Ui, beats: &mut u8, unit: &mut u8) {
+    ui.add(egui::DragValue::new(beats).range(1..=64));
+    ui.label("/");
+    egui::ComboBox::from_id_salt("unit").width(60.0).selected_text(unit.to_string()).show_ui(ui, |ui| {
+        for u in [1, 2, 4, 8, 16, 32] {
+            ui.selectable_value(unit, u, u.to_string());
+        }
+    });
+}
+
 /// The score to make, once everything about it has been chosen.
 fn new_score(ui: &mut Ui, n: &mut NewScore, own: &mut Vec<Ensemble>, open: &mut bool) -> Option<Score> {
     field(ui, "Title", &mut n.title);
@@ -2051,13 +2097,7 @@ fn new_score(ui: &mut Ui, n: &mut NewScore, own: &mut Vec<Ensemble>, open: &mut 
         });
     });
     row(ui, "Time", &mut |ui| {
-        ui.add(egui::DragValue::new(&mut n.beats).range(1..=16));
-        ui.label("/");
-        egui::ComboBox::from_id_salt("unit").width(60.0).selected_text(n.unit.to_string()).show_ui(ui, |ui| {
-            for u in [2, 4, 8, 16] {
-                ui.selectable_value(&mut n.unit, u, u.to_string());
-            }
-        });
+        time_fields(ui, &mut n.beats, &mut n.unit);
     });
     row(ui, "Measures", &mut |ui| {
         ui.add(egui::DragValue::new(&mut n.measures).range(1..=500));

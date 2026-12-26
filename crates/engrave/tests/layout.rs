@@ -868,6 +868,36 @@ fn a_tuplet_over_several_beats_has_one_beam_and_one_number() {
     assert_eq!((fives, beams), (2, 2));
 }
 
+#[test]
+fn beams_follow_the_groups_of_a_time_signature() {
+    let id = StaffId { part: 0, staff: 0 };
+    let beams = |time: TimeSig| {
+        let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 1, time, Key::new(0)));
+        doc.edit(|t| {
+            let mut loc = Loc { staff: id, measure: 0, voice: 0, at: Frac::ZERO };
+            for _ in 0..(time.len() / Frac::new(1, 8)).num() {
+                loc = t.enter(loc, Dur::new(Base::Eighth), &[Pitch::new(Step::C, 0, 5)]).unwrap();
+            }
+        });
+        let layout = Engraver::default().layout(&doc, &View::full(doc.score(), false), Flow::Continuous);
+        let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+        let stems: Vec<Rect> = scene.items.iter().filter(|i| matches!(i.shape, Shape::Glyph { ch: '\u{E0A4}', .. })).map(bounds).collect();
+        let all = scene.items.iter().filter(|i| matches!(i.shape, Shape::Quad(_))).map(bounds).filter(|b| b.max.x - b.min.x > 1.0 && b.max.y - b.min.y > 0.3);
+        let mut all: Vec<Rect> = all.collect();
+        all.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        all.iter().map(|b| stems.iter().filter(|h| h.max.x > b.min.x - 0.2 && h.min.x < b.max.x + 0.2).count()).collect::<Vec<_>>()
+    };
+    let grouped = |beats, unit, g: &str| TimeSig::new(beats, unit).grouped(g.parse().unwrap(), true).unwrap();
+    assert_eq!(beams(TimeSig::new(5, 8)), [3, 2]);
+    assert_eq!(beams(grouped(5, 8, "2+3")), [2, 3]);
+    assert_eq!(beams(TimeSig::new(7, 8)), [2, 2, 3]);
+    assert_eq!(beams(grouped(8, 8, "3+2+3")), [3, 2, 3]);
+    assert_eq!(beams(TimeSig::new(4, 4)), [4, 4]);
+    assert_eq!(beams(TimeSig::new(5, 4)), [2, 2, 2, 2, 2]);
+    assert_eq!(beams(grouped(5, 4, "3+2")), [2, 2, 2, 4]);
+    assert_eq!(beams(TimeSig::new(6, 8)), [3, 3]);
+}
+
 /// Eighth notes with two verses under them, loud and with words above, over several systems.
 fn sung() -> Document {
     let staff = StaffId { part: 0, staff: 0 };

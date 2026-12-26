@@ -318,8 +318,12 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
             x.close("key");
         }
         if new_time {
-            x.open("time");
-            x.text("beats", info.time.beats);
+            let cut = info.time.unit == 2;
+            x.open(if info.time.look != TimeLook::Symbol { "time" } else if cut { "time symbol=\"cut\"" } else { "time symbol=\"common\"" });
+            match info.time.look {
+                TimeLook::Sum => x.text("beats", info.time.groups),
+                _ => x.text("beats", info.time.beats),
+            }
             x.text("beat-type", info.time.unit);
             x.close("time");
         }

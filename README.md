@@ -21,6 +21,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Pedal marks for piano, celesta and vibraphone, heard in playback.
 - Hairpins, playing instructions and expression text over any selection, on every selected staff that plays; tremolos on one
   note or between two.
+- Any time signature, in groups such as 3+2+2 that beams follow and the signature can show, or as C or cut C.
 - Tempo marks at any note, and *rit.*, *accel.* and the like over any stretch, which playback follows. *A tempo* brings the speed back.
 - Chord symbols, transposed for each player like the notes.
 - Trills, with a line that follows the note through ties and over systems, short trills, mordents and turns, with
@@ -55,6 +56,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Cues in MusicXML, in or out
 - Recording from a MIDI keyboard in time: notes from one are written one after another
 - A real tam-tam: a slowed cymbal stands in for it
+- Groups of beats in MusicXML, unless the time signature shows them
 - Moving staves, slurs and tempo marks by hand. Dynamics and other marks can be moved, but MusicXML leaves that out, as every program has its own usual places
 - An iPhone and iPad app in the App Store: you have to build it yourself, on a Mac
 

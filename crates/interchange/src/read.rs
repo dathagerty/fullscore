@@ -1856,8 +1856,15 @@ fn plain_clef(c: Node) -> bool {
 fn time(t: Node) -> Option<TimeSig> {
     let sum = |s: String| s.split('+').map(|b| b.trim().parse::<u32>().ok()).sum::<Option<u32>>();
     let (beats, unit) = (sum(text(t, "beats")?)?, text(t, "beat-type")?.parse::<u32>().ok()?);
-    let fine = all(t, "beats").count() == 1 && (1..=64).contains(&beats) && unit.is_power_of_two() && unit <= 64;
-    fine.then(|| TimeSig::new(beats as u8, unit as u8))
+    let one = all(t, "beats").count() == 1;
+    let plain = TimeSig::new(u8::try_from(beats).ok()?, u8::try_from(unit).ok()?);
+    let time = match t.attribute("symbol") {
+        // Only where it means that. Some files have it on others.
+        Some("common") if unit == 4 => plain.symbol(),
+        Some("cut") if unit == 2 => plain.symbol(),
+        _ => text(t, "beats")?.parse().ok().filter(|_| text(t, "beats").is_some_and(|b| b.contains('+'))).and_then(|g| plain.grouped(g, true)),
+    };
+    Some(time.unwrap_or(plain)).filter(|t| one && t.is_valid())
 }
 
 fn metronome(n: Node) -> Option<f32> {

@@ -1136,6 +1136,14 @@ impl Tx<'_> {
         if old_time == time {
             return true;
         }
+        if (old_time.beats, old_time.unit) == (time.beats, time.unit) {
+            // Only written or divided another way.
+            for m in from..end {
+                let info = MeasureInfo { time, ..self.score.measures[m].clone() };
+                self.apply(Op::Info { measure: m, info });
+            }
+            return true;
+        }
         let total: Frac = self.score.measures[from..end].iter().map(MeasureInfo::len).sum();
         let bars = total / time.len();
         let count = ((bars.num() + bars.den() - 1) / bars.den()).max(1) as usize;

@@ -8,7 +8,7 @@ const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
 /// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing;
 /// 7 added clef changes inside a measure; 8 added lyrics, and notes
-/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`, `pages`, `turn` and octave lines; 14 added pedals and cues; 15 added marks for the upper voices alone; 16 added marks moved by hand.
+/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`, `pages`, `turn` and octave lines; 14 added pedals and cues; 15 added marks for the upper voices alone; 16 added marks moved by hand, and how times are written and divided.
 const VERSION: u32 = 16;
 
 #[derive(Serialize)]
@@ -115,8 +115,8 @@ impl Score {
         }
         for (i, m) in self.measures.iter().enumerate() {
             let t = m.time;
-            if !(1..=64).contains(&t.beats) || !t.unit.is_power_of_two() || t.unit > 64 {
-                return Err(format!("measure {} has time signature {}/{}", i + 1, t.beats, t.unit));
+            if !t.is_valid() {
+                return Err(format!("measure {} has an impossible time signature, {t}", i + 1));
             }
             if m.key.fifths.abs() > 7 {
                 return Err(format!("measure {} has a key of {} fifths", i + 1, m.key.fifths));

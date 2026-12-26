@@ -459,26 +459,25 @@ pub fn engrave_rests(s: &Score, staves: &[StaffId], concert: bool, ms: Range<usi
     MeasureEng { staves, cols, lead, tail, len: s.measures[ms.start].len(), span: ms.len(), repeat }
 }
 
-fn number(n: usize, x: f32, width: f32, y: f32) -> Vec<Fixed> {
-    let glyphs: Vec<(char, f32)> =
-        smufl::digits(n, smufl::TIME_ZERO).map(|c| (c, music_bounds(c).max.x + 0.08)).collect();
-    let total: f32 = glyphs.iter().map(|g| g.1).sum();
+fn glyphs(line: &[char], x: f32, width: f32, y: f32) -> (Vec<Fixed>, f32) {
+    // A plus sign has room on both sides.
+    let room = |c: char| if smufl::TIME_PLUS.contains(&c) { 0.16 } else { 0.0 };
+    let all: Vec<(char, f32)> = line.iter().map(|c| (*c, music_bounds(*c).max.x + 0.08 + 2.0 * room(*c))).collect();
+    let total: f32 = all.iter().map(|g| g.1).sum();
     let mut x = x + (width - total) / 2.0;
-    glyphs
-        .into_iter()
-        .map(|(glyph, w)| {
-            let f = Fixed { glyph, x, y, scale: 1.0 };
-            x += w;
-            f
-        })
-        .collect()
+    let placed = all.into_iter().map(|(glyph, w)| {
+        let f = Fixed { glyph, x: x + room(glyph), y, scale: 1.0 };
+        x += w;
+        f
+    });
+    (placed.collect(), total)
 }
 
 fn lead_in(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool, out: &mut [StaffEng]) -> (f32, Option<f32>) {
     let info = &s.measures[m];
     let prev = m.checked_sub(1).map(|p| &s.measures[p]);
     let show_key = header || staves.iter().any(|id| new_key(s, *id, m, concert));
-    let show_time = prev.is_none_or(|p| p.time != info.time);
+    let show_time = prev.is_none_or(|p| !p.time.looks_like(info.time));
     let mut x = if header { 0.7 } else { 0.0 };
     if header {
         for (id, e) in staves.iter().zip(&mut *out) {
@@ -535,11 +534,27 @@ fn signatures(
         }
     }
     if show_time {
-        let digit_width = |n: u8| number(n.into(), 0.0, 0.0, 0.0).len() as f32 * 1.85;
-        let width = digit_width(info.time.beats).max(digit_width(info.time.unit));
+        let time = info.time;
+        let below: Vec<char> = smufl::digits(time.unit.into(), smufl::TIME_ZERO).collect();
+        let above: Vec<char> = match time.look {
+            TimeLook::Symbol => vec![],
+            TimeLook::Numbers => smufl::digits(time.beats.into(), smufl::TIME_ZERO).collect(),
+            TimeLook::Sum => {
+                let groups = time.groups.as_slice().iter().map(|g| smufl::digits((*g).into(), smufl::TIME_ZERO).collect::<Vec<_>>());
+                groups.collect::<Vec<_>>().join(&smufl::TIME_PLUS[..])
+            }
+        };
+        let symbol = (time.look == TimeLook::Symbol).then_some(if time.unit == 2 { smufl::CUT_TIME } else { smufl::COMMON_TIME });
+        let wide = |line: &[char]| glyphs(line, 0.0, 0.0, 0.0).1;
+        let width = symbol.map_or(wide(&above).max(wide(&below)), |c| music_bounds(c).max.x);
         for row in 0..staves.len() {
-            let digits = number(info.time.beats.into(), x, width, 1.0).into_iter().chain(number(info.time.unit.into(), x, width, 3.0));
-            digits.for_each(|f| push(row, f));
+            if let Some(glyph) = symbol {
+                push(row, Fixed { glyph, x, y: 2.0, scale: 1.0 });
+                continue;
+            }
+            for (line, y) in [(&above, 1.0), (&below, 3.0)] {
+                glyphs(line, x, width, y).0.into_iter().for_each(|f| push(row, f));
+            }
         }
         x += width + 0.6;
     }
@@ -550,7 +565,7 @@ fn signatures(
 /// signs on each staff, measured from the barline, and their width. Another movement needs none.
 pub fn warning(s: &Score, staves: &[StaffId], concert: bool, m: usize) -> Option<(Vec<Vec<Fixed>>, f32)> {
     let (last, next) = (s.measures.get(m.checked_sub(1)?)?, s.measures.get(m)?);
-    let new = (staves.iter().any(|id| new_key(s, *id, m, concert)), last.time != next.time);
+    let new = (staves.iter().any(|id| new_key(s, *id, m, concert)), !last.time.looks_like(next.time));
     if new == (false, false) || last.barline == Barline::Final {
         return None;
     }
@@ -1134,14 +1149,25 @@ fn collide(u: &Chord, l: &Chord) -> Option<Aside> {
 }
 
 fn group_beams(e: &mut StaffEng, content: &StaffMeasure, time: TimeSig) {
-    let beat = beat_len(time);
+    let beat = time.beat();
     let half = Frac::new(1, 2);
     // Plain eighths in common time are beamed by the half bar.
-    let by_half = time.unit == 4 && time.beats.is_multiple_of(2);
+    let by_half = time.unit == 4 && time.beats.is_multiple_of(2) && time.groups.is_empty();
     let unit = if time.unit >= 8 && beat.num() == 1 {
         if time.beats == 3 { time.len() } else { Frac::new(1, 4) }
     } else {
         beat
+    };
+    // From where to where a moment is beamed together with others.
+    let span = |at: Frac| match time.group_at(at).filter(|_| time.unit >= 8) {
+        Some((start, len)) => (start, start + len),
+        None => (at.floor_to(unit), at.floor_to(unit) + unit),
+    };
+    // The same for plain eighths, over two quarters.
+    let pair = |at: Frac| match time.group_at(at) {
+        Some((start, len)) if len.is_multiple_of(half) => start + (at - start).floor_to(half),
+        Some(_) => at.floor_to(unit),
+        None => at.floor_to(half),
     };
     // A tuplet that lasts beyond a beat is beamed as one all the same.
     let mut long: HashMap<usize, Frac> = HashMap::new();
@@ -1150,7 +1176,7 @@ fn group_beams(e: &mut StaffEng, content: &StaffMeasure, time: TimeSig) {
         for (r, _) in tuplet_groups(events) {
             let r = r.start + offset..r.end + offset;
             let (first, last) = (&e.chords[r.start], &e.chords[r.end - 1]);
-            if last.at + last.dur.len() > first.at.floor_to(unit) + unit {
+            if last.at + last.dur.len() > span(first.at).1 {
                 long.extend(r.map(|i| (i, first.at)));
             }
         }
@@ -1163,14 +1189,14 @@ fn group_beams(e: &mut StaffEng, content: &StaffMeasure, time: TimeSig) {
             open = None;
             continue;
         }
-        let key = (c.voice, long.get(&i).copied().unwrap_or(c.at.floor_to(unit)), c.dur.tuplet.is_some());
+        let key = (c.voice, long.get(&i).copied().unwrap_or(span(c.at).0), c.dur.tuplet.is_some());
         match groups.last_mut() {
             Some(g) if open == Some(key) => g.push(i),
             _ => groups.push(vec![i]),
         }
         open = Some(key);
     }
-    if by_half {
+    if by_half || time.unit == 4 && !time.groups.is_empty() {
         let eighths = |g: &[usize], e: &StaffEng| {
             g.len() == 2 && g.iter().all(|i| e.chords[*i].dur == Dur::new(Base::Eighth))
         };
@@ -1180,7 +1206,7 @@ fn group_beams(e: &mut StaffEng, content: &StaffMeasure, time: TimeSig) {
                 && eighths(last, e)
                 && eighths(&g, e)
                 && last[1] + 1 == g[0]
-                && e.chords[last[0]].at.floor_to(half) == e.chords[g[0]].at.floor_to(half)
+                && pair(e.chords[last[0]].at) == pair(e.chords[g[0]].at)
                 && e.chords[last[0]].voice == e.chords[g[0]].voice
             {
                 last.extend(g);

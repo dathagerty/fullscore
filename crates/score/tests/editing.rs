@@ -111,6 +111,39 @@ fn compound_time_rests_show_the_beat() {
 }
 
 #[test]
+fn uneven_measures_show_their_groups() {
+    let grouped = |g: &str| TimeSig::new(5, 8).grouped(g.parse().unwrap(), false);
+    let mut doc = doc(2, (5, 8));
+    doc.edit(|t| t.enter(at(0, 0, 1), d("1/8"), &[p("C5")]));
+    assert_eq!(show(&doc, V1, 0), "C5 1/8, r 1/8, r 1/8, r 1/4 | -");
+    let before = doc.score().clone();
+
+    // Dividing it another way leaves the music alone.
+    assert!(doc.edit(|t| t.set_time(0, grouped("2+3").unwrap())));
+    assert_eq!(show(&doc, V1, 0), "C5 1/8, r 1/8, r 1/8, r 1/4 | -");
+    doc.edit(|t| t.enter(at(1, 0, 1), d("1/8"), &[p("C5")]));
+    assert_eq!(show(&doc, V1, 0), "C5 1/8, r 1/8, r 1/8, r 1/4 | C5 1/8, r 1/8, r 1/4.");
+    doc.undo();
+    doc.undo();
+    assert_eq!(*doc.score(), before);
+
+    assert_eq!(grouped("3+3"), None);
+    assert_eq!("3+0+2".parse::<Groups>(), Err(()));
+    assert_eq!(TimeSig::new(3, 4).symbol(), None);
+}
+
+#[test]
+fn time_signatures_are_kept_as_they_are_written() {
+    let groups = "3+2+2".parse().unwrap();
+    for t in [TimeSig::new(4, 4).symbol(), TimeSig::new(2, 2).symbol(), TimeSig::new(7, 8).grouped(groups, true), TimeSig::new(7, 8).grouped(groups, false)] {
+        let s = Score::new("", vec![instrument("violin").unwrap()], 1, t.unwrap(), Key::new(0));
+        assert_eq!(from_json(&to_json(&s)).unwrap(), s);
+    }
+    let s = to_json(&Score::new("", vec![instrument("violin").unwrap()], 1, TimeSig::new(3, 4).grouped("2+1".parse().unwrap(), true).unwrap(), Key::new(0)));
+    assert!(from_json(&s.replace("sum", "symbol")).is_err());
+}
+
+#[test]
 fn changing_the_time_signature_moves_barlines_through_the_music() {
     let mut doc = doc(2, (4, 4));
     doc.edit(|t| {

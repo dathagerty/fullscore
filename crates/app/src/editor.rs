@@ -1179,9 +1179,12 @@ impl Editor {
         let [loc] = self.events()[..] else { return vec![] };
         let s = self.score();
         let Some(e) = s.event(loc) else { return vec![] };
-        let beat = beat_len(s.measures[loc.measure].time);
-        let first = loc.at.floor_to(beat) + beat;
-        std::iter::successors(Some(first), |b| Some(*b + beat)).take_while(|b| *b < loc.at + e.dur.len()).collect()
+        let time = s.measures[loc.measure].time;
+        let next = |at: Frac| match time.group_at(at).filter(|_| time.unit >= 8) {
+            Some((start, len)) => start + len,
+            None => at.floor_to(time.beat()) + time.beat(),
+        };
+        std::iter::successors(Some(next(loc.at)), |b| Some(next(*b))).take_while(|b| *b < loc.at + e.dur.len()).collect()
     }
 
     /// Puts a dynamic on the selected notes, or on a beat within the one selected. Where there are

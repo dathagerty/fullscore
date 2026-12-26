@@ -28,6 +28,7 @@ mod pitch;
 mod rhythm;
 mod route;
 mod tempo;
+mod time;
 
 pub use chord::{Harmony, Tone};
 pub use cue::Cue;
@@ -44,4 +45,5 @@ pub use octave::{OCTAVES, in_octaves, octave_name};
 pub use pages::{Pages, PaperSize, Turn};
 pub use pitch::{Interval, Key, Pitch, Step};
 pub use tempo::{Gradual, Pace, PaceWords, TempoChange, pace_words};
-pub use rhythm::{Base, Dur, Tuplet, beat_len, decompose, tuplet_groups};
+pub use rhythm::{Base, Dur, Tuplet, decompose, tuplet_groups};
+pub use time::{Groups, TimeLook, TimeSig};

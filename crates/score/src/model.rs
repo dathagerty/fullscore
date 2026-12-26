@@ -1,3 +1,4 @@
+use crate::TimeSig;
 use crate::{in_octaves, Clef, Dur, Frac, Harmony, Instrument, Interval, Key, Pace, Pages, Pitch, Step, TempoChange, Turn};
 use serde::{Deserialize, Serialize};
 
@@ -35,21 +36,6 @@ pub struct Score {
     pub style: Style,
     pub measures: Vec<MeasureInfo>,
     pub parts: Vec<Part>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct TimeSig {
-    pub beats: u8,
-    pub unit: u8,
-}
-
-impl TimeSig {
-    pub const fn new(beats: u8, unit: u8) -> Self {
-        TimeSig { beats, unit }
-    }
-    pub fn len(self) -> Frac {
-        Frac::new(self.beats.into(), self.unit.into())
-    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]

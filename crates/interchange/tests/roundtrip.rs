@@ -239,6 +239,15 @@ fn hairpins_written_twice_or_overlapping_are_sorted_out() {
 }
 
 #[test]
+fn time_signatures_survive_as_they_are_written() {
+    for t in [TimeSig::new(4, 4).symbol(), TimeSig::new(2, 2).symbol(), TimeSig::new(7, 8).grouped("3+2+2".parse().unwrap(), true), Some(TimeSig::new(4, 4))] {
+        let s = Score::new("", vec![instrument("violin").unwrap()], 1, t.unwrap(), Key::new(0));
+        let i = back(&s);
+        assert_eq!((i.score.measures[0].time, i.lost), (t.unwrap(), vec![]));
+    }
+}
+
+#[test]
 fn a_pickup_measure_keeps_its_length() {
     let first = format!("<measure number=\"0\" implicit=\"yes\">{START}{}</measure>", note("G", 2, "quarter", ""));
     let second = format!("<measure number=\"1\">{}</measure>", note("C", 8, "whole", ""));

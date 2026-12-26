@@ -45,12 +45,16 @@ have two. Version 12 added
 to `directions`, and `pages`. Version 14 added `pedal` to `directions`, and
 `cue` to a staff's measures. Version 15 added `above` to
 `directions`. Version 16 added `moved` to
-`directions` and `dynamic_moved` to events. Older files are valid version 16 files.
+`directions`, `dynamic_moved` to events, and `look` and `groups` to `time`. Older files are valid version 16 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
 these optional fields: `paper`, one of `a4`, `a3`, `b4`, `letter`, `tabloid`, `nine-by-twelve` and `ten-by-thirteen` (inches);
 `landscape`; and `staff`, the height of a staff in millimetres, from 2 to 12. What isn't given is up to the program.
+
+A `time` can have `groups`, the numbers of beats that go together, such as `[3, 2]`: they add up to `beats`, and there are at most
+eight. Its `look` is `numbers` as a rule, `symbol` for a C in 4/4 or one with a stroke in 2/2, or `sum` to write the groups out,
+as 3+2 over 8.
 
 A measure of a part's first staff can have a `turn`, as `measures` do, for where that part is printed alone.
 

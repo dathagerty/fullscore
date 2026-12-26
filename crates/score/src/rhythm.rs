@@ -142,15 +142,6 @@ impl<'de> Deserialize<'de> for Dur {
     }
 }
 
-/// The length of one beat as felt: a dotted value in compound time.
-pub fn beat_len(time: TimeSig) -> Frac {
-    if time.beats > 3 && time.beats.is_multiple_of(3) && time.unit >= 8 {
-        Frac::new(3, time.unit.into())
-    } else {
-        Frac::new(1, time.unit.into())
-    }
-}
-
 /// Splits a span into written values that show the beat, as rests or tied notes should.
 /// `at` is measured from the barline. Lengths that no combination can write are left short.
 pub fn decompose(at: Frac, len: Frac, time: TimeSig, tuplet: Option<Tuplet>) -> Vec<Dur> {
@@ -167,12 +158,21 @@ pub fn decompose(at: Frac, len: Frac, time: TimeSig, tuplet: Option<Tuplet>) -> 
         out.reverse();
         return out;
     }
-    let beat = beat_len(time);
+    let beat = time.beat();
     let compound = beat.num() == 3;
     let (mut p, end) = (at, at + len);
     let mut out = Vec::new();
     while p < end {
         let left = end - p;
+        if let Some((start, len)) = time.group_at(p).filter(|_| time.shows_groups()) {
+            let limit = left.min(start + len - p);
+            let whole = if p == start { Dur::exactly(limit, None) } else { None };
+            let near = || Base::ALL.into_iter().find(|b| b.len() <= limit && (p - start).is_multiple_of(b.len())).map(Dur::new);
+            let Some(d) = whole.or_else(near) else { break };
+            p += d.len();
+            out.push(d);
+            continue;
+        }
         let on_beat = p.is_multiple_of(beat);
         let whole_beats = compound && on_beat && left >= beat;
         let next = if whole_beats {
