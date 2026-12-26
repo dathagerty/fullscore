@@ -61,7 +61,7 @@ impl Family {
             Family::Woodwind => "Woodwinds",
             Family::Brass => "Brass",
             Family::Percussion => "Percussion",
-            Family::Keyboard => "Harp & keyboards",
+            Family::Keyboard => "Harp, keyboards & guitars",
             Family::Voice => "Voices",
             Family::Strings => "Strings",
         }
@@ -108,34 +108,70 @@ const ROWS: &[Row] = {
         ("piccolo", "Piccolo", "Picc.", Woodwind, &[Treble], (7, 12), 72),
         ("flute", "Flute", "Fl.", Woodwind, &[Treble], (0, 0), 73),
         ("alto-flute", "Alto Flute", "A. Fl.", Woodwind, &[Treble], (-3, -5), 73),
+        ("bass-flute", "Bass Flute", "B. Fl.", Woodwind, &[Treble], (-7, -12), 73),
+        ("soprano-recorder", "Soprano Recorder", "S. Rec.", Woodwind, &[Treble], (7, 12), 74),
+        ("alto-recorder", "Alto Recorder", "A. Rec.", Woodwind, &[Treble], (0, 0), 74),
+        ("tenor-recorder", "Tenor Recorder", "T. Rec.", Woodwind, &[Treble], (0, 0), 74),
+        ("bass-recorder", "Bass Recorder", "B. Rec.", Woodwind, &[Bass], (7, 12), 74),
         ("oboe", "Oboe", "Ob.", Woodwind, &[Treble], (0, 0), 68),
+        ("oboe-damore", "Oboe d’amore", "Ob. d’am.", Woodwind, &[Treble], (-2, -3), 68),
         ("english-horn", "English Horn", "E. Hn.", Woodwind, &[Treble], (-4, -7), 69),
         ("clarinet-eb", "Clarinet in E♭", "E♭ Cl.", Woodwind, &[Treble], (2, 3), 71),
         ("clarinet-bb", "Clarinet in B♭", "Cl.", Woodwind, &[Treble], (-1, -2), 71),
         ("clarinet-a", "Clarinet in A", "Cl.", Woodwind, &[Treble], (-2, -3), 71),
+        ("basset-horn", "Basset Horn", "Bst. Hn.", Woodwind, &[Treble], (-4, -7), 71),
+        ("alto-clarinet", "Alto Clarinet", "A. Cl.", Woodwind, &[Treble], (-5, -9), 71),
         ("bass-clarinet", "Bass Clarinet", "B. Cl.", Woodwind, &[Treble], (-8, -14), 71),
+        ("contrabass-clarinet", "Contrabass Clarinet", "Cb. Cl.", Woodwind, &[Treble], (-15, -26), 71),
+        ("soprano-sax", "Soprano Saxophone", "S. Sx.", Woodwind, &[Treble], (-1, -2), 64),
         ("alto-sax", "Alto Saxophone", "A. Sx.", Woodwind, &[Treble], (-5, -9), 65),
         ("tenor-sax", "Tenor Saxophone", "T. Sx.", Woodwind, &[Treble], (-8, -14), 66),
+        ("baritone-sax", "Baritone Saxophone", "B. Sx.", Woodwind, &[Treble], (-12, -21), 67),
         ("bassoon", "Bassoon", "Bsn.", Woodwind, &[Bass], (0, 0), 70),
         ("contrabassoon", "Contrabassoon", "Cbsn.", Woodwind, &[Bass], (-7, -12), 70),
         ("horn-f", "Horn in F", "Hn.", Brass, &[Treble], (-4, -7), 60),
         ("trumpet-bb", "Trumpet in B♭", "Tpt.", Brass, &[Treble], (-1, -2), 56),
         ("trumpet-c", "Trumpet in C", "Tpt.", Brass, &[Treble], (0, 0), 56),
+        ("piccolo-trumpet", "Piccolo Trumpet", "Picc. Tpt.", Brass, &[Treble], (6, 10), 56),
+        ("cornet-eb", "Soprano Cornet", "S. Cnt.", Brass, &[Treble], (2, 3), 56),
+        ("cornet", "Cornet", "Cnt.", Brass, &[Treble], (-1, -2), 56),
+        ("flugelhorn", "Flugelhorn", "Flug.", Brass, &[Treble], (-1, -2), 56),
+        ("tenor-horn", "Tenor Horn", "T. Hn.", Brass, &[Treble], (-5, -9), 60),
+        ("baritone-horn", "Baritone Horn", "Bar. Hn.", Brass, &[Treble], (-8, -14), 57),
+        ("alto-trombone", "Alto Trombone", "A. Tbn.", Brass, &[Alto], (0, 0), 57),
         ("trombone", "Trombone", "Tbn.", Brass, &[Bass], (0, 0), 57),
+        // Read by brass bands in the treble clef, as if they were cornets.
+        ("trombone-tc", "Trombone in B♭", "Tbn.", Brass, &[Treble], (-8, -14), 57),
         ("bass-trombone", "Bass Trombone", "B. Tbn.", Brass, &[Bass], (0, 0), 57),
         ("euphonium", "Euphonium", "Euph.", Brass, &[Bass], (0, 0), 57),
+        ("euphonium-tc", "Euphonium in B♭", "Euph.", Brass, &[Treble], (-8, -14), 57),
         ("tuba", "Tuba", "Tba.", Brass, &[Bass], (0, 0), 58),
+        ("bass-eb", "Bass in E♭", "E♭ B.", Brass, &[Treble], (-12, -21), 58),
+        ("bass-bb", "Bass in B♭", "B♭ B.", Brass, &[Treble], (-15, -26), 58),
         ("timpani", "Timpani", "Timp.", Percussion, &[Bass], (0, 0), 47),
         ("glockenspiel", "Glockenspiel", "Glock.", Percussion, &[Treble], (14, 24), 9),
         ("xylophone", "Xylophone", "Xyl.", Percussion, &[Treble], (7, 12), 13),
         ("vibraphone", "Vibraphone", "Vib.", Percussion, &[Treble], (0, 0), 11),
         ("marimba", "Marimba", "Mar.", Percussion, &[Treble, Bass], (0, 0), 12),
+        ("tubular-bells", "Tubular Bells", "T. B.", Percussion, &[Treble], (0, 0), 14),
         ("harp", "Harp", "Hp.", Keyboard, &[Treble, Bass], (0, 0), 46),
         ("celesta", "Celesta", "Cel.", Keyboard, &[Treble, Bass], (7, 12), 8),
         ("piano", "Piano", "Pno.", Keyboard, &[Treble, Bass], (0, 0), 0),
+        ("electric-piano", "Electric Piano", "E. Pno.", Keyboard, &[Treble, Bass], (0, 0), 4),
+        ("harpsichord", "Harpsichord", "Hpsd.", Keyboard, &[Treble, Bass], (0, 0), 6),
+        ("organ", "Organ", "Org.", Keyboard, &[Treble, Bass, Bass], (0, 0), 19),
+        ("accordion", "Accordion", "Acc.", Keyboard, &[Treble, Bass], (0, 0), 21),
+        ("guitar", "Guitar", "Gtr.", Keyboard, &[Treble8vb], (0, 0), 24),
+        ("jazz-guitar", "Jazz Guitar", "Gtr.", Keyboard, &[Treble8vb], (0, 0), 26),
+        ("electric-guitar", "Electric Guitar", "E. Gtr.", Keyboard, &[Treble8vb], (0, 0), 27),
+        ("jazz-bass", "Upright Bass", "Bass", Keyboard, &[Bass], (-7, -12), 32),
+        ("bass-guitar", "Bass Guitar", "Bass", Keyboard, &[Bass], (-7, -12), 33),
+        ("voice", "Voice", "V.", Voice, &[Treble], (0, 0), 52),
         ("soprano", "Soprano", "S.", Voice, &[Treble], (0, 0), 52),
+        ("mezzo-soprano", "Mezzo-soprano", "Mzs.", Voice, &[Treble], (0, 0), 52),
         ("alto", "Alto", "A.", Voice, &[Treble], (0, 0), 52),
         ("tenor", "Tenor", "T.", Voice, &[Treble8vb], (0, 0), 52),
+        ("baritone", "Baritone", "Bar.", Voice, &[Bass], (0, 0), 52),
         ("bass", "Bass", "B.", Voice, &[Bass], (0, 0), 52),
         ("violin", "Violin", "Vln.", Strings, &[Treble], (0, 0), 48),
         ("viola", "Viola", "Vla.", Strings, &[Alto], (0, 0), 48),
@@ -167,27 +203,4 @@ pub fn catalog() -> impl Iterator<Item = Instrument> {
 /// Looks up a catalog instrument by id.
 pub fn instrument(id: &str) -> Option<Instrument> {
     catalog().find(|i| i.id == id)
-}
-
-/// The instruments of a standard symphony orchestra, numbered where a section is split.
-pub fn orchestra() -> Vec<Instrument> {
-    const PLAYERS: &[(&str, &str)] = &[
-        ("piccolo", ""), ("flute", "1"), ("flute", "2"), ("oboe", "1"), ("oboe", "2"),
-        ("clarinet-bb", "1"), ("clarinet-bb", "2"), ("bassoon", "1"), ("bassoon", "2"),
-        ("horn-f", "1, 3"), ("horn-f", "2, 4"), ("trumpet-bb", "1"), ("trumpet-bb", "2"),
-        ("trombone", "1, 2"), ("bass-trombone", ""), ("tuba", ""), ("timpani", ""), ("percussion", ""),
-        ("harp", ""),
-        ("violin", "I"), ("violin", "II"), ("viola", ""), ("cello", ""), ("double-bass", ""),
-    ];
-    PLAYERS
-        .iter()
-        .filter_map(|(id, n)| {
-            let mut i = instrument(id)?;
-            if !n.is_empty() {
-                i.name = format!("{} {n}", i.name);
-                i.short = format!("{} {n}", i.short);
-            }
-            Some(i)
-        })
-        .collect()
 }

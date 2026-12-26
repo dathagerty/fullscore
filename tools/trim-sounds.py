@@ -29,6 +29,9 @@ WANTED = {
     (17, 59): ANY, (17, 52): ANY, (17, 40): ANY, (17, 41): ANY, (17, 42): ANY, (17, 43): ANY,
     (0, 47): ANY, (0, 9): ANY, (0, 13): ANY, (0, 11): ANY, (0, 12): ANY, (0, 46): ANY, (0, 8): ANY,
     (0, 0): (21, 108),
+    # Bands, choirs and smaller groups.
+    (17, 64): ANY, (17, 67): ANY, (17, 74): ANY, (17, 19): ANY, (17, 21): ANY, (0, 14): ANY, (0, 4): ANY, (0, 6): ANY,
+    (0, 24): ANY, (0, 26): ANY, (0, 27): ANY, (0, 32): ANY, (0, 33): ANY,
 }
 for bank, keys in {20: (55, 100), 25: (55, 96), 30: (48, 88), 40: (36, 79), 50: (23, 64)}.items():
     WANTED |= {(bank + 1, 48): keys, (bank + 1, 44): keys, (bank, 45): keys}

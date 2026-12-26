@@ -672,3 +672,12 @@ fn hyphens_typed_as_text_become_real_ones() {
     let words = i.score.voice(StaffId { part: 0, staff: 0 }, 0, 0).iter().flat_map(|e| &e.lyrics).map(|s| (s.text.as_str(), s.follow));
     assert_eq!(words.collect::<Vec<_>>(), [("glo", Follow::Hyphen), ("ri", Follow::Line), ("-", Follow::Space)]);
 }
+
+#[test]
+fn every_instrument_is_known_again_by_its_name_and_sound() {
+    for i in catalog() {
+        let s = Score::new("", vec![i.clone()], 1, TimeSig::new(4, 4), Key::new(0));
+        let back = from_musicxml(to_musicxml(&s).as_bytes()).unwrap().score.parts.remove(0).instrument;
+        assert_eq!((back.id, back.name, back.clefs, back.transposition), (i.id, i.name, i.clefs, i.transposition));
+    }
+}

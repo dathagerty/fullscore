@@ -825,3 +825,70 @@ fn a_barline_never_parts_a_tuplet() {
     assert_eq!(*doc.score(), before);
     assert!(doc.edit(|t| t.set_time(0, TimeSig::new(2, 4))));
 }
+
+fn names(s: &Score) -> Vec<&str> {
+    s.parts.iter().map(|p| &p.instrument.name[..]).collect()
+}
+
+#[test]
+fn every_ensemble_is_complete_and_can_be_saved() {
+    let mut seen = std::collections::HashSet::new();
+    for (_, list) in ensembles() {
+        for e in list {
+            assert!(seen.insert(e.name.clone()), "two are called {}", e.name);
+            let s = Score::new("", e.instruments.clone(), 2, TimeSig::new(4, 4), Key::new(0));
+            assert_eq!(from_json(&to_json(&s)).unwrap(), s, "{}", e.name);
+            let mut n = names(&s);
+            n.sort();
+            n.dedup();
+            assert_eq!(n.len(), s.parts.len(), "{} has two parts of one name", e.name);
+            assert_eq!(ensembles_from_json(&ensembles_to_json(std::slice::from_ref(&e))), [e]);
+        }
+    }
+    let of = |name: &str| ensembles().flat_map(|g| g.1).find(|e| e.name == name).unwrap().instruments.len();
+    assert_eq!((of("Symphony orchestra"), of("Large orchestra"), of("Classical orchestra")), (24, 31, 18));
+    assert_eq!((of("Concert band"), of("Brass band"), of("Big band")), (26, 18, 17));
+    assert_eq!(names(&Score::new("", orchestra(), 1, TimeSig::new(4, 4), Key::new(0)))[9..12], ["Horn in F 1, 3", "Horn in F 2, 4", "Trumpet in B♭ 1"]);
+    let ids: std::collections::HashSet<String> = catalog().map(|i| i.id).collect();
+    assert_eq!(ids.len(), catalog().count());
+}
+
+#[test]
+fn damaged_ensembles_are_left_out() {
+    assert!(ensembles_from_json("nonsense").is_empty());
+    let mut bad = ensembles().next().unwrap().1.remove(3);
+    let good = bad.clone();
+    bad.instruments[0].clefs.clear();
+    let none = Ensemble { name: "Nobody".into(), instruments: vec![] };
+    assert_eq!(ensembles_from_json(&ensembles_to_json(&[bad, good.clone(), none])), [good]);
+}
+
+#[test]
+fn players_join_in_score_order_and_are_numbered() {
+    let quartet = ["violin", "viola", "cello"].map(|i| instrument(i).unwrap()).to_vec();
+    let mut doc = Document::new(Score::new("", quartet, 2, TimeSig::new(4, 4), Key::new(0)));
+    let before = doc.score().clone();
+    for id in ["violin", "horn-f", "double-bass", "flute", "horn-f"] {
+        doc.edit(|t| t.add_player(instrument(id).unwrap()));
+    }
+    assert_eq!(names(doc.score()), ["Flute", "Horn in F 1", "Horn in F 2", "Violin I", "Violin II", "Viola", "Violoncello", "Double Bass"]);
+    assert_eq!(doc.score().parts[4].instrument.short, "Vln. II");
+    doc.edit(|t| t.rename_part(1, "Corno", "Cor."));
+    doc.edit(|t| t.drop_player(3));
+    assert_eq!(names(doc.score()), ["Flute", "Corno", "Horn in F 2", "Violin", "Viola", "Violoncello", "Double Bass"]);
+    doc.edit(|t| t.add_player(instrument("horn-f").unwrap()));
+    assert_eq!(names(doc.score())[1..4], ["Corno", "Horn in F 1", "Horn in F 2"]);
+    while doc.undo() {}
+    assert_eq!(*doc.score(), before);
+}
+
+#[test]
+fn renaming_the_only_part_keeps_its_music() {
+    let mut doc = Document::new(Score::new("", vec![instrument("piano").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let at = Loc { staff: StaffId { part: 0, staff: 1 }, measure: 1, voice: 0, at: Frac::ZERO };
+    doc.edit(|t| t.enter(at, "1/4".parse().unwrap(), &["C3".parse().unwrap()]));
+    let music = doc.score().parts[0].staves.clone();
+    doc.edit(|t| t.rename_part(0, "Klavier", "Klav."));
+    assert_eq!(names(doc.score()), ["Klavier"]);
+    assert_eq!(doc.score().parts[0].staves, music);
+}

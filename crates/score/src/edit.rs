@@ -900,6 +900,44 @@ impl Tx<'_> {
         self.apply(Op::InsertPart { at, part: Box::new(part) });
     }
 
+    /// Changes what an instrument is called.
+    pub fn rename_part(&mut self, at: usize, name: &str, short: &str) {
+        let mut part = self.score.parts[at].clone();
+        (part.instrument.name, part.instrument.short) = (name.into(), short.into());
+        self.replace_part(at, part);
+    }
+
+    /// Adds a part in its usual place, numbering it if there are others for the same instrument.
+    pub fn add_player(&mut self, instrument: Instrument) {
+        let id = instrument.id.clone();
+        self.insert_part(place(self.score.parts.iter().map(|p| &p.instrument), &instrument), instrument);
+        self.number_parts(&id);
+    }
+
+    /// Removes a part, and closes the gap in the numbers of those for the same instrument.
+    pub fn drop_player(&mut self, at: usize) {
+        let id = self.score.parts[at].instrument.id.clone();
+        self.remove_part(at);
+        self.number_parts(&id);
+    }
+
+    fn number_parts(&mut self, id: &str) {
+        let mine = |i: &&mut Instrument| i.id == id;
+        let mut all: Vec<Instrument> = self.score.parts.iter().map(|p| p.instrument.clone()).collect();
+        number(all.iter_mut().filter(mine));
+        for (at, instrument) in all.into_iter().enumerate() {
+            if self.score.parts[at].instrument != instrument {
+                let part = Part { instrument, ..self.score.parts[at].clone() };
+                self.replace_part(at, part);
+            }
+        }
+    }
+
+    fn replace_part(&mut self, at: usize, part: Part) {
+        self.apply(Op::RemovePart { at });
+        self.apply(Op::InsertPart { at, part: Box::new(part) });
+    }
+
     pub fn remove_part(&mut self, at: usize) {
         self.apply(Op::RemovePart { at });
     }

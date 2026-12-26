@@ -22,6 +22,8 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
   verse. Dynamics move above a staff that is sung.
 - Clef changes at any note, not only at barlines.
 - Grace notes before and after a note, singly, in groups or in chords, with or without a stroke and a slur.
+- Over 80 instruments, and ready-made ensembles from string quartet to brass band and large orchestra. Add, remove, reorder and
+  rename players, and save the result as an ensemble of your own to start other scores with.
 - Percussion without pitch: instruments on one line, or a whole section or drum set on five, with noteheads to tell sounds
   apart. Written by touch, by letter or by name.
 - Repeats, first and second endings, segno, coda, *Fine*, and every kind of *D.C.* and *D.S.* Playback and MIDI follow them.

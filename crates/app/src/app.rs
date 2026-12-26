@@ -5,6 +5,7 @@ use crate::editor::{Editor, Paper, Selection};
 use crate::files::{self, Reply};
 use crate::paint::icon;
 use crate::playback::Playback;
+use crate::players::{Change, Players};
 use crate::theme::{self, TOUCH};
 use eframe::egui::{
     self, Align, Button, Color32, Layout as Flow, Mesh, Panel, Response, RichText, Role, ScrollArea, Sense, Shape, Ui, WidgetInfo,
@@ -15,6 +16,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 const SAVED: &str = "score";
 const HEARS: &str = "hears";
+const ENSEMBLES: &str = "ensembles";
 /// Below this width, the window is treated as a phone's.
 const PHONE: f32 = 600.0;
 
@@ -27,6 +29,8 @@ pub struct App {
     /// The ratio being made up in the menu of tuplets.
     odd: Tuplet,
     dialog: Dialog,
+    /// Sets of instruments the user has made.
+    ensembles: Vec<Ensemble>,
     notice: Option<(String, f64)>,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
@@ -42,7 +46,7 @@ enum Dialog {
     #[default]
     None,
     New(NewScore),
-    Instruments,
+    Instruments(Players),
     Header(Header),
     Tempo { measure: usize, text: String, quarters: f32 },
     /// Words for the selection: whether they are expression, and what they say.
@@ -54,7 +58,9 @@ enum Dialog {
 struct NewScore {
     title: String,
     composer: String,
-    ensemble: usize,
+    ensemble: Ensemble,
+    /// While its instruments are being changed.
+    players: Option<Players>,
     beats: u8,
     unit: u8,
     fifths: i8,
@@ -63,37 +69,9 @@ struct NewScore {
 
 impl Default for NewScore {
     fn default() -> Self {
-        NewScore { title: String::new(), composer: String::new(), ensemble: 0, beats: 4, unit: 4, fifths: 0, measures: 32 }
+        let ensemble = Ensemble { name: "Symphony orchestra".into(), instruments: orchestra() };
+        NewScore { title: String::new(), composer: String::new(), ensemble, players: None, beats: 4, unit: 4, fifths: 0, measures: 32 }
     }
-}
-
-const ENSEMBLES: [(&str, &[&str]); 6] = [
-    ("Symphony orchestra", &[]),
-    ("String orchestra", &["violin", "violin", "viola", "cello", "double-bass"]),
-    ("String quartet", &["violin", "violin", "viola", "cello"]),
-    ("Wind quintet", &["flute", "oboe", "clarinet-bb", "horn-f", "bassoon"]),
-    ("Brass quintet", &["trumpet-bb", "trumpet-bb", "horn-f", "trombone", "tuba"]),
-    ("Piano", &["piano"]),
-];
-
-fn ensemble(i: usize) -> Vec<Instrument> {
-    let ids = ENSEMBLES[i].1;
-    if ids.is_empty() {
-        return orchestra();
-    }
-    ids.iter()
-        .enumerate()
-        .filter_map(|(n, id)| {
-            let mut i = instrument(id)?;
-            if ids.iter().filter(|x| *x == id).count() > 1 {
-                let nth = ids[..n].iter().filter(|x| *x == id).count();
-                let numeral = if *id == "violin" { ["I", "II"] } else { ["1", "2"] }[nth.min(1)];
-                i.name = format!("{} {numeral}", i.name);
-                i.short = format!("{} {numeral}", i.short);
-            }
-            Some(i)
-        })
-        .collect()
 }
 
 impl App {
@@ -117,6 +95,7 @@ impl App {
             octave: 4,
             odd: Tuplet { actual: 5, normal: 6 },
             dialog: Dialog::None,
+            ensembles: cc.storage.and_then(|s| s.get_string(ENSEMBLES)).map_or(vec![], |t| ensembles_from_json(&t)),
             notice: None,
             tx,
             rx,
@@ -372,7 +351,7 @@ impl App {
             self.dialog = Dialog::Header(self.ed.score().header.clone());
         }
         if ui.button("Instruments…").clicked() {
-            self.dialog = Dialog::Instruments;
+            self.dialog = Dialog::Instruments(Players::default());
         }
         // On a phone these have no room in the bar.
         if ui.ctx().content_rect().width() < PHONE {
@@ -1065,8 +1044,8 @@ impl App {
         let mut dialog = std::mem::take(&mut self.dialog);
         let title = match &dialog {
             Dialog::None => return,
+            Dialog::New(NewScore { players: Some(p), .. }) | Dialog::Instruments(p) => p.title(),
             Dialog::New(_) => "New score",
-            Dialog::Instruments => "Instruments",
             Dialog::Header(_) => "Title and composer",
             Dialog::Tempo { .. } => "Tempo",
             Dialog::Words { .. } => "Text",
@@ -1078,8 +1057,22 @@ impl App {
             ui.add_space(8.0);
             match &mut dialog {
                 Dialog::None => {}
+                Dialog::New(NewScore { players: editing @ Some(_), ensemble, .. }) => {
+                    let Some(players) = editing else { return };
+                    let out = players.show(ui, &ensemble.instruments);
+                    if let Some(c) = out.change {
+                        c.make(&mut ensemble.instruments);
+                    }
+                    if let Some(name) = out.save {
+                        ensemble.name = name.clone();
+                        self.keep_ensemble(name, ensemble.instruments.clone());
+                    }
+                    if out.done {
+                        *editing = None;
+                    }
+                }
                 Dialog::New(n) => {
-                    if let Some(s) = new_score(ui, n, &mut open) {
+                    if let Some(s) = new_score(ui, n, &mut self.ensembles, &mut open) {
                         self.load(s);
                     }
                 }
@@ -1094,11 +1087,16 @@ impl App {
                         open = false;
                     }
                 }
-                Dialog::Instruments => {
-                    self.instruments(ui);
-                    if ui.button("Done").clicked() {
-                        open = false;
+                Dialog::Instruments(players) => {
+                    let now: Vec<Instrument> = self.ed.score().parts.iter().map(|p| p.instrument.clone()).collect();
+                    let out = players.show(ui, &now);
+                    if let Some(c) = out.change {
+                        self.change_players(c);
                     }
+                    if let Some(name) = out.save {
+                        self.keep_ensemble(name, now);
+                    }
+                    open = !out.done;
                 }
                 Dialog::Header(h) => {
                     field(ui, "Title", &mut h.title);
@@ -1150,59 +1148,34 @@ impl App {
                 }
             }
         });
+        // A dialog is centred by the size it had before. Without another look it would stay off centre
+        // and jump away from the next tap.
+        let (id, size) = (egui::Id::unique("dialog size"), modal.response.rect.size());
+        if ctx.data(|d| d.get_temp(id)) != Some(size) {
+            ctx.data_mut(|d| d.insert_temp(id, size));
+            ctx.request_repaint();
+        }
         if open && !modal.should_close() {
             self.dialog = dialog;
         }
     }
 
-    fn instruments(&mut self, ui: &mut Ui) {
-        type Action = Box<dyn FnOnce(&mut Editor)>;
-        let mut act: Option<Action> = None;
-        let height = ui.ctx().content_rect().height() * 0.5;
-        ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
-            let n = self.ed.score().parts.len();
-            for i in 0..n {
-                ui.horizontal(|ui| {
-                    ui.label(&self.ed.score().parts[i].instrument.name);
-                    ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
-                        if ui.add_enabled(n > 1, Button::new("Remove")).clicked() {
-                            act = Some(Box::new(move |e| e.edit(|t| t.remove_part(i))));
-                        }
-                        if ui.add_enabled(i + 1 < n, Button::new("⏷")).on_hover_text("Move down").clicked() {
-                            act = Some(Box::new(move |e| e.edit(|t| t.move_part(i, i + 1))));
-                        }
-                        if ui.add_enabled(i > 0, Button::new("⏶")).on_hover_text("Move up").clicked() {
-                            act = Some(Box::new(move |e| e.edit(|t| t.move_part(i, i - 1))));
-                        }
-                    });
-                });
-            }
-        });
-        ui.menu_button("Add instrument ⏷", |ui| {
-            ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                for f in Family::ALL {
-                    ui.label(RichText::new(f.name()).small().color(theme::FAINT));
-                    for inst in catalog().filter(|i| i.family == f) {
-                        if ui.button(&inst.name).clicked() {
-                            // After the last part of its family, or before the next family.
-                            let at = self.ed.score().parts.iter().filter(|p| p.instrument.family <= f).count();
-                            act = Some(Box::new(move |e| e.edit(|t| t.insert_part(at, inst))));
-                            ui.close();
-                        }
-                    }
-                }
-            });
-        });
-        ui.add_space(8.0);
-        if let Some(f) = act {
-            let full = self.ed.view.parts.len() == self.ed.score().parts.len();
-            f(&mut self.ed);
-            self.ed.selection = Selection::None;
-            if full {
-                self.ed.show_part(None);
-            }
-            self.fitted = false;
+    /// Makes a change to the instruments of the score.
+    fn change_players(&mut self, change: Change) {
+        let full = self.ed.view.parts.len() == self.ed.score().parts.len();
+        self.ed.edit(|t| change.edit(t));
+        self.ed.selection = Selection::None;
+        if full {
+            self.ed.show_part(None);
         }
+        self.fitted = false;
+    }
+
+    fn keep_ensemble(&mut self, name: String, instruments: Vec<Instrument>) {
+        self.ed.notice = Some(format!("Saved {name} as an ensemble."));
+        self.ensembles.retain(|e| e.name != name);
+        self.ensembles.push(Ensemble { name, instruments });
+        self.ensembles.sort_by_key(|e| e.name.to_lowercase());
     }
 
     fn toast(&mut self, ctx: &egui::Context) {
@@ -1306,6 +1279,7 @@ impl eframe::App for App {
             self.stored = self.ed.doc.version();
             storage.set_string(SAVED, to_json(self.ed.score()));
         }
+        storage.set_string(ENSEMBLES, ensembles_to_json(&self.ensembles));
         storage.set_string(HEARS, if self.playback.hears { "yes" } else { "no" }.into());
     }
 
@@ -1325,7 +1299,7 @@ fn tall(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     egui::ScrollArea::vertical().max_height(room).show(ui, contents);
 }
 
-trait Named {
+pub trait Named {
     /// Says what a button that shows only a sign is for: to screen readers, and under the mouse.
     fn named(self, name: &str) -> Self;
 }
@@ -1341,7 +1315,7 @@ fn tool(ui: &mut Ui, text: &str, on: bool, enabled: bool) -> Response {
     ui.add_enabled(enabled, Button::new(text).selected(on).min_size(vec2(TOUCH, TOUCH)))
 }
 
-fn field(ui: &mut Ui, label: &str, value: &mut String) -> egui::Response {
+pub fn field(ui: &mut Ui, label: &str, value: &mut String) -> egui::Response {
     let l = ui.label(RichText::new(label).small().color(theme::FAINT));
     let r = ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY).margin(vec2(10.0, 9.0)));
     ui.add_space(4.0);
@@ -1349,7 +1323,7 @@ fn field(ui: &mut Ui, label: &str, value: &mut String) -> egui::Response {
 }
 
 /// `Some(true)` when accepted, `Some(false)` when cancelled.
-fn confirm(ui: &mut Ui, accept: &str) -> Option<bool> {
+pub fn confirm(ui: &mut Ui, accept: &str) -> Option<bool> {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         let ok = ui.add(Button::new(RichText::new(accept).strong()).fill(theme::ACCENT)).clicked();
@@ -1359,17 +1333,42 @@ fn confirm(ui: &mut Ui, accept: &str) -> Option<bool> {
     .inner
 }
 
-fn new_score(ui: &mut Ui, n: &mut NewScore, open: &mut bool) -> Option<Score> {
+/// The score to make, once everything about it has been chosen.
+fn new_score(ui: &mut Ui, n: &mut NewScore, own: &mut Vec<Ensemble>, open: &mut bool) -> Option<Score> {
     field(ui, "Title", &mut n.title);
     field(ui, "Composer", &mut n.composer);
     let row = |ui: &mut Ui, label: &str, add: &mut dyn FnMut(&mut Ui)| {
         ui.horizontal(|ui| {
-            ui.add_sized([130.0, 36.0], egui::Label::new(label).halign(Align::Min));
+            let wide = (ui.available_width() * 0.3).min(130.0);
+            ui.allocate_ui_with_layout(vec2(wide, 36.0), Flow::left_to_right(Align::Center), |ui| {
+                ui.set_min_width(wide);
+                ui.label(label);
+            });
             add(ui);
         });
     };
     row(ui, "Instruments", &mut |ui| {
-        egui::ComboBox::from_id_salt("ensemble").width(220.0).show_index(ui, &mut n.ensemble, ENSEMBLES.len(), |i| ENSEMBLES[i].0);
+        let tall = ui.ctx().content_rect().height() * 0.6;
+        egui::ComboBox::from_id_salt("ensemble").width(220.0).height(tall).selected_text(&n.ensemble.name).show_ui(ui, |ui| {
+            let yours = (!own.is_empty()).then(|| ("Yours", own.clone()));
+            for (group, list) in yours.into_iter().chain(ensembles()) {
+                ui.label(RichText::new(group).small().color(theme::FAINT));
+                for e in list {
+                    if ui.selectable_label(n.ensemble == e, &e.name).clicked() {
+                        n.ensemble = e;
+                    }
+                }
+            }
+        });
+    });
+    row(ui, "", &mut |ui| {
+        let count = n.ensemble.instruments.len();
+        if ui.button(if count == 1 { "1 instrument…".into() } else { format!("{count} instruments…") }).on_hover_text("Add, remove or rename them").clicked() {
+            n.players = Some(Players::default());
+        }
+        if own.contains(&n.ensemble) && ui.button("Delete").on_hover_text("Delete this ensemble of yours").clicked() {
+            own.retain(|e| *e != n.ensemble);
+        }
     });
     row(ui, "Key", &mut |ui| {
         egui::ComboBox::from_id_salt("key").width(220.0).selected_text(Key::new(n.fifths).name()).show_ui(ui, |ui| {
@@ -1394,7 +1393,8 @@ fn new_score(ui: &mut Ui, n: &mut NewScore, open: &mut bool) -> Option<Score> {
     let ok = confirm(ui, "Create")?;
     *open = false;
     ok.then(|| {
-        let mut s = Score::new(n.title.trim(), ensemble(n.ensemble), n.measures, TimeSig::new(n.beats, n.unit), Key::new(n.fifths));
+        let players = std::mem::take(&mut n.ensemble.instruments);
+        let mut s = Score::new(n.title.trim(), players, n.measures, TimeSig::new(n.beats, n.unit), Key::new(n.fifths));
         s.header.composer = n.composer.trim().into();
         s
     })

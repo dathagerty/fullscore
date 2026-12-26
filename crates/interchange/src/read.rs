@@ -1412,7 +1412,14 @@ pub fn recognise(name: &str, program: Option<u8>, transposition: Interval, kit: 
         ("grosse trommel", "bass-drum"), ("cymbal", "cymbals"), ("piatti", "cymbals"), ("becken", "cymbals"),
         ("gong", "tam-tam"), ("tamtam", "tam-tam"), ("triangolo", "triangle"), ("triangel", "triangle"),
         ("tamburin", "tambourine"), ("wood block", "wood-block"), ("woodblock", "wood-block"), ("clave", "claves"),
-        ("tom", "tom-toms"), ("drumset", "drum-set"), ("drumkit", "drum-set"), ("drum kit", "drum-set"),
+        ("electric bass", "bass-guitar"), ("fretless bass", "bass-guitar"),
+        ("acoustic bass", "jazz-bass"), ("e bass", "bass-guitar"), ("eb bass", "bass-eb"), ("bb bass", "bass-bb"),
+        ("tenor trombone", "trombone"), ("alto horn", "tenor-horn"), ("tenor voice", "tenor"), ("bass voice", "bass"),
+        ("mezzo", "mezzo-soprano"), ("vocal", "voice"), ("vocals", "voice"), ("recorder", "alto-recorder"), ("cembalo", "harpsichord"),
+        ("clavecin", "harpsichord"), ("orgel", "organ"), ("orgue", "organ"), ("organo", "organ"), ("chimes", "tubular-bells"),
+        ("tubular bell", "tubular-bells"), ("fluegelhorn", "flugelhorn"), ("cornetto", "cornet"), ("akkordeon", "accordion"),
+        ("gitarre", "guitar"), ("guitare", "guitar"), ("chitarra", "guitar"), ("corno di bassetto", "basset-horn"),
+        ("bassetthorn", "basset-horn"), ("tom", "tom-toms"), ("drumset", "drum-set"), ("drumkit", "drum-set"), ("drum kit", "drum-set"),
         ("drums", "drum-set"), ("schlagzeug", "percussion"), ("batterie", "percussion"), ("batteria", "percussion"),
     ];
     let named = catalog().map(|i| (words(&i.name), i));
@@ -1420,6 +1427,8 @@ pub fn recognise(name: &str, program: Option<u8>, transposition: Interval, kit: 
     let best = named
         .chain(aliased)
         .filter(|(w, i)| i.is_kit() == kit && w.iter().all(|w| has(w)))
+        // A tenor or a bass that sounds like a guitar or an instrument to blow is no singer.
+        .filter(|(_, i)| i.family != Family::Voice || !matches!(program, Some(24..=39 | 56..=79)))
         .max_by_key(|(w, i)| (w.len(), i.transposition == transposition));
     if let Some((_, i)) = best {
         return Known { id: i.id, short: i.short, family: i.family, program: i.program, exact: true };

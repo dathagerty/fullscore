@@ -343,8 +343,8 @@ fn play(
                 && let Some(next) = line.get(last + 1).filter(|q| q.at == ends(&line[last]))
                 && let Some(to) = place(&line[last].e.notes).and_then(|k| next.e.notes.iter().rev().nth(k))
             {
-                // Strings of a harp and keys have only the notes of the scale between.
-                let fixed = matches!(instrument.family, Family::Keyboard | Family::Percussion);
+                // Strings of a harp and keys have only the notes of the scale between. Guitars have frets.
+                let fixed = matches!(instrument.family, Family::Keyboard | Family::Percussion) && !(24..40).contains(&instrument.program);
                 let scale = fixed.then(|| score.measures[line[last].place.measure].key);
                 let run = between(n.pitch, to.pitch, scale);
                 // Others stay on the first note for half the time.

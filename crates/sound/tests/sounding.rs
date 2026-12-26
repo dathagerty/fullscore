@@ -293,3 +293,13 @@ fn a_file_without_percussion_leaves_it_silent() {
     let mut p = Player::new(bank, Arc::new(Performance::new(doc.score())), 48000.0);
     assert_eq!(loudness(&play(&mut p, 1.0)), 0.0);
 }
+
+#[test]
+fn every_instrument_has_a_sound_of_its_own() {
+    let have: Vec<(u16, u16)> = ORCHESTRA.presets().map(|p| (p.0, p.1)).collect();
+    for i in catalog() {
+        let program = u16::from(i.program);
+        let wanted = if i.is_kit() { vec![(128, program)] } else { vec![(17, program), (0, program), (21, program)] };
+        assert!(wanted.iter().any(|w| have.contains(w)), "{} has nothing to play it", i.name);
+    }
+}
