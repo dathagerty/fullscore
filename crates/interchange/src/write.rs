@@ -104,6 +104,7 @@ struct Hair {
     from: (usize, Frac),
     to: (usize, Frac),
     kind: DirectionKind,
+    above: bool,
 }
 
 fn lines(s: &Score) -> Vec<Hair> {
@@ -112,7 +113,7 @@ fn lines(s: &Score) -> Vec<Hair> {
         for m in 0..s.measures.len() {
             for d in &s.staff_measure(staff, m).directions {
                 if let Some(len) = d.kind.len() {
-                    out.push(Hair { staff, from: (m, d.at), to: s.later((m, d.at), len), kind: d.kind.clone() });
+                    out.push(Hair { staff, from: (m, d.at), to: s.later((m, d.at), len), kind: d.kind.clone(), above: d.above });
                 }
             }
         }
@@ -126,11 +127,14 @@ fn lines(s: &Score) -> Vec<Hair> {
 fn staff_marks(s: &Score, id: StaffId, m: usize, lines: &[Hair]) -> Vec<(Frac, &'static str, String)> {
     let number = id.staff + 1;
     let mut out = Vec::new();
+    let place = |above| if above { "above" } else { "below" };
+    // Two hairpins at once need numbers to tell them apart, of which there are six.
+    let wedge = |above| if above { number + 3 } else { number };
     for h in lines.iter().filter(|h| h.staff == id && h.to.0 == m) {
         out.push(match h.kind {
             DirectionKind::Octave { octaves, .. } => (h.to.1, side(octaves), format!("<octave-shift type=\"stop\" size=\"{}\" number=\"{number}\"/>", size(octaves))),
             DirectionKind::Pedal { .. } => (h.to.1, "below", "<pedal type=\"stop\" line=\"yes\" sign=\"yes\"/>".into()),
-            _ => (h.to.1, "below", format!("<wedge type=\"stop\" number=\"{number}\"/>")),
+            _ => (h.to.1, place(h.above), format!("<wedge type=\"stop\" number=\"{}\"/>", wedge(h.above))),
         });
     }
     for h in lines.iter().filter(|h| h.staff == id && h.from.0 == m) {
@@ -141,16 +145,16 @@ fn staff_marks(s: &Score, id: StaffId, m: usize, lines: &[Hair]) -> Vec<(Frac, &
                 (h.from.1, side(octaves), format!("<octave-shift type=\"{way}\" size=\"{}\" number=\"{number}\"/>", size(octaves)))
             }
             DirectionKind::Pedal { .. } => (h.from.1, "below", "<pedal type=\"start\" line=\"yes\" sign=\"yes\"/>".into()),
-            DirectionKind::Hairpin { shape: Hairpin::Crescendo, .. } => (h.from.1, "below", format!("<wedge type=\"crescendo\" number=\"{number}\"/>")),
-            _ => (h.from.1, "below", format!("<wedge type=\"diminuendo\" number=\"{number}\"/>")),
+            DirectionKind::Hairpin { shape: Hairpin::Crescendo, .. } => (h.from.1, place(h.above), format!("<wedge type=\"crescendo\" number=\"{}\"/>", wedge(h.above))),
+            _ => (h.from.1, place(h.above), format!("<wedge type=\"diminuendo\" number=\"{}\"/>", wedge(h.above))),
         });
     }
     for d in &s.staff_measure(id, m).directions {
         match &d.kind {
             DirectionKind::Technique(t) => out.push((d.at, "above", format!("<words>{}</words>", escape(t)))),
-            DirectionKind::Dynamic(k) => out.push((d.at, "below", format!("<dynamics><{}/></dynamics>", k.name()))),
+            DirectionKind::Dynamic(k) => out.push((d.at, place(d.above), format!("<dynamics><{}/></dynamics>", k.name()))),
             DirectionKind::Expression(t) => {
-                out.push((d.at, "below", format!("<words font-style=\"italic\">{}</words>", escape(t))));
+                out.push((d.at, place(d.above), format!("<words font-style=\"italic\">{}</words>", escape(t))));
             }
             DirectionKind::Chord(h) => out.push((d.at, "", harmony(&h.transpose(s.written_key(id.part, m, false).1)))),
             DirectionKind::Hairpin { .. } | DirectionKind::Octave { .. } | DirectionKind::Pedal { .. } => {}
@@ -546,7 +550,8 @@ struct Edge {
 #[allow(clippy::too_many_arguments)]
 fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: usize, staff: Option<usize>, edge: Edge, x: &mut Xml) {
     if let Some(d) = e.dynamic {
-        x.open(if s.is_sung(loc.staff) { "direction placement=\"above\"" } else { "direction placement=\"below\"" });
+        let above = s.is_sung(loc.staff) || s.dynamic_is_above(loc, &s.ends_above(loc.staff));
+        x.open(if above { "direction placement=\"above\"" } else { "direction placement=\"below\"" });
         x.open("direction-type");
         x.line(&format!("<dynamics><{}/></dynamics>", d.name()));
         x.close("direction-type");

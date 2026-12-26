@@ -165,15 +165,27 @@ struct Slurs {
     done: Vec<(End, End)>,
 }
 
-type Loud = (usize, Frac, Frac, usize, Option<String>, Dynamic);
+/// Whether a mark is over its staff, going by its `direction` or by its own place.
+fn is_above(direction: Node, mark: Node) -> bool {
+    match direction.attribute("placement") {
+        Some(p) => p == "above",
+        None => mark.attribute("default-y").and_then(|y| y.parse::<f32>().ok()).is_some_and(|y| y > 0.0),
+    }
+}
+
+type Loud = (usize, Frac, Frac, usize, Option<String>, Dynamic, bool);
+
+/// The start of a hairpin: the moment, the staff, its shape, and whether it is over the staff.
+type Wedge = (usize, Frac, usize, Hairpin, bool);
 
 /// Marks found on a part, before its measures are filled.
 #[derive(Default)]
 struct Marks {
-    /// The measure, the moment, that of the note they are written beside, the staff and voice.
+    /// The measure, the moment, that of the note they are written beside, the staff and voice, and
+    /// whether they are over the staff.
     dynamics: Vec<Loud>,
     /// Hairpins begun and not ended, with the file's number for each, latest last.
-    wedges: Vec<(String, (usize, Frac, usize, Hairpin))>,
+    wedges: Vec<(String, Wedge)>,
     /// Octave lines, likewise, with how many octaves higher they say to play.
     shifts: Vec<(String, (usize, Frac, usize, i8))>,
     /// When the pedal last went down, if it hasn't come up.
@@ -649,6 +661,7 @@ impl<'a> Reader<'a> {
         marks.wedges.iter().for_each(|_| self.lose("hairpins without an end"));
         marks.pedal.iter().for_each(|_| self.lose("pedal marks without an end"));
         marks.shifts.iter().for_each(|_| self.lose("octave lines without an end (the notes are at true pitch)"));
+        self.settle_hairpins(part, score);
         self.voices(part, bars, marks.dynamics, score);
         // Words that only say what is shown for every change of instrument.
         let Part { changes, staves, .. } = &mut score.parts[part];
@@ -751,7 +764,7 @@ impl<'a> Reader<'a> {
                 "dynamics" => {
                     for d in notation.children().filter(Node::is_element) {
                         match dynamic(d.tag_name().name()) {
-                            Some(d) => marks.dynamics.push((m, at, at, staff, Some(voice.clone()), d)),
+                            Some(d) => marks.dynamics.push((m, at, at, staff, Some(voice.clone()), d, is_above(notation, notation))),
                             None => self.lose("unusual dynamics"),
                         }
                     }
@@ -1118,9 +1131,10 @@ impl<'a> Reader<'a> {
         for d in all(n, "direction-type").flat_map(|t| t.children()).filter(Node::is_element) {
             match d.tag_name().name() {
                 "dynamics" => {
+                    let d_node = d;
                     for d in d.children().filter(Node::is_element) {
                         match dynamic(d.tag_name().name()) {
-                            Some(d) => marks.dynamics.push((m, moment, at, staff, text(n, "voice"), d)),
+                            Some(d) => marks.dynamics.push((m, moment, at, staff, text(n, "voice"), d, is_above(n, d_node))),
                             None => self.lose("unusual dynamics"),
                         }
                     }
@@ -1144,7 +1158,7 @@ impl<'a> Reader<'a> {
                         _ => continue,
                     };
                     if let Some(shape) = shape {
-                        marks.wedges.push((key, (m, moment, staff, shape)));
+                        marks.wedges.push((key, (m, moment, staff, shape, is_above(n, d))));
                         continue;
                     }
                     // Some programs leave out the numbers even when hairpins overlap.
@@ -1299,15 +1313,18 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn hairpin(&mut self, w: (usize, Frac, usize, Hairpin), to: (usize, Frac), part: usize, score: &mut Score) {
-        let (m, at, staff, shape) = w;
+    fn hairpin(&mut self, w: Wedge, to: (usize, Frac), part: usize, score: &mut Score) {
+        let (m, at, staff, shape, above) = w;
         let staff = StaffId { part, staff };
         let from = (m, at);
-        // One hairpin at a time on a staff: where two overlap, the later cuts the earlier short.
+        // One hairpin at a time on each side of a staff: where two overlap, the later cuts the earlier short.
         let mut to = to;
         for id in score.lines_during(staff, from, &DirectionKind::Hairpin { shape, len: score.between(from, to) }).into_iter().rev() {
             let Some(old) = score.direction(id).cloned() else { continue };
             let DirectionKind::Hairpin { shape: other, len } = old.kind else { continue };
+            if old.above != above {
+                continue;
+            }
             let start = (id.measure, old.at);
             if start == from {
                 // Often the same one again, written for another voice.
@@ -1327,7 +1344,33 @@ impl<'a> Reader<'a> {
         }
         let len = tidy(score.between(from, to));
         if len > Frac::ZERO {
-            self.mark(from, staff, DirectionKind::Hairpin { shape, len }, score);
+            self.put(from, staff, DirectionKind::Hairpin { shape, len }, above, score);
+        }
+    }
+
+    /// Hairpins over the staff are only for some voices where there are others under it. By
+    /// themselves they are for everyone, wherever the file has them.
+    fn settle_hairpins(&mut self, part: usize, score: &mut Score) {
+        for id in score.staff_ids().filter(|id| id.part == part).collect::<Vec<_>>() {
+            for m in 0..score.measures.len() {
+                for index in (0..score.staff_measure(id, m).directions.len()).rev() {
+                    let d = &score.staff_measure(id, m).directions[index];
+                    if !d.above || d.kind.len().is_none() {
+                        continue;
+                    }
+                    let (from, kind) = ((m, d.at), d.kind.clone());
+                    let under: Vec<_> = score.lines_during(id, from, &kind).into_iter().filter_map(|o| Some((o.measure, score.direction(o)?))).filter(|o| !o.1.above).collect();
+                    let same = under.iter().any(|(n, o)| (*n, o.at) == from && o.kind == kind);
+                    let alone = under.is_empty();
+                    let list = &mut score.parts[part].staves[id.staff].measures[m].directions;
+                    if same {
+                        // The same for both.
+                        list.remove(index);
+                    } else if alone {
+                        list[index].above = false;
+                    }
+                }
+            }
         }
     }
 
@@ -1354,14 +1397,18 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn mark(&mut self, (m, at): (usize, Frac), id: StaffId, kind: DirectionKind, score: &mut Score) {
+    fn mark(&mut self, at: Moment, id: StaffId, kind: DirectionKind, score: &mut Score) {
+        self.put(at, id, kind, false, score);
+    }
+
+    fn put(&mut self, (m, at): Moment, id: StaffId, kind: DirectionKind, above: bool, score: &mut Score) {
         // The end of a measure is the start of the next, and nothing starts after the last.
         let (m, at) = if at < score.measures[m].len() { (m, at) } else { (m + 1, Frac::ZERO) };
         if m == score.measures.len() {
             return self.lose("marks after the end");
         }
         let list = &mut score.parts[id.part].staves[id.staff].measures[m].directions;
-        let d = Direction { at, kind };
+        let d = Direction { at, kind, above };
         if !list.contains(&d) {
             let i = list.partition_point(|o| o.order() <= d.order());
             list.insert(i, d);
@@ -1540,7 +1587,7 @@ impl<'a> Reader<'a> {
                 }
                 taken.insert(staff, slots);
             }
-            for (_, moment, beside, staff, voice, d) in marks.iter().filter(|k| k.0 == m) {
+            for (_, moment, beside, staff, voice, d, above) in marks.iter().filter(|k| k.0 == m) {
                 let slots = taken.get(staff);
                 let first = slots.and_then(|s| s.iter().position(|s| s.is_some() && s == voice)).unwrap_or(0);
                 let measure = &mut score.parts[part].staves[*staff].measures[m];
@@ -1552,6 +1599,7 @@ impl<'a> Reader<'a> {
                 let other = |o: &&Direction| o.at == *moment && matches!(o.kind, DirectionKind::Dynamic(_));
                 match measure.directions.iter().find(other) {
                     Some(o) if o.kind == DirectionKind::Dynamic(*d) => {}
+                    Some(_) if *above => self.put((m, *moment), StaffId { part, staff: *staff }, DirectionKind::Dynamic(*d), true, score),
                     Some(_) => self.lose("second dynamics at one moment"),
                     None => self.mark((m, *moment), StaffId { part, staff: *staff }, DirectionKind::Dynamic(*d), score),
                 }

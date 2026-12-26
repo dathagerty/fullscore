@@ -190,7 +190,7 @@ fn held_notes_swell_with_a_hairpin() {
         dynamic(&mut doc, 0, Dynamic::P);
         let steady = play(&mut player(&doc), 4.0);
         let kind = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 1) };
-        doc.edit(|t| t.add_direction(StaffId { part: 0, staff: 0 }, 0, Direction { at: Frac::ZERO, kind }));
+        doc.edit(|t| t.add_direction(StaffId { part: 0, staff: 0 }, 0, Direction { at: Frac::ZERO, kind, above: false }));
         let swelling = play(&mut player(&doc), 4.0);
         // Players waver by themselves, so compare moment by moment.
         let louder = |from, to| loudness(&swelling[seconds(from, to)]) / loudness(&steady[seconds(from, to)]);

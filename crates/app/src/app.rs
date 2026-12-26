@@ -782,6 +782,12 @@ impl App {
                         self.ed.dynamic(None, within);
                         ui.close();
                     }
+                    if let Some(above) = self.ed.side_selected()
+                        && ui.selectable_label(above, "Above, for the upper voice").on_hover_text("Where two voices share the staff, only the one with stems up plays it").clicked()
+                    {
+                        self.ed.change_side();
+                        ui.close();
+                    }
                 });
                 if open.is_none() {
                     self.beat = None;

@@ -58,6 +58,7 @@ fn incremental_layout_matches_layout_from_scratch() {
         Box::new(|t| t.add_direction(VIOLIN, 1, Direction {
             at: Frac::new(1, 4),
             kind: DirectionKind::Hairpin { shape: Hairpin::Diminuendo, len: Frac::new(9, 4) },
+            above: false,
         })),
         Box::new(|t| t.insert_measures(4, 2)),
         Box::new(|t| t.remove_measures(2..5)),
@@ -257,6 +258,7 @@ fn a_hairpin_stops_short_of_dynamics_and_goes_on_over_a_system_break() {
         t.add_direction(v, 0, Direction {
             at: Frac::ZERO,
             kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::ONE },
+            above: false,
         });
     });
     let place = |doc: &Document, flow| {
@@ -271,7 +273,7 @@ fn a_hairpin_stops_short_of_dynamics_and_goes_on_over_a_system_break() {
 
     doc.edit(|t| {
         let kind = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(3, 2) };
-        t.add_direction(v, 0, Direction { at: Frac::ZERO, kind });
+        t.add_direction(v, 0, Direction { at: Frac::ZERO, kind, above: false });
     });
     let (_, lines, _) = place(&doc, Flow::Wrapped { width: 24.0 });
     assert_eq!(lines.len(), 4, "two lines on each system");
@@ -317,7 +319,7 @@ fn dynamics_during_a_note_or_rest_have_room_and_can_be_touched() {
         t.set_dynamic(l, Some(Dynamic::Sffz));
         for measure in 0..2 {
             for (beat, d) in [(1, Dynamic::Pppp), (2, Dynamic::Mf), (3, Dynamic::Ffff)] {
-                t.add_direction(v, measure, Direction { at: Frac::new(beat, 4), kind: DirectionKind::Dynamic(d) });
+                t.add_direction(v, measure, Direction { at: Frac::new(beat, 4), kind: DirectionKind::Dynamic(d), above: false });
             }
         }
     });
@@ -343,8 +345,8 @@ fn long_words_do_not_squash_a_short_hairpin() {
             t.enter(Loc { staff: v, measure: 0, voice: 0, at: Frac::new(n, 4) }, Dur::new(Base::Quarter), &["C5".parse().unwrap()]);
         }
         let at = Frac::ZERO;
-        t.add_direction(v, 0, Direction { at, kind: DirectionKind::Expression("molto cantando".into()) });
-        t.add_direction(v, 0, Direction { at, kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2) } });
+        t.add_direction(v, 0, Direction { at, kind: DirectionKind::Expression("molto cantando".into()), above: false });
+        t.add_direction(v, 0, Direction { at, kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2) }, above: false });
     });
     let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
     let rect = |index| layout.direction_rect(DirectionId { staff: v, measure: 0, index }).unwrap();
@@ -673,8 +675,8 @@ fn words_and_hairpins_keep_an_empty_staff() {
     doc.edit(|t| {
         t.set_style(Style { hide_empty: true, ..Style::default() });
         t.enter(Loc { staff: all[4], measure: 40, voice: 0, at: Frac::ZERO }, Dur::new(Base::Quarter), &["A2".parse().unwrap()]);
-        t.add_direction(all[0], 30, Direction { at: Frac::ZERO, kind: hairpin });
-        t.add_direction(all[1], 40, Direction { at: Frac::ZERO, kind: DirectionKind::Technique("tacet".into()) });
+        t.add_direction(all[0], 30, Direction { at: Frac::ZERO, kind: hairpin, above: false });
+        t.add_direction(all[1], 40, Direction { at: Frac::ZERO, kind: DirectionKind::Technique("tacet".into()), above: false });
     });
     let layout = Engraver::default().layout(&doc, &full(&doc), PAPER);
     for (staff, there) in [(all[0], true), (all[1], true), (all[2], false), (all[4], true)] {
@@ -1071,7 +1073,7 @@ fn chord_symbols_stand_on_one_line_with_room_between() {
             for q in 0..4 {
                 let at = Frac::new(q, 4);
                 let kind = DirectionKind::Chord("Ebmaj7#11/Bb".parse().unwrap());
-                t.add_direction(staff, measure, Direction { at, kind });
+                t.add_direction(staff, measure, Direction { at, kind, above: false });
                 // Low and high notes, a long one, and then nothing at all.
                 if measure == 0 || measure == 1 && q == 0 {
                     let dur = Dur::new(if measure == 0 { Base::Quarter } else { Base::Whole });
@@ -1079,7 +1081,7 @@ fn chord_symbols_stand_on_one_line_with_room_between() {
                 }
             }
         }
-        t.add_direction(staff, 0, Direction { at: Frac::ZERO, kind: DirectionKind::Technique("solo".into()) });
+        t.add_direction(staff, 0, Direction { at: Frac::ZERO, kind: DirectionKind::Technique("solo".into()), above: false });
     });
     let scene = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous).draw(doc.score(), Rect::EVERYTHING);
     let mut marks: BTreeMap<(usize, usize), Rect> = BTreeMap::new();
@@ -1193,7 +1195,7 @@ fn an_octave_line_brings_high_notes_down_onto_the_staff() {
     };
     let before = heights(&doc, &mut engraver);
     let kind = DirectionKind::Octave { octaves: 1, len: Frac::new(20, 1) };
-    doc.edit(|t| t.add_direction(id, 2, Direction { at: Frac::ZERO, kind }));
+    doc.edit(|t| t.add_direction(id, 2, Direction { at: Frac::ZERO, kind, above: false }));
     // Measures laid out before are not used again where the line changes them.
     let after = heights(&doc, &mut engraver);
     let moved: Vec<usize> = (0..30).filter(|m| after[*m] == before[*m] + 3.5).collect();
@@ -1251,4 +1253,34 @@ fn a_cue_is_small_named_and_in_the_part_only() {
     assert_eq!(heads(&glyphs(&doc, &cello)).len(), 2);
     let again = engraver.layout(&doc, &cello, Flow::Continuous).draw(doc.score(), Rect::EVERYTHING);
     assert_eq!(again.items.len(), Engraver::default().layout(&doc, &cello, Flow::Continuous).draw(doc.score(), Rect::EVERYTHING).items.len());
+}
+
+#[test]
+fn marks_for_the_upper_voice_stand_over_the_staff() {
+    let mut doc = Document::new(Score::new("", vec![instrument("horn-f").unwrap()], 1, TimeSig::new(4, 4), Key::new(0)));
+    let id = StaffId { part: 0, staff: 0 };
+    let at = |voice, n| Loc { staff: id, measure: 0, voice, at: Frac::new(n, 4) };
+    doc.edit(|t| {
+        for n in 0..4 {
+            t.enter(at(0, n), Dur::new(Base::Quarter), &["C5".parse().unwrap()]);
+            t.enter(at(1, n), Dur::new(Base::Quarter), &["C4".parse().unwrap()]);
+        }
+        t.set_dynamic(at(0, 0), Some(Dynamic::P));
+        t.set_dynamic(at(1, 0), Some(Dynamic::F));
+        for (shape, above) in [(Hairpin::Crescendo, true), (Hairpin::Diminuendo, false)] {
+            t.add_direction(id, 0, Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape, len: Frac::new(3, 4) }, above });
+        }
+    });
+    let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
+    let top = layout.staff_top(id, 0).unwrap();
+    let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+    let dynamic = |d| scene.items.iter().find(|i| matches!(i.shape, Shape::Glyph { ch, .. } if ch == dynamic_glyph(d))).map(bounds).unwrap();
+    let hair = |index| layout.direction_rect(DirectionId { staff: id, measure: 0, index }).unwrap();
+    for (index, loud) in [Dynamic::P, Dynamic::F].into_iter().enumerate() {
+        let (h, d) = (hair(index), dynamic(loud));
+        let over = index == 0;
+        assert!(if over { h.max.y < top && d.max.y < top } else { h.min.y > top + 4.0 && d.min.y > top + 4.0 });
+        // It starts after its own dynamic.
+        assert!(h.min.x > d.max.x && h.min.x < d.max.x + 2.0);
+    }
 }

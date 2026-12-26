@@ -43,7 +43,7 @@ have two. Version 12 added
 `chord` to `directions`. Version 13 added `tempos` and
 `turn` to `measures`, `turn` to a staff's measures, `octave`
 to `directions`, and `pages`. Version 14 added `pedal` to `directions`, and
-`cue` to a staff's measures. Older
+`cue` to a staff's measures, and `above` to those `directions` that can have it. Older
 files are valid version 14 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
@@ -170,5 +170,6 @@ fraction of a whole note. Each has one of:
 | `chord` | A chord symbol such as `"F#m7/C#"`: the root, what is written after it, and after a stroke the bass. Like notes, it is kept as it sounds. |
 | `expression` | Words such as `"dolce"`, written in italics below the staff. |
 | `hairpin` | `shape` is `crescendo` or `diminuendo`; `len` is how long it lasts, as a fraction of a whole note, and may cross into later measures. |
+| `above` | Beside `dynamic`, `expression` or `hairpin`, when true: it is written over the staff and is only for the upper voices, the first and third. Others are for every voice, but where an upper one has its own. |
 | `octave` | An octave line: `octaves` is how many octaves higher than written its notes sound, one of 1 (8va), -1 (8vb), 2 (15ma) and -2 (15mb); `len` is how long it lasts, as for a hairpin. It covers the notes that start in that time. Their pitches are as they sound, as always. |
 | `pedal` | The pedal is down for as long as `len` says, for every staff of the part. It is written on the last of them. One that starts where another ends is a change of pedal. |

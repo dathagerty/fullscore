@@ -116,7 +116,7 @@ fn a_held_note_swells_by_controller_and_others_by_velocity() {
         t.set_dynamic(loc(0, 0), Some(Dynamic::P));
         t.set_dynamic(loc(1, 0), Some(Dynamic::F));
         let kind = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 1) };
-        t.add_direction(loc(0, 0).staff, 0, Direction { at: Frac::ZERO, kind });
+        t.add_direction(loc(0, 0).staff, 0, Direction { at: Frac::ZERO, kind, above: false });
         t.set_dynamic(loc(2, 0), Some(Dynamic::Pp));
     });
     let tracks = read(&to_midi(doc.score()));
@@ -137,7 +137,7 @@ fn plucking_changes_the_sound_and_back() {
     write(&mut doc, loc(0, 0), &[("C5", "1/1"), ("D5", "1/1"), ("E5", "1/1")]);
     doc.edit(|t| {
         for (m, w) in [(1, "pizz."), (2, "arco")] {
-            t.add_direction(loc(m, 0).staff, m, Direction { at: Frac::ZERO, kind: DirectionKind::Technique(w.into()) });
+            t.add_direction(loc(m, 0).staff, m, Direction { at: Frac::ZERO, kind: DirectionKind::Technique(w.into()), above: false });
         }
     });
     let tracks = read(&to_midi(doc.score()));

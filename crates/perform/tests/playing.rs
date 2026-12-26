@@ -26,7 +26,7 @@ fn write(doc: &mut Document, part: usize, notes: &[(&str, &str)]) {
     });
 }
 fn mark(doc: &mut Document, part: usize, measure: usize, at: Frac, kind: DirectionKind) {
-    doc.edit(|t| t.add_direction(staff(part), measure, Direction { at, kind }));
+    doc.edit(|t| t.add_direction(staff(part), measure, Direction { at, kind, above: false }));
 }
 fn words(s: &str) -> DirectionKind {
     DirectionKind::Technique(s.into())
@@ -552,7 +552,7 @@ fn a_pedal_lets_notes_ring_until_it_is_let_go() {
         // Down from the second note to the end of the third, on whichever staff is last.
         let last = StaffId { part: 0, staff: doc.score().parts[0].staves.len() - 1 };
         let kind = DirectionKind::Pedal { len: f(1, 2) };
-        doc.edit(|t| t.add_direction(last, 0, Direction { at: f(1, 4), kind }));
+        doc.edit(|t| t.add_direction(last, 0, Direction { at: f(1, 4), kind, above: false }));
         let p = Performance::new(doc.score());
         let beat = p.notes[1].start;
         p.notes.iter().map(|n| (n.end / beat * 10.0).round() / 10.0).collect::<Vec<_>>()
@@ -561,4 +561,38 @@ fn a_pedal_lets_notes_ring_until_it_is_let_go() {
     assert_eq!(piano[1..3], [3.0, 3.0]);
     assert_eq!((piano[0], piano[3]), (flute[0], flute[3]));
     assert!(flute[1] <= 2.0);
+}
+
+#[test]
+fn upper_voices_follow_the_marks_over_the_staff() {
+    let id = StaffId { part: 0, staff: 0 };
+    let mut doc = Document::new(Score::new("", vec![instrument("horn-f").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let at = |measure, voice, n| Loc { staff: id, measure, voice, at: Frac::new(n, 4) };
+    doc.edit(|t| {
+        for m in 0..2 {
+            for n in 0..4 {
+                t.enter(at(m, 0, n), Dur::new(Base::Quarter), &["C5".parse().unwrap()]);
+                t.enter(at(m, 1, n), Dur::new(Base::Quarter), &["C4".parse().unwrap()]);
+            }
+        }
+        t.set_dynamic(at(0, 0, 0), Some(Dynamic::P));
+    });
+    let loudness = |doc: &Document| {
+        let what = Performance::new(doc.score());
+        let of = |key| what.notes.iter().filter(|n| n.key == key).map(|n| what.tracks[n.track].level.at(n.start + 0.001)).collect::<Vec<f32>>();
+        (what.tracks.len(), of(72), of(60))
+    };
+    // What only one has is for both.
+    let (tracks, upper, lower) = loudness(&doc);
+    assert_eq!((tracks, upper), (1, lower));
+    let hair = |shape, above| Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape, len: Frac::ONE }, above };
+    doc.edit(|t| {
+        t.add_direction(id, 0, hair(Hairpin::Crescendo, true));
+        t.set_dynamic(at(1, 0, 0), Some(Dynamic::F));
+        t.set_dynamic(at(1, 1, 0), Some(Dynamic::Pp));
+    });
+    let (tracks, upper, lower) = loudness(&doc);
+    assert_eq!(tracks, 2);
+    assert!(upper[..5].is_sorted() && upper[4] > upper[0] + 40.0, "{upper:?}");
+    assert!(lower[..4].iter().all(|l| *l == lower[0]) && lower[4] < lower[0], "{lower:?}");
 }

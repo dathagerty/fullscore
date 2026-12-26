@@ -232,7 +232,10 @@ fn play(what: &Performance, part: usize, (channel, kit): (u8, u8), ticks: impl F
             turn(lane, channel, from, 127);
         }
         for n in group {
-            let l = loudest.unwrap_or_else(|| track(n).level.at(n.start)) + n.accent;
+            // One channel can only be turned one way at a time, so voices of another loudness are
+            // struck as much harder or softer as they are where they begin.
+            let own = track(n).level.at(n.start);
+            let l = loudest.map_or(own, |peak| if n.track == first.track { peak } else { peak * own / level.at(n.start).max(1.0) }) + n.accent;
             let velocity = l.round().clamp(1.0, 127.0) as u8;
             let (start, mut end) = (tick(n.start), tick(n.end).max(tick(n.start) + 1));
             // A key can't be pressed twice: it is let go first, or already sounds.

@@ -162,11 +162,19 @@ impl Performance {
                 (first + i, instrument)
             };
             let manners = Manners::new(unfolded, staff, sections);
-            let level = Curve::new(unfolded, staff, &clock);
+            let (level, upper) = Curve::of(unfolded, staff, &clock);
             for voice in 0..VOICES {
-                play(score, &clock, staff, voice, &who, &manners, &level, &mut notes);
+                // Upper voices with loudness of their own have tracks of their own.
+                let (level, skip) = match &upper {
+                    Some(l) if is_upper(voice) => (l, instruments.len()),
+                    _ => (&level, 0),
+                };
+                let who = |m: usize| (who(m).0 + skip, who(m).1);
+                play(score, &clock, staff, voice, &who, &manners, level, &mut notes);
             }
-            tracks.extend(instruments.iter().map(|i| Track::new(score, staff, i, level.clone())));
+            for level in std::iter::once(level).chain(upper) {
+                tracks.extend(instruments.iter().map(|i| Track::new(score, staff, i, level.clone())));
+            }
         }
         let pedals: Vec<Vec<(f64, f64)>> = (0..score.parts.len()).map(|p| pedals(score, &clock, p)).collect();
         for n in &mut notes {

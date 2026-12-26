@@ -1148,7 +1148,7 @@ impl Editor {
             self.edit(|t| {
                 for (l, old) in places {
                     match (d, old) {
-                        (Some(d), _) => t.add_direction(l.staff, l.measure, Direction { at: l.at, kind: DirectionKind::Dynamic(d) }),
+                        (Some(d), _) => t.add_direction(l.staff, l.measure, Direction { at: l.at, kind: DirectionKind::Dynamic(d), above: false }),
                         (None, Some(id)) => t.remove_direction(id),
                         (None, None) => {}
                     }
@@ -1290,7 +1290,7 @@ impl Editor {
             .into_iter()
             .map(|(staff, from, to)| {
                 let len = self.score().between(from, to);
-                (staff, from.0, Direction { at: from.1, kind: kind(len) })
+                (staff, from.0, Direction { at: from.1, kind: kind(len), above: false })
             })
             .collect();
         let place = |s: &Score, (staff, measure, d): &(StaffId, usize, Direction)| {
@@ -1322,9 +1322,51 @@ impl Editor {
         let places = self.stretches();
         self.edit(|t| {
             for (staff, (measure, at), _) in places {
-                t.add_direction(staff, measure, Direction { at, kind: kind.clone() });
+                t.add_direction(staff, measure, Direction { at, kind: kind.clone(), above: false });
             }
         });
+    }
+
+    /// Whether what is selected about loudness is over the staff, for the upper voices alone. There
+    /// is nothing to choose where everything goes above.
+    pub fn side_selected(&self) -> Option<bool> {
+        let s = self.score();
+        match self.selection {
+            Selection::Direction(id) => s.direction(id).filter(|d| d.kind.is_loudness() && !s.is_sung(id.staff)).map(|d| d.above),
+            Selection::Note(Elem { loc, grace: None, .. }) => {
+                let plain = s.event(loc)?.dynamic.is_some_and(|d| !d.passes());
+                (plain && is_upper(loc.voice) && !s.is_sung(loc.staff)).then(|| s.dynamic_is_above(loc, &s.ends_above(loc.staff)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Moves it to the other side.
+    pub fn change_side(&mut self) {
+        let Some(above) = self.side_selected() else { return };
+        match self.selection {
+            Selection::Direction(id) => {
+                let Some(new) = self.score().direction(id).map(|d| Direction { above: !above, ..d.clone() }) else { return };
+                self.edit(|t| t.set_above(id, !above));
+                self.select_mark(id.staff, id.measure, &new);
+            }
+            Selection::Note(e) if !above => {
+                // Set apart from its note, which is for all.
+                let Some(d) = self.score().event(e.loc).and_then(|e| e.dynamic) else { return };
+                let new = Direction { at: e.loc.at, kind: DirectionKind::Dynamic(d), above: true };
+                self.edit(|t| {
+                    t.set_dynamic(e.loc, None);
+                    t.add_direction(e.loc.staff, e.loc.measure, new.clone());
+                });
+                self.select_mark(e.loc.staff, e.loc.measure, &new);
+            }
+            _ => self.notice = Some("It goes with a hairpin over the staff, or another voice has its own here.".into()),
+        }
+    }
+
+    fn select_mark(&mut self, staff: StaffId, measure: usize, d: &Direction) {
+        let index = self.score().staff_measure(staff, measure).directions.iter().position(|o| o == d);
+        self.selection = index.map_or(Selection::None, |index| Selection::Direction(DirectionId { staff, measure, index }));
     }
 
     pub fn selected_dynamic(&self) -> Option<(DirectionId, Dynamic)> {
@@ -1339,7 +1381,7 @@ impl Editor {
     /// selected one is.
     pub fn chord_place(&self) -> Option<Spot> {
         if let Selection::Direction(id) = self.selection
-            && let Some(Direction { at, kind: DirectionKind::Chord(_) }) = self.score().direction(id)
+            && let Some(Direction { at, kind: DirectionKind::Chord(_), .. }) = self.score().direction(id)
         {
             return Some((id.staff, id.measure, *at));
         }
@@ -1377,7 +1419,7 @@ impl Editor {
                 t.remove_direction(DirectionId { staff, measure, index });
             }
             if let Ok(h) = new {
-                t.add_direction(staff, measure, Direction { at, kind: DirectionKind::Chord(h) });
+                t.add_direction(staff, measure, Direction { at, kind: DirectionKind::Chord(h), above: false });
             }
         });
         if matches!(self.selection, Selection::Direction(_)) {
@@ -1559,7 +1601,7 @@ mod tests {
         enter(&mut e, 0, &[Step::C, Step::D, Step::E]);
         select_measures(&mut e, (0, 0), (2, 1));
         e.hairpin(Hairpin::Crescendo);
-        let pin = |shape| Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape, len: Frac::new(3, 4) } };
+        let pin = |shape| Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape, len: Frac::new(3, 4) }, above: false };
         assert_eq!(directions(&e, 0, 0), [pin(Hairpin::Crescendo)]);
         assert!(directions(&e, 1, 0).is_empty() && directions(&e, 2, 0).is_empty());
         // The other shape takes its place, and the same again removes it.
@@ -1576,7 +1618,7 @@ mod tests {
         enter(&mut e, 0, &[Step::C]);
         let start = Loc { staff: staff(0), measure: 0, voice: 0, at: Frac::ZERO };
         let beat = |n| Frac::new(n, 4);
-        let at = |n, d| Direction { at: beat(n), kind: DirectionKind::Dynamic(d) };
+        let at = |n, d| Direction { at: beat(n), kind: DirectionKind::Dynamic(d), above: false };
         e.selection = Selection::Span { from: start, to: start };
         assert_eq!(e.beats_within(), [beat(1)]);
         e.dynamic(Some(Dynamic::F), None);

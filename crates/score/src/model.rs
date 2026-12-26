@@ -325,6 +325,14 @@ pub struct Direction {
     pub at: Frac,
     #[serde(flatten)]
     pub kind: DirectionKind,
+    /// Over the staff, and for its upper voices alone. Only for what [`DirectionKind::is_loudness`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub above: bool,
+}
+
+/// Whether a voice is one of those with stems up when a staff is shared.
+pub fn is_upper(voice: usize) -> bool {
+    voice.is_multiple_of(2)
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -361,6 +369,10 @@ impl DirectionKind {
             DirectionKind::Hairpin { len, .. } | DirectionKind::Octave { len, .. } | DirectionKind::Pedal { len } => Some(len),
             _ => None,
         }
+    }
+    /// Whether it is about how loud to play, and so may be for the upper voices alone.
+    pub fn is_loudness(&self) -> bool {
+        matches!(self, DirectionKind::Dynamic(_) | DirectionKind::Expression(_) | DirectionKind::Hairpin { .. })
     }
     /// Whether both are the same kind of mark, whatever they say.
     pub fn is_like(&self, other: &DirectionKind) -> bool {
@@ -905,6 +917,31 @@ impl Score {
         let Some(e) = self.event(loc).filter(|e| !e.is_rest()) else { return false };
         let before = self.previous_event(loc).map(|b| b.1);
         !e.notes.iter().all(|n| before.is_some_and(|b| b.notes.iter().any(|m| m.tie && m.pitch == n.pitch)))
+    }
+    /// Where the hairpins over a staff start and end.
+    pub fn ends_above(&self, staff: StaffId) -> Vec<(usize, Frac)> {
+        let mut out = Vec::new();
+        for m in 0..self.measures.len() {
+            for d in self.staff_measure(staff, m).directions.iter().filter(|d| d.above) {
+                if let Some(len) = d.kind.len() {
+                    out.extend([(m, d.at), self.after_barline(self.later((m, d.at), len))]);
+                }
+            }
+        }
+        out
+    }
+    /// Whether the dynamic of an event is for the upper voices alone, over the staff: when the lower
+    /// ones have another there, or when it belongs to a hairpin over the staff. `ends` are those of
+    /// [`Score::ends_above`].
+    pub fn dynamic_is_above(&self, loc: Loc, ends: &[(usize, Frac)]) -> bool {
+        is_upper(loc.voice) && (ends.contains(&(loc.measure, loc.at)) || self.lower_dynamic(loc.staff, loc.measure, loc.at))
+    }
+    /// Whether there is a dynamic at a moment that isn't for the upper voices.
+    fn lower_dynamic(&self, staff: StaffId, measure: usize, at: Frac) -> bool {
+        let here = self.staff_measure(staff, measure);
+        let lower = here.voices.iter().enumerate().filter(|v| !is_upper(v.0));
+        { lower }.any(|(_, v)| with_onsets(v).any(|(t, e)| t == at && e.dynamic.is_some()))
+            || here.directions.iter().any(|d| d.at == at && !d.above && matches!(d.kind, DirectionKind::Dynamic(_)))
     }
     /// Whether a staff is for singing, so that its words go under it and other marks above.
     pub fn is_sung(&self, staff: StaffId) -> bool {

@@ -216,6 +216,7 @@ pub struct Pin {
     from: (usize, Frac),
     to: (usize, Frac),
     shape: Hairpin,
+    above: bool,
     id: DirectionId,
 }
 
@@ -234,7 +235,7 @@ fn hairpins(score: &Score, staves: &[StaffId]) -> Vec<Pin> {
                 if let DirectionKind::Hairpin { shape, len } = d.kind {
                     let from = (measure, d.at);
                     let id = DirectionId { staff, measure, index };
-                    out.push(Pin { from, to: score.later(from, len), shape, id });
+                    out.push(Pin { from, to: score.later(from, len), shape, above: d.above, id });
                 }
             }
         }
@@ -411,7 +412,9 @@ impl Line<'_> {
             self.octave_lines(row, &xs, &spans.shifts, slurs, &mut ornaments);
             let around = Around { slurs, ornaments: &ornaments };
             let sung = spans.sung.contains(&self.staves[row]);
-            self.loudness(row, &xs, around, (&spans.pins, sung), &mut out.marks);
+            for over in [true, false] {
+                self.loudness(row, &xs, around, &spans.pins, (over, sung), &mut out.marks);
+            }
             let louds = out.marks.split_off(first_mark);
             self.above(row, &xs, around, &louds, &mut out.marks);
             self.pedals(row, &xs, &spans.presses, around, &louds, &mut out.marks);
@@ -933,22 +936,25 @@ impl Line<'_> {
         end
     }
 
-    /// Dynamics, expression and hairpins under the staff, or above it if it is sung. Those that
-    /// meet share a baseline.
-    fn loudness(&self, row: usize, xs: &[Vec<f32>], around: Around, (pins, sung): (&[Pin], bool), out: &mut Vec<Mark>) {
+    /// Dynamics, expression and hairpins on one side of the staff: under it, or over it if they are
+    /// for the upper voices or it is sung. Those that meet share a baseline.
+    fn loudness(&self, row: usize, xs: &[Vec<f32>], around: Around, pins: &[Pin], (over, sung): (bool, bool), out: &mut Vec<Mark>) {
         let staff = self.staves[row];
+        let mine = |above: bool| over == (above || sung);
+        // Only what is on the staff at all, as this is looked up for every dynamic.
+        let ends: Vec<(usize, Frac)> = pins.iter().filter(|p| p.id.staff == staff && p.above).flat_map(|p| [p.from, self.score.after_barline(p.to)]).collect();
         // Things at a moment, with that moment, for hairpins to stop short of.
         let mut points: Vec<((usize, Frac), Mark)> = Vec::new();
         for (u, unit) in self.units.iter().enumerate() {
             let start = points.len();
             for c in &unit.eng.staves[row].chords {
-                let Some(g) = c.dynamic else { continue };
+                let Some(g) = c.dynamic.filter(|_| mine(self.score.dynamic_is_above(c.loc(unit.measure), &ends))) else { continue };
                 let b = music_bounds(g);
                 let x0 = self.x[u] + xs[u][c.col] + HEAD / 2.0 - (b.max.x - b.min.x) / 2.0;
                 let m = Mark { row, x0, x1: x0 + b.max.x - b.min.x, y: 0.0, sign: Sign::Dynamic(g), id: None };
                 points.push(((unit.measure, c.at), m));
             }
-            for (index, d) in self.score.staff_measure(staff, unit.measure).directions.iter().enumerate() {
+            for (index, d) in self.score.staff_measure(staff, unit.measure).directions.iter().enumerate().filter(|(_, d)| mine(d.above)) {
                 let moment = (unit.measure, d.at);
                 let id = DirectionId { staff, measure: unit.measure, index };
                 if let DirectionKind::Dynamic(d) = d.kind {
@@ -968,7 +974,7 @@ impl Line<'_> {
         let (first, last) = (&self.units[0], &self.units[self.units.len() - 1]);
         let end = (last.measure + last.eng.span, Frac::ZERO);
         let mut items: Vec<Mark> = Vec::new();
-        for p in pins.iter().filter(|p| p.is_in(staff, &(first.measure..end.0))) {
+        for p in pins.iter().filter(|p| mine(p.above) && p.is_in(staff, &(first.measure..end.0))) {
             // A barline is one moment, though it has a measure on either side.
             let same = |a: (usize, Frac), b: (usize, Frac)| a == b || (a.1 == self.score.measures[a.0].len() && b == (a.0 + 1, Frac::ZERO));
             let here = |to| points.iter().filter(move |q| same(to, q.0)).map(|q| &q.1);
@@ -1022,10 +1028,10 @@ impl Line<'_> {
         for (x1, mut g) in groups {
             let across = (g[0].x0 - 0.2, x1 + 0.2);
             let (mut roof, floor) = self.reach(row, across, xs, around);
-            if sung && self.numbered && row == 0 {
+            if over && self.numbered && row == 0 {
                 roof = roof.min(self.over_numbers((self.unit_at(across.0), self.unit_at(across.1)), across));
             }
-            let (base, step) = if sung { ((roof - 0.9).min(-1.4), -2.3) } else { ((floor + 2.1).max(6.4), 2.3) };
+            let (base, step) = if over { ((roof - 0.9).min(-1.4), -2.3) } else { ((floor + 2.1).max(6.4), 2.3) };
             g.sort_by_key(rank);
             let mut done: Vec<Mark> = Vec::new();
             for mut m in g {

@@ -259,10 +259,10 @@ fn the_demo_is_well_formed() {
 }
 
 fn hairpin(at: Frac, len: Frac) -> Direction {
-    Direction { at, kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len } }
+    Direction { at, kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len }, above: false }
 }
 fn text(at: Frac, s: &str) -> Direction {
-    Direction { at, kind: DirectionKind::Technique(s.into()) }
+    Direction { at, kind: DirectionKind::Technique(s.into()), above: false }
 }
 /// `measure:offset what` for every mark on a staff.
 fn marks(doc: &Document) -> Vec<String> {
@@ -1164,7 +1164,7 @@ fn chord_symbols_are_read_and_printed() {
 #[test]
 fn chord_symbols_are_transposed_with_the_notes() {
     let mut doc = with_kit("snare-drum");
-    let put = |t: &mut Tx, h: &str| t.add_direction(V1, 0, Direction { at: Frac::ZERO, kind: DirectionKind::Chord(h.parse().unwrap()) });
+    let put = |t: &mut Tx, h: &str| t.add_direction(V1, 0, Direction { at: Frac::ZERO, kind: DirectionKind::Chord(h.parse().unwrap()), above: false });
     doc.edit(|t| put(t, "Am7"));
     // Another at the same moment takes its place.
     doc.edit(|t| put(t, "F#m7/C#"));
@@ -1253,7 +1253,7 @@ fn an_octave_line_changes_where_notes_are_written_and_not_how_they_sound() {
     let id = StaffId { part: 0, staff: 0 };
     let line = |octaves, len| DirectionKind::Octave { octaves, len };
     let half = Frac::new(1, 2);
-    doc.edit(|t| t.add_direction(id, 0, Direction { at: half, kind: line(1, Frac::new(3, 2)) }));
+    doc.edit(|t| t.add_direction(id, 0, Direction { at: half, kind: line(1, Frac::new(3, 2)), above: false }));
     let on = |d: &Document, m, n, of| d.score().octave_on(id, m, Frac::new(n, of));
     assert_eq!([on(&doc, 0, 1, 4), on(&doc, 0, 1, 2), on(&doc, 1, 3, 4), on(&doc, 2, 0, 1)], [0, 1, 1, 0]);
     // It grows with what is put into it, and takes the place of another it would overlap.
@@ -1261,8 +1261,8 @@ fn an_octave_line_changes_where_notes_are_written_and_not_how_they_sound() {
     assert_eq!([on(&doc, 1, 3, 4), on(&doc, 2, 3, 4), on(&doc, 3, 0, 1)], [1, 1, 0]);
     let hairpin = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::ONE };
     doc.edit(|t| {
-        t.add_direction(id, 1, Direction { at: Frac::ZERO, kind: hairpin });
-        t.add_direction(id, 1, Direction { at: Frac::ZERO, kind: line(-2, Frac::ONE) });
+        t.add_direction(id, 1, Direction { at: Frac::ZERO, kind: hairpin, above: false });
+        t.add_direction(id, 1, Direction { at: Frac::ZERO, kind: line(-2, Frac::ONE), above: false });
     });
     assert_eq!([on(&doc, 0, 1, 2), on(&doc, 1, 0, 1), on(&doc, 2, 0, 1)], [0, -2, 0]);
     assert_eq!(doc.score().staff_measure(id, 1).directions.len(), 2);
@@ -1272,7 +1272,7 @@ fn an_octave_line_changes_where_notes_are_written_and_not_how_they_sound() {
     let quarter = Dur::new(Base::Quarter);
     let loc = |n| Loc { staff: id, measure: 0, voice: 0, at: Frac::new(n, 4) };
     doc.edit(|t| {
-        t.add_direction(id, 0, Direction { at: half, kind: line(1, half) });
+        t.add_direction(id, 0, Direction { at: half, kind: line(1, half), above: false });
         t.enter(loc(0), quarter, &["F#5".parse().unwrap()]);
     });
     let f = |n: &str| n.parse::<Pitch>().unwrap().diatonic();
@@ -1327,4 +1327,41 @@ fn a_cue_follows_whoever_it_is_from() {
     // A double bass sounds an octave lower than it reads, so there is one more to come down.
     doc.edit(|t| t.set_instrument(3, 0, instrument("double-bass").unwrap()));
     assert_eq!(cues(&doc, 3)[0], Some((1, 3)));
+}
+
+#[test]
+fn voices_that_share_a_staff_can_have_hairpins_of_their_own() {
+    let mut doc = doc(2, (4, 4));
+    let id = StaffId { part: 0, staff: 0 };
+    let half = Frac::new(1, 2);
+    let hair = |shape, above| Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape, len: half }, above };
+    let marks = |d: &Document| d.score().staff_measure(id, 0).directions.clone();
+    let (over, under) = (hair(Hairpin::Crescendo, true), hair(Hairpin::Diminuendo, false));
+    doc.edit(|t| {
+        t.add_direction(id, 0, over.clone());
+        t.add_direction(id, 0, under.clone());
+    });
+    assert_eq!(marks(&doc), [over.clone(), under.clone()]);
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+    // One at a time on each side.
+    let at = |index| DirectionId { staff: id, measure: 0, index };
+    doc.edit(|t| t.set_above(at(1), true));
+    assert_eq!(marks(&doc), [hair(Hairpin::Diminuendo, true)]);
+    doc.undo();
+
+    // A dynamic goes above when it belongs to a hairpin there, or when the other voice has its own.
+    let note = |voice, n| Loc { staff: id, measure: 0, voice, at: Frac::new(n, 4) };
+    doc.edit(|t| {
+        for (voice, n) in [(0, 0), (0, 1), (0, 3), (1, 0), (1, 3)] {
+            t.enter(note(voice, n), Dur::new(Base::Quarter), &["C5".parse().unwrap()]);
+            t.set_dynamic(note(voice, n), Some(Dynamic::P));
+        }
+    });
+    let above = |v, n| doc.score().dynamic_is_above(note(v, n), &doc.score().ends_above(id));
+    assert_eq!([above(0, 0), above(0, 1), above(0, 3), above(1, 0), above(1, 3)], [true, false, true, false, false]);
+
+    let words = Direction { at: half, kind: DirectionKind::Technique("pizz.".into()), above: true };
+    let mut s = doc.score().clone();
+    s.parts[0].staves[0].measures[1].directions.push(words);
+    assert!(s.check().is_err());
 }

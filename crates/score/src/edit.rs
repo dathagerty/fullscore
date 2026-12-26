@@ -661,11 +661,13 @@ impl Tx<'_> {
     /// dynamic or chord symbol that of another at the same moment.
     pub fn add_direction(&mut self, staff: StaffId, measure: usize, d: Direction) {
         for id in self.score.lines_during(staff, (measure, d.at), &d.kind).into_iter().rev() {
-            self.remove_direction(id);
+            if self.score.direction(id).is_some_and(|o| o.above == d.above) {
+                self.remove_direction(id);
+            }
         }
         let mut all = self.score.staff_measure(staff, measure).directions.clone();
         if matches!(d.kind, DirectionKind::Dynamic(_) | DirectionKind::Chord(_)) {
-            all.retain(|o| o.at != d.at || !o.kind.is_like(&d.kind));
+            all.retain(|o| o.at != d.at || o.above != d.above || !o.kind.is_like(&d.kind));
         }
         if !all.contains(&d) {
             all.push(d);
@@ -687,6 +689,15 @@ impl Tx<'_> {
         if let Some(d) = all.get_mut(id.index) {
             d.kind = kind;
             self.set_directions(id.staff, id.measure, all);
+        }
+    }
+
+    /// Puts a mark about loudness over the staff, for the upper voices, or back under it for all.
+    /// Another of its kind that is there already goes.
+    pub fn set_above(&mut self, id: DirectionId, above: bool) {
+        if let Some(d) = self.score.direction(id).filter(|d| d.kind.is_loudness() && d.above != above).cloned() {
+            self.remove_direction(id);
+            self.add_direction(id.staff, id.measure, Direction { above, ..d });
         }
     }
 
@@ -1162,7 +1173,7 @@ impl Tx<'_> {
                 }
                 for d in &old.directions {
                     let (i, at) = place(d.at);
-                    columns[i].staves[id.part][id.staff].directions.push(Direction { at, kind: d.kind.clone() });
+                    columns[i].staves[id.part][id.staff].directions.push(Direction { at, ..d.clone() });
                 }
                 let first = old.clef.map(|clef| ClefChange { at: Frac::ZERO, clef });
                 for c in first.iter().chain(&old.clefs) {

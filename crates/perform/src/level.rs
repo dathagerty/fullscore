@@ -41,14 +41,21 @@ impl Curve {
         if t1 <= t0 { v1 } else { v0 + (v1 - v0) * ((seconds - t0) / (t1 - t0)) as f32 }
     }
 
-    pub(crate) fn new(unfolded: &Unfolded, staff: StaffId, clock: &Clock) -> Curve {
+    /// How loud a staff is, and its upper voices if they have marks of their own.
+    pub(crate) fn of(unfolded: &Unfolded, staff: StaffId, clock: &Clock) -> (Curve, Option<Curve>) {
+        let staves = unfolded.score.parts[staff.part].staves.len();
+        let own = (0..staves).any(|s| splits(&unfolded.score, StaffId { staff: s, ..staff }));
+        (Curve::new(unfolded, staff, clock, false), own.then(|| Curve::new(unfolded, staff, clock, true)))
+    }
+
+    fn new(unfolded: &Unfolded, staff: StaffId, clock: &Clock, upper: bool) -> Curve {
         let score = &unfolded.score;
         // A piano's two staves share the dynamics written between them.
         let staves = score.parts[staff.part].staves.len();
-        let mut marks = Marks::read(score, staff);
+        let mut marks = Marks::read(score, staff, upper);
         for other in (0..staves).filter(|s| *s != staff.staff) {
             if marks.set.is_empty() {
-                marks = Marks::read(score, StaffId { staff: other, ..staff });
+                marks = Marks::read(score, StaffId { staff: other, ..staff }, upper);
             }
         }
         let mut starts = vec![0.0];
@@ -58,6 +65,15 @@ impl Curve {
         marks.returns = (0..score.measures.len()).filter_map(|m| Some((starts[m], starts[unfolded.back_to(m)?]))).collect();
         marks.curve(clock)
     }
+}
+
+/// Whether the upper voices of a staff have marks of their own.
+fn splits(score: &Score, staff: StaffId) -> bool {
+    (0..score.measures.len()).any(|m| {
+        let here = score.staff_measure(staff, m);
+        let twice = |(at, e): (Frac, &Event)| e.dynamic.is_some() && score.dynamic_is_above(Loc { staff, measure: m, voice: 0, at }, &[]);
+        here.directions.iter().any(|d| d.above) || here.voices.iter().step_by(2).any(|v| with_onsets(v).any(twice))
+    })
 }
 
 /// Everything about loudness on one staff, in whole notes from the start.
@@ -72,23 +88,35 @@ struct Marks {
 }
 
 impl Marks {
-    fn read(score: &Score, staff: StaffId) -> Marks {
+    /// What the upper voices go by, or the lower. Marks are for both, but for those that one side
+    /// has instead.
+    fn read(score: &Score, staff: StaffId, upper: bool) -> Marks {
         let mut out = Marks::default();
+        // Those that are for one side when there is something for the other at the same time.
+        let mut yours: Vec<(f64, Dynamic)> = Vec::new();
+        let mut theirs = Vec::new();
+        let mut under: Vec<(f64, f64, bool)> = Vec::new();
+        let mut over = Vec::new();
         // Words say where a change begins, not how long it goes on.
         let mut words: Vec<(f64, bool)> = Vec::new();
         let mut start = Frac::ZERO;
         for (m, info) in score.measures.iter().enumerate() {
             let here = score.staff_measure(staff, m);
-            for voice in &here.voices {
-                out.set.extend(with_onsets(voice).filter_map(|(at, e)| Some(((start + at).to_f64(), e.dynamic?))));
+            for (v, voice) in here.voices.iter().enumerate() {
+                let side = if is_upper(v) == upper { &mut yours } else { &mut theirs };
+                side.extend(with_onsets(voice).filter_map(|(at, e)| Some(((start + at).to_f64(), e.dynamic?))));
             }
-            for d in &here.directions {
+            for d in here.directions.iter().filter(|d| upper || !d.above) {
                 let at = (start + d.at).to_f64();
                 match &d.kind {
                     DirectionKind::Hairpin { shape, len } => {
-                        out.swells.push((at, at + len.to_f64(), *shape == Hairpin::Crescendo));
+                        let side = if d.above { &mut over } else { &mut under };
+                        side.push((at, at + len.to_f64(), *shape == Hairpin::Crescendo));
                     }
-                    DirectionKind::Dynamic(d) => out.set.push((at, *d)),
+                    DirectionKind::Dynamic(k) => {
+                        let side = if d.above == upper { &mut yours } else { &mut theirs };
+                        side.push((at, *k));
+                    }
                     DirectionKind::Chord(_) | DirectionKind::Octave { .. } | DirectionKind::Pedal { .. } => {}
                     DirectionKind::Expression(t) | DirectionKind::Technique(t) => {
                         words.extend(gradual(t).map(|louder| (at, louder)));
@@ -98,6 +126,10 @@ impl Marks {
             start += info.len();
         }
         let end = start.to_f64();
+        theirs.retain(|t| yours.iter().all(|y| y.0 != t.0));
+        under.retain(|u| over.iter().all(|o| u.1 <= o.0 || o.1 <= u.0));
+        out.set.extend(yours.into_iter().chain(theirs));
+        out.swells.extend(under.into_iter().chain(over));
         // A mark such as sf passes without changing what follows.
         out.set.retain(|s| !s.1.passes());
         out.set.sort_by(|a, b| a.0.total_cmp(&b.0));

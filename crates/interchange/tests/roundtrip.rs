@@ -77,7 +77,7 @@ fn marks_survive_wherever_they_stand() {
     let f = Frac::new;
     let low = StaffId { part: 0, staff: 1 };
     let high = StaffId { part: 0, staff: 0 };
-    let mark = |at, kind| Direction { at, kind };
+    let mark = |at, kind| Direction { at, kind, above: false };
     let pin = |shape, len| DirectionKind::Hairpin { shape, len };
     doc.edit(|t| {
         let loc = |staff, measure, at| Loc { staff, measure, voice: 0, at };
@@ -129,9 +129,9 @@ fn marks_are_read_as_other_programs_write_them() {
     assert_eq!(i.lost, Vec::<String>::new());
     let m = &i.score.parts[0].staves[0].measures[0];
     assert_eq!(m.directions, [
-        Direction { at: Frac::ZERO, kind: DirectionKind::Technique("pizz.".into()) },
-        Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2) } },
-        Direction { at: Frac::new(1, 8), kind: DirectionKind::Expression("dolce".into()) },
+        Direction { at: Frac::ZERO, kind: DirectionKind::Technique("pizz.".into()), above: false },
+        Direction { at: Frac::ZERO, kind: DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2) }, above: false },
+        Direction { at: Frac::new(1, 8), kind: DirectionKind::Expression("dolce".into()), above: false },
     ]);
     let v = &m.voices[0];
     assert_eq!((v.len(), v[0].dur, v[0].tremolo, v[0].alternate.len()), (2, Dur::new(Base::Half), 3, 1));
@@ -163,7 +163,7 @@ fn dynamics_go_on_the_note_they_are_nearly_under_and_otherwise_stand_alone() {
     let i = from_musicxml(doc(&format!("<measure number=\"1\">{}</measure>", bar.concat())).as_bytes()).unwrap();
     let m = &i.score.parts[0].staves[0].measures[0];
     assert_eq!(m.voices[0].iter().map(|e| e.dynamic).collect::<Vec<_>>(), [Some(Dynamic::P), Some(Dynamic::Sfp)]);
-    assert_eq!(m.directions, [Direction { at: Frac::new(3, 4), kind: DirectionKind::Dynamic(Dynamic::Fz) }]);
+    assert_eq!(m.directions, [Direction { at: Frac::new(3, 4), kind: DirectionKind::Dynamic(Dynamic::Fz), above: false }]);
     assert_eq!(i.lost, Vec::<String>::new());
 }
 
@@ -857,7 +857,7 @@ fn chord_symbols_survive_the_trip() {
         for (part, chords) in [["C", "F#m7b5/A", "Bbmaj7", "Eb(b5)"], ["G7#9", "Csus4", "D6/9", "Abdim7/Gb"]].into_iter().enumerate() {
             for (n, h) in chords.into_iter().enumerate() {
                 // In the middle of a note, too, and in a measure of rest.
-                let d = Direction { at: Frac::new(n as i64 % 2 * 3, 4), kind: DirectionKind::Chord(h.parse().unwrap()) };
+                let d = Direction { at: Frac::new(n as i64 % 2 * 3, 4), kind: DirectionKind::Chord(h.parse().unwrap()), above: false };
                 t.add_direction(StaffId { part, staff: part }, n / 2, d);
             }
             t.enter(Loc { staff: StaffId { part, staff: part }, measure: 0, voice: 0, at: Frac::ZERO }, Dur::new(Base::Whole), &["C4".parse().unwrap()]);
@@ -1026,7 +1026,29 @@ fn pedals_go_down_change_and_come_up() {
     assert_eq!(i.lost, Vec::<String>::new());
     let half = Frac::new(1, 2);
     let there = |s: &Score| [0, 1].map(|m| s.parts[0].staves[0].measures[m].directions.clone());
-    let press = |at| vec![Direction { at, kind: DirectionKind::Pedal { len: half } }];
+    let press = |at| vec![Direction { at, kind: DirectionKind::Pedal { len: half }, above: false }];
     assert_eq!(there(&i.score), [press(half), press(Frac::ZERO)]);
     assert_eq!(there(&back(&i.score).score), there(&i.score));
+}
+
+#[test]
+fn hairpins_of_two_voices_go_on_either_side_of_the_staff() {
+    let wedge = |t: &str, y: i32| format!("<direction><direction-type><wedge type=\"{t}\" default-y=\"{y}\"/></direction-type></direction>");
+    // Numbered alike, as some programs do, and the one below ends first.
+    let one = [wedge("crescendo", 30), wedge("diminuendo", -60), note("C", 4, "half", ""), wedge("stop", -60), note("D", 4, "half", ""), wedge("stop", 30)];
+    // By itself, or the same on both sides, it is for everyone.
+    let two = [wedge("crescendo", 30), note("E", 4, "half", ""), wedge("stop", 30), wedge("crescendo", 30), wedge("crescendo", -60), note("F", 4, "half", ""), wedge("stop", 30), wedge("stop", -60)];
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{}</measure><measure number=\"2\">{}</measure>", one.concat(), two.concat())).as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let there = |s: &Score| [0, 1].map(|m| s.parts[0].staves[0].measures[m].directions.clone());
+    let half = Frac::new(1, 2);
+    let hair = |at, shape, len, above| Direction { at, kind: DirectionKind::Hairpin { shape, len }, above };
+    let (louder, softer) = (Hairpin::Crescendo, Hairpin::Diminuendo);
+    let mut got = there(&i.score);
+    got[0].sort_by_key(|d| !d.above);
+    assert_eq!(got[0], [hair(Frac::ZERO, louder, Frac::ONE, true), hair(Frac::ZERO, softer, half, false)]);
+    assert_eq!(got[1], [hair(Frac::ZERO, louder, half, false), hair(half, louder, half, false)]);
+    let mut again = there(&back(&i.score).score);
+    again[0].sort_by_key(|d| !d.above);
+    assert_eq!(again, got);
 }
