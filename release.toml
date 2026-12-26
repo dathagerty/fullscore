@@ -1,0 +1,9 @@
+# For cargo-release: one version for all crates, one commit and one tag, nothing on crates.io.
+# Pushing the tag makes GitHub build and release it.
+allow-branch = ["main"]
+shared-version = true
+consolidate-commits = true
+publish = false
+pre-release-commit-message = "Release {{version}}"
+tag-name = "v{{version}}"
+tag-message = "Fullscore {{version}}"

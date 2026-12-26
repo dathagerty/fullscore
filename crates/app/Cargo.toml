@@ -22,6 +22,9 @@ egui = { version = "0.38", default-features = false, features = ["monochrome_emo
 lyon_tessellation = "1"
 rfd = "0.18"
 
+[build-dependencies]
+winresource = "0.1"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "persistence", "wgpu", "wayland", "x11"] }
 cpal = "0.18"
@@ -36,3 +39,29 @@ web-sys = { version = "0.3", features = [
     "Response", "Window",
 ] }
 js-sys = "0.3"
+
+# How cargo-packager makes the files people download; run it through tools/package.sh.
+[package.metadata.packager]
+product-name = "Fullscore"
+identifier = "io.github.dathagerty.fullscore"
+description = "Music notation for orchestral scores"
+homepage = "https://github.com/dathagerty/fullscore"
+publisher = "Fullscore"
+authors = ["The Fullscore authors"]
+category = "Music"
+icons = ["../../assets/icon.png", "../../assets/icon-256.png", "../../assets/icon.ico"]
+resources = [
+    { src = "../../LICENSE", target = "licenses/Fullscore.txt" },
+    { src = "../../sounds/LICENSE", target = "licenses/Sounds.txt" },
+    { src = "../../assets/fonts/Bravura-OFL.txt", target = "licenses/Bravura.txt" },
+    { src = "../../assets/fonts/OldStandard-OFL.txt", target = "licenses/OldStandard.txt" },
+]
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+# Signed as nobody in particular: Apple's processors run nothing unsigned.
+signing-identity = "-"
+
+[package.metadata.packager.deb]
+depends = ["libasound2t64 | libasound2", "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "libx11-6", "libxcursor1", "libxi6", "libvulkan1", "libegl1"]
+section = "sound"

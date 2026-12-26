@@ -40,7 +40,12 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Hiding empty staves, warning signatures at line ends, manual layout adjustment
 - iPhone and iPad as a native app: use the web build there for now
 
-## Running it
+## Getting it
+
+[Releases](https://github.com/dathagerty/fullscore/releases) have the desktop app for Mac, Windows and Linux. The builds are not
+signed, so Mac and Windows warn the first time; each release says how to get past that.
+
+## Building it
 
 Desktop, with a current stable Rust:
 
@@ -54,6 +59,17 @@ Web, into `dist/`, which any static file server can host:
     rustup target add wasm32-unknown-unknown
     cargo install wasm-bindgen-cli --version 0.2.131
     web/build.sh
+
+## Releasing
+
+    cargo install cargo-release
+    cargo release minor --execute
+
+That raises the version, commits, tags and pushes; without `--execute` it only says what it would do. `patch`, `major` or a
+number such as `0.3.0` work too. GitHub then tests the tag, builds it on all three systems, checks that each build installs and
+starts, and makes the release with them attached.
+
+`tools/package.sh` makes the installer for the system it runs on, with `cargo install cargo-packager --version 0.11.8`.
 
 ## Keys
 

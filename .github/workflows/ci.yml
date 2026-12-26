@@ -1,0 +1,107 @@
+# Checks every push and builds the desktop app for each system. A tag such as v0.2.0 also makes a
+# release of that name with the builds attached; `cargo release` makes the tag.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: The tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: rustup component add clippy && rustup target add wasm32-unknown-unknown
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Clippy for the web build
+        run: cargo clippy --locked -p fullscore --lib --target wasm32-unknown-unknown -- -D warnings
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: linux
+            runner: ubuntu-24.04
+          - system: mac
+            runner: macos-26
+          - system: windows
+            runner: windows-2025
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable
+      - if: matrix.system == 'mac'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - if: matrix.system == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev mesa-vulkan-drivers xvfb imagemagick
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --workspace
+      - run: cargo install --locked cargo-packager@0.11.8
+      - run: tools/package.sh
+      - name: Does it install and start?
+        run: ${{ matrix.system == 'linux' && 'xvfb-run -s "-screen 0 1280x860x24"' || '' }} .github/starts.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screen-${{ matrix.system }}
+          path: screens
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.system }}
+          path: dist/desktop/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [lint, desktop]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: desktop-*
+          path: files
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "Fullscore ${GITHUB_REF_NAME#v}" --notes-file .github/release-notes.md --generate-notes files/*
+        env:
+          GH_TOKEN: ${{ github.token }}
