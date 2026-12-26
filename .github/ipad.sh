@@ -45,12 +45,15 @@ print(max(found)[-1])')
     fail "It stopped by itself on the $kind"
   fi
   [ $drawn -eq 0 ] || fail "It isn't on the screen of the $kind"
-  xcodebuild test-without-building -project ios/Fullscore.xcodeproj -scheme Fullscore -configuration Release \
-    -destination "id=$device" -derivedDataPath target/xcode -parallel-testing-enabled NO >"screens/$kind-touch.log" 2>&1
-  passed=$?
-  grep -E "^Test Case|error:|Executed|^    t = .*Tap" -A40 "screens/$kind-touch.log" | cut -c1-240 | tail -400
+  # perl's alarm, as a Mac has no timeout command. A test that hangs shows how far it got.
+  perl -e 'alarm shift; exec @ARGV' 420 xcodebuild test-without-building -project ios/Fullscore.xcodeproj -scheme Fullscore \
+    -configuration Release -destination "id=$device" -derivedDataPath target/xcode -parallel-testing-enabled NO \
+    -test-timeouts-enabled YES -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 60 2>&1 |
+    tee "screens/$kind-touch.log" | cut -c1-300 | head -3000
+  passed=${PIPESTATUS[0]}
   [ $passed -eq 0 ] || fail "Touching it on the $kind doesn't do what it should"
-  ls -l "$(xcrun simctl get_app_container "$device" $app data)/Library/Application Support/Fullscore/app.ron" || fail "It kept nothing"
+  kept="$(xcrun simctl get_app_container "$device" $app data)/Library/Application Support/Fullscore/app.ron"
+  grep -q '"score":' "$kept" || fail "It didn't keep the score"
   xcrun simctl shutdown "$device"
 }
 

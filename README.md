@@ -38,7 +38,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Making up your own percussion setup (imported ones are kept)
 - Tuplets other than triplets (imported ones are shown), more than two voices
 - Hiding empty staves, warning signatures at line ends, manual layout adjustment
-- iPhone and iPad as a native app: use the web build there for now
+- An iPhone and iPad app in the App Store: you have to build it yourself, on a Mac
 
 ## Getting it
 
@@ -59,6 +59,13 @@ Web, into `dist/`, which any static file server can host:
     rustup target add wasm32-unknown-unknown
     cargo install wasm-bindgen-cli --version 0.2.131
     web/build.sh
+
+iPad and iPhone, on a Mac with Xcode signed in to an Apple ID, and the device connected with Developer Mode on:
+
+    tools/ipad.sh
+
+It builds, signs, installs and starts the app. With a free Apple ID that lasts seven days; run it again and your score is
+still there. To work on it in Xcode, open `ios/Fullscore.xcodeproj`.
 
 ## Releasing
 

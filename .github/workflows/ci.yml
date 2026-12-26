@@ -49,7 +49,7 @@ jobs:
 
   ipad:
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
