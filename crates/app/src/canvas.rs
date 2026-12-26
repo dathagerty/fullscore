@@ -6,7 +6,7 @@ use crate::playback::Playhead;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Ui, pos2, vec2};
 use engrave::{Layout, Pt, Scene};
-use score::{Base, Dur, Frac, Head, Loc, Pitch, Score};
+use score::{Base, Dur, Frac, Head, Loc, Pitch, Score, Tuplet};
 use std::sync::Arc;
 
 /// Width of the frozen instrument names, in points.
@@ -653,6 +653,13 @@ fn shortcut(ui: &Ui, ed: &mut Editor, canvas: &mut Canvas) {
     ] {
         if hit(M::NONE, k) {
             ed.set_base(b);
+        }
+    }
+    for (k, n) in [
+        (Key::Num2, 2), (Key::Num3, 3), (Key::Num4, 4), (Key::Num5, 5), (Key::Num6, 6), (Key::Num7, 7), (Key::Num8, 8), (Key::Num9, 9),
+    ] {
+        if hit(M::COMMAND, k) {
+            ed.set_tuplet(Some(Tuplet::usual(n)).filter(|t| ed.dur.tuplet != Some(*t)));
         }
     }
     if hit(M::NONE, Key::Slash) {

@@ -34,6 +34,8 @@ pub struct Editor {
     /// Where the next note goes when writing without pointing.
     pub cursor: Loc,
     pub dur: Dur,
+    /// The tuplet last asked for, to be asked for again.
+    pub tuplet: Tuplet,
     pub rest: bool,
     pub chord: bool,
     /// Notes are written as graces of those already there.
@@ -85,6 +87,7 @@ impl Editor {
             selection: Selection::None,
             cursor: Loc { staff: FIRST, measure: 0, voice: 0, at: Frac::ZERO },
             dur: Dur::new(Base::Quarter),
+            tuplet: Tuplet::TRIPLET,
             rest: false,
             chord: false,
             grace: false,
@@ -613,8 +616,28 @@ impl Editor {
             self.set_dur(Dur { dots: u8::from(now.dots == 0), ..now });
         }
     }
-    pub fn toggle_triplet(&mut self) {
-        let tuplet = if self.dur.tuplet.is_some() { None } else { Some(Tuplet::TRIPLET) };
+    pub fn toggle_tuplet(&mut self) {
+        self.set_tuplet(if self.dur.tuplet.is_some() { None } else { Some(self.tuplet) });
+    }
+
+    /// Makes what is written next a tuplet, or stops. Outside writing it divides the selected note,
+    /// or changes the tuplet it is in.
+    pub fn set_tuplet(&mut self, tuplet: Option<Tuplet>) {
+        self.tuplet = tuplet.unwrap_or(self.tuplet);
+        if let (false, Selection::Note(e)) = (self.writing, self.selection) {
+            if self.score().event(e.loc).is_none_or(|ev| ev.dur.tuplet == tuplet) {
+                return;
+            }
+            let Some(loc) = self.edit(|t| t.set_tuplet(e.loc, tuplet)) else {
+                self.notice = Some("That length can't be divided that way.".into());
+                return;
+            };
+            let Some((dur, top)) = self.score().event(loc).map(|e| (e.dur, e.notes.last().map(|n| n.pitch))) else { return };
+            self.dur = dur;
+            self.selection = Selection::Note(Elem::new(loc, top));
+            self.cursor = Loc { voice: self.cursor.voice, ..loc };
+            return;
+        }
         self.dur = Dur { tuplet, dots: 0, ..self.dur };
     }
 

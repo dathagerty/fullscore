@@ -791,3 +791,27 @@ fn a_tie_over_a_clef_change_ends_at_its_note() {
     assert!(y(Frac::ZERO) - y(half) > 5.0);
     assert!((p[0].y - y(Frac::ZERO)).abs() < 0.5 && (p[3].y - y(half)).abs() < 0.5, "{p:?}");
 }
+
+#[test]
+fn a_tuplet_over_several_beats_has_one_beam_and_one_number() {
+    let mut doc = Document::new(demo());
+    let id = StaffId { part: 19, staff: 0 };
+    let dur = Dur { tuplet: Some(Tuplet::usual(5)), ..Dur::new(Base::Eighth) };
+    doc.edit(|t| {
+        t.clear(&[id], 6..7);
+        let mut loc = Loc { staff: id, measure: 6, voice: 0, at: Frac::ZERO };
+        for _ in 0..10 {
+            loc = t.enter(loc, dur, &[Pitch::new(Step::C, 0, 5)]).unwrap();
+        }
+    });
+    let s = doc.score();
+    let layout = Engraver::default().layout(&doc, &View::full(s, false), Flow::Continuous);
+    let r = layout.measure_rect(id, 6).unwrap();
+    let scene = layout.draw(s, Rect::EVERYTHING);
+    let inside = |b: Rect| b.min.x > r.min.x && b.max.x < r.max.x && b.min.y > r.min.y - 5.0 && b.max.y < r.max.y + 5.0;
+    let fives = scene.items.iter().filter(|i| matches!(i.shape, Shape::Glyph { ch: '\u{E885}', .. }) && inside(bounds(i))).count();
+    // Beams are the wide shapes thicker than a line.
+    let beams = scene.items.iter().filter(|i| matches!(i.shape, Shape::Quad(_)) && inside(bounds(i))).map(bounds);
+    let beams = beams.filter(|b| b.max.x - b.min.x > 5.0 && b.max.y - b.min.y > 0.4).count();
+    assert_eq!((fives, beams), (2, 2));
+}

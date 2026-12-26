@@ -633,7 +633,7 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize) -> StaffEng {
         separate_voices(&mut out.chords);
     }
     place_beside(&mut out.chords, &mut out.clefs);
-    group_beams(&mut out, s.measures[m].time);
+    group_beams(&mut out, content, s.measures[m].time);
     group_tuplets(&mut out, content);
     out
 }
@@ -972,7 +972,7 @@ fn separate_voices(chords: &mut [Chord]) {
     }
 }
 
-fn group_beams(e: &mut StaffEng, time: TimeSig) {
+fn group_beams(e: &mut StaffEng, content: &StaffMeasure, time: TimeSig) {
     let beat = beat_len(time);
     let half = Frac::new(1, 2);
     // Plain eighths in common time are beamed by the half bar.
@@ -982,6 +982,19 @@ fn group_beams(e: &mut StaffEng, time: TimeSig) {
     } else {
         beat
     };
+    // A tuplet that lasts beyond a beat is beamed as one all the same.
+    let mut long: HashMap<usize, Frac> = HashMap::new();
+    let mut offset = 0;
+    for events in &content.voices {
+        for (r, _) in tuplet_groups(events) {
+            let r = r.start + offset..r.end + offset;
+            let (first, last) = (&e.chords[r.start], &e.chords[r.end - 1]);
+            if last.at + last.dur.len() > first.at.floor_to(unit) + unit {
+                long.extend(r.map(|i| (i, first.at)));
+            }
+        }
+        offset += events.len();
+    }
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut open: Option<(usize, Frac, bool)> = None;
     for (i, c) in e.chords.iter().enumerate() {
@@ -989,7 +1002,7 @@ fn group_beams(e: &mut StaffEng, time: TimeSig) {
             open = None;
             continue;
         }
-        let key = (c.voice, c.at.floor_to(unit), c.dur.tuplet.is_some());
+        let key = (c.voice, long.get(&i).copied().unwrap_or(c.at.floor_to(unit)), c.dur.tuplet.is_some());
         match groups.last_mut() {
             Some(g) if open == Some(key) => g.push(i),
             _ => groups.push(vec![i]),

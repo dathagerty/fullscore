@@ -635,8 +635,11 @@ pub fn slots(score: &Score, staff: StaffId, measure: usize, voice: usize, dur: D
     }
     // A plain value may start in a rest one step long that began earlier; tuplets may not
     // overrun the barline.
-    out.retain(|at| {
-        dur.tuplet.is_none() || !at.is_dyadic() || *at + dur.written() * Frac::new(2, 1) <= len
-    });
+    if let Some(t) = dur.tuplet {
+        let onsets: Vec<Frac> = with_onsets(events).map(|(at, _)| at).collect();
+        let groups = tuplet_groups(events);
+        let within = |at: &Frac| groups.iter().any(|(r, _)| onsets[r.clone()][1..].contains(at));
+        out.retain(|at| within(at) || *at + dur.written() * Frac::new(t.normal.into(), 1) <= len);
+    }
     out
 }

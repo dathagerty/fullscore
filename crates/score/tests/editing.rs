@@ -745,3 +745,83 @@ fn files_with_impossible_clef_changes_are_rejected() {
         assert!(text != good && matches!(from_json(&text), Err(FileError::Damaged(_))), "{bad}");
     }
 }
+
+/// Where each tuplet ends, counted in events.
+fn groups(rhythm: &str) -> Vec<usize> {
+    let events: Vec<Event> = rhythm.split(' ').map(|x| Event::rest(d(x))).collect();
+    tuplet_groups(&events).into_iter().map(|g| g.0.end).collect()
+}
+
+#[test]
+fn tuplets_are_grouped_as_they_are_counted() {
+    let of = |n: usize, what: &str| vec![what; n].join(" ");
+    assert_eq!(groups(&of(6, "1/8:3/2")), [3, 6]);
+    assert_eq!(groups(&of(12, "1/16:6/4")), [6, 12]);
+    assert_eq!(groups(&of(4, "1/8:2/3")), [2, 4]);
+    assert_eq!(groups(&of(8, "1/8:4/3")), [4, 8]);
+    assert_eq!(groups(&of(10, "1/16:5/4")), [5, 10]);
+    assert_eq!(groups("1/8.:3/2 1/16:3/2 1/8:3/2 1/8:3/2 1/4:3/2"), [3, 5]);
+    assert_eq!(groups("1/4:3/2 1/8:3/2 1/8:3/2 1/4:3/2"), [2, 4]);
+    assert_eq!(groups("1/8:6/4 1/16:6/4 1/16:6/4 1/8:6/4 1/4"), [4]);
+    // Only values longer than the one counted.
+    assert_eq!(groups("1/8:6/4 1/8:6/4 1/8:6/4 1/4"), [3]);
+}
+
+#[test]
+fn any_tuplet_can_be_written_note_by_note() {
+    for (time, tuplet, base, start) in [
+        ((4, 4), "5/4", "1/16", at(0, 1, 4)),
+        ((4, 4), "6/4", "1/16", at(0, 0, 1)),
+        ((4, 4), "7/4", "1/8", at(0, 1, 2)),
+        ((6, 8), "2/3", "1/8", at(0, 3, 8)),
+        ((6, 8), "4/3", "1/8", at(0, 0, 1)),
+        ((4, 4), "11/8", "1/32", at(0, 3, 4)),
+    ] {
+        let mut doc = doc(2, time);
+        let dur = d(&format!("{base}:{tuplet}"));
+        let t = dur.tuplet.unwrap();
+        let mut loc = start;
+        for i in 0..t.actual {
+            loc = doc.edit(|t| t.enter(loc, dur, &[p(["C5", "D5", "E5"][i as usize % 3])])).unwrap();
+        }
+        let whole = Frac::new(1, 1) * dur.written() * Frac::new(t.normal.into(), 1);
+        let measure = doc.score().measures[0].len();
+        let end = start.at + whole;
+        assert_eq!((loc.measure, loc.at), if end == measure { (1, Frac::ZERO) } else { (0, end) }, "{tuplet}");
+        let events = doc.score().voice(V1, 0, 0);
+        assert_eq!(events.iter().filter(|e| !e.is_rest()).count(), t.actual as usize);
+        assert_eq!(tuplet_groups(events).len(), 1, "{tuplet}");
+        doc.score().check().unwrap();
+    }
+}
+
+#[test]
+fn a_note_divides_into_a_tuplet_and_back() {
+    let mut doc = doc(1, (4, 4));
+    doc.edit(|t| {
+        t.enter(at(0, 0, 1), d("1/4"), &[p("C5")]);
+        t.enter(at(0, 1, 4), d("1/2"), &[p("G5")]);
+    });
+    let start = doc.edit(|t| t.set_tuplet(at(0, 0, 1), Some(Tuplet::usual(5)))).unwrap();
+    assert_eq!(show(&doc, V1, 0), "C5 1/16:5/4, r 1/16:5/4, r 1/16:5/4, r 1/16:5/4, r 1/16:5/4, G5 1/2, r 1/4");
+    let next = doc.edit(|t| t.enter(Loc { at: Frac::new(1, 20), ..start }, d("1/16"), &[p("D5")])).unwrap();
+    // Another ratio keeps the notes there are, from wherever in the group it is asked for.
+    assert_eq!(doc.edit(|t| t.set_tuplet(next, Some(Tuplet::TRIPLET))), Some(start));
+    assert_eq!(show(&doc, V1, 0), "C5 1/8:3/2, D5 1/8:3/2, r 1/8:3/2, G5 1/2, r 1/4");
+    assert_eq!(doc.edit(|t| t.set_tuplet(Loc { at: Frac::new(1, 12), ..start }, None)), Some(start));
+    assert_eq!(show(&doc, V1, 0), "C5 1/4, G5 1/2, r 1/4");
+    // A quarter is not three of anything.
+    assert_eq!(doc.edit(|t| t.set_tuplet(start, Some(Tuplet::usual(2)))), None);
+    assert_eq!(show(&doc, V1, 0), "C5 1/4, G5 1/2, r 1/4");
+}
+
+#[test]
+fn a_barline_never_parts_a_tuplet() {
+    let mut doc = doc(2, (4, 4));
+    // From the third beat to the fourth: six eighths in the time of four, with a note on the beat between.
+    doc.edit(|t| t.enter(at(0, 1, 2), d("1/8:6/4"), &[p("C5")]));
+    let before = doc.score().clone();
+    assert!(!doc.edit(|t| t.set_time(0, TimeSig::new(3, 4))));
+    assert_eq!(*doc.score(), before);
+    assert!(doc.edit(|t| t.set_time(0, TimeSig::new(2, 4))));
+}

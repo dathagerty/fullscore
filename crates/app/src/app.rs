@@ -24,6 +24,8 @@ pub struct App {
     playback: Playback,
     piano: bool,
     octave: i32,
+    /// The ratio being made up in the menu of tuplets.
+    odd: Tuplet,
     dialog: Dialog,
     notice: Option<(String, f64)>,
     tx: Sender<Reply>,
@@ -113,6 +115,7 @@ impl App {
             playback,
             piano: false,
             octave: 4,
+            odd: Tuplet { actual: 5, normal: 6 },
             dialog: Dialog::None,
             notice: None,
             tx,
@@ -399,6 +402,11 @@ impl App {
     }
 
     fn glyph(&mut self, ui: &mut Ui, ch: char, em: f32, on: bool, enabled: bool, name: &str) -> Response {
+        self.glyphs(ui, &[ch], em, on, enabled, name)
+    }
+
+    /// A button with signs side by side.
+    fn glyphs(&mut self, ui: &mut Ui, chs: &[char], em: f32, on: bool, enabled: bool, name: &str) -> Response {
         let (rect, r) = ui.allocate_exact_size(vec2(TOUCH, TOUCH), if enabled { Sense::click() } else { Sense::hover() });
         r.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, name));
         if ui.is_rect_visible(rect) {
@@ -408,7 +416,10 @@ impl App {
             let color = if enabled { theme::TEXT } else { theme::FAINT.gamma_multiply(0.5) };
             let mut mesh = Mesh::default();
             let pixel = 1.0 / ui.ctx().pixels_per_point();
-            icon(&mut self.canvas.painter, ch, rect.center(), em, pixel, color, &mut mesh);
+            for (i, ch) in chs.iter().enumerate() {
+                let beside = (i as f32 - (chs.len() as f32 - 1.0) / 2.0) * 14.0;
+                icon(&mut self.canvas.painter, *ch, rect.center() + vec2(beside, 0.0), em, pixel, color, &mut mesh);
+            }
             ui.painter().add(Shape::mesh(mesh));
         }
         r.on_hover_text(name)
@@ -445,9 +456,7 @@ impl App {
             if self.glyph(ui, '\u{E1E7}', 52.0, self.ed.shown_dur().dots > 0, self.ed.shown_dur().base != Base::N64, "Dotted (.)").clicked() {
                 self.ed.toggle_dot();
             }
-            if self.glyph(ui, '\u{E883}', 46.0, self.ed.dur.tuplet.is_some(), true, "Triplet").clicked() {
-                self.ed.toggle_triplet();
-            }
+            self.tuplet_buttons(ui);
             if self.glyph(ui, '\u{E4E5}', 34.0, self.ed.rest, true, "Rest (0)").clicked() {
                 if writing { self.ed.rest = !self.ed.rest } else { self.ed.delete() }
             }
@@ -481,6 +490,49 @@ impl App {
                 self.panel_button(ui, "Piano", "Show a keyboard");
             }
         });
+    }
+
+    /// One button for the tuplet last used, and a menu of others.
+    fn tuplet_buttons(&mut self, ui: &mut Ui) {
+        let says = |t: Tuplet| format!("{} in the time of {}", t.actual, t.normal);
+        let now = self.ed.dur.tuplet;
+        let shown = now.unwrap_or(self.ed.tuplet);
+        let digits: Vec<char> = shown.actual.to_string().bytes().filter_map(|b| char::from_u32(0xE880 + u32::from(b - b'0'))).collect();
+        if self.glyphs(ui, &digits, 46.0, now.is_some(), true, &format!("Tuplet: {}", says(shown))).clicked() {
+            self.ed.toggle_tuplet();
+        }
+        // Counting up must not close it.
+        let stay = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let menu = egui::containers::menu::MenuButton::new("⏷").config(stay);
+        menu.ui(ui, |ui| tall(ui, |ui| {
+            let mut pick = None;
+            for t in [3, 5, 6, 7, 9, 2, 4].map(Tuplet::usual) {
+                if ui.selectable_label(now == Some(t), says(t)).clicked() {
+                    pick = Some(t);
+                }
+            }
+            ui.separator();
+            let odd = &mut self.odd;
+            for (label, n, least) in [("Notes", &mut odd.actual, 2), ("In the time of", &mut odd.normal, 1)] {
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, TOUCH], egui::Label::new(label));
+                    if tool(ui, "–", false, *n > least).named(&format!("{label}: fewer")).clicked() {
+                        *n -= 1;
+                    }
+                    ui.add_sized([28.0, TOUCH], egui::Label::new(n.to_string()));
+                    if tool(ui, "+", false, *n < 32).named(&format!("{label}: more")).clicked() {
+                        *n += 1;
+                    }
+                });
+            }
+            if ui.add_enabled(odd.actual != odd.normal, Button::new(format!("Use {}", says(*odd)))).clicked() {
+                pick = Some(*odd);
+            }
+            if let Some(t) = pick {
+                self.ed.set_tuplet(Some(t));
+                ui.close();
+            }
+        })).0.named("Other tuplets");
     }
 
     fn panel_button(&mut self, ui: &mut Ui, name: &str, what: &str) {

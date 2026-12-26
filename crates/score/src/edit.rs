@@ -272,6 +272,38 @@ impl Tx<'_> {
         self.apply(Op::Voice { staff: from.staff, measure: from.measure, voice: from.voice, events });
     }
 
+    /// Divides a note into a tuplet of the same length, whose first note it becomes, or a whole tuplet
+    /// into another, whose notes are then all alike. With no ratio, what is there becomes one plain
+    /// note, the first of them. Returns where the result starts, or `None`, changing nothing, if
+    /// it can't be written.
+    pub fn set_tuplet(&mut self, loc: Loc, tuplet: Option<Tuplet>) -> Option<Loc> {
+        let events = self.score.voice(loc.staff, loc.measure, loc.voice);
+        let here = with_onsets(events).position(|(at, _)| at == loc.at)?;
+        let group = tuplet_groups(events).into_iter().map(|g| g.0).find(|r| r.contains(&here)).unwrap_or(here..here + 1);
+        let at: Frac = events[..group.start].iter().map(|e| e.dur.len()).sum();
+        let len: Frac = events[group.clone()].iter().map(|e| e.dur.len()).sum();
+        let mut notes = events[group.clone()].to_vec();
+        // Rests at the end only fill it up.
+        while notes.len() > 1 && notes.last().is_some_and(|e| e.is_rest() && e.dynamic.is_none()) {
+            notes.pop();
+        }
+        let start = Loc { at, ..loc };
+        let time = self.score.measures[loc.measure].time;
+        let new = if let Some(t) = tuplet {
+            let unit = Dur::exactly(len / Frac::new(t.normal.into(), 1), None).filter(|d| d.dots == 0)?;
+            let dur = Dur { tuplet, ..unit };
+            notes.truncate(t.actual.into());
+            notes.resize(t.actual.into(), Event::rest(dur));
+            notes.iter_mut().for_each(|e| e.dur = dur);
+            notes
+        } else {
+            let durs = Dur::exactly(len, None).map_or_else(|| decompose(at, len, time, None), |d| vec![d]);
+            let first = notes.iter().find(|e| !e.is_rest()).unwrap_or(&notes[0]);
+            respell(first, durs)
+        };
+        self.splice(start, len, new).then_some(start)
+    }
+
     /// Turns tuplets that a plain value would cut into back into rests.
     fn clear_tuplets(&mut self, loc: Loc, end: Frac) {
         let time = self.score.measures[loc.measure].time;
@@ -936,8 +968,19 @@ impl Tx<'_> {
                     continue;
                 }
                 let mut stream = Vec::new();
+                let mut start = Frac::ZERO;
                 for m in from..end {
-                    stream.extend(filled(self.score.voice(id, m, voice), &self.score.measures[m]));
+                    let events = self.score.voice(id, m, voice);
+                    // A barline may fall on a note inside a tuplet, but still can't part it.
+                    let part = |(a, b, _): &(Frac, Frac, Tuplet)| {
+                        let (a, b) = (start + *a, start + *b);
+                        a.floor_to(time.len()) + time.len() < b
+                    };
+                    if self.tuplet_spans(Loc { staff: id, measure: m, voice, at: Frac::ZERO }).iter().any(part) {
+                        return false;
+                    }
+                    stream.extend(filled(events, &self.score.measures[m]));
+                    start += self.score.measures[m].len();
                 }
                 let Some(bars) = rebar(&stream, time, count) else { return false };
                 for (column, events) in columns.iter_mut().zip(bars) {

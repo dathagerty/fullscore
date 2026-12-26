@@ -602,3 +602,20 @@ fn a_clef_at_the_end_of_a_measure_belongs_to_the_next() {
     assert_eq!(i.score.clef_changes(id, 0), [ClefChange { at: Frac::new(1, 2), clef: Clef::Bass }]);
     assert_eq!(i.score.staff_measure(id, 1).clef, Some(Clef::Tenor));
 }
+
+#[test]
+fn tuplets_of_any_ratio_survive_the_trip() {
+    for (time, dur) in [((4, 4), "1/16:6/4"), ((4, 4), "1/8:7/4"), ((6, 8), "1/8:2/3"), ((6, 8), "1/16:5/6"), ((4, 4), "1/32:11/8")] {
+        let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap()], 1, TimeSig::new(time.0, time.1), Key::new(0)));
+        let dur: Dur = dur.parse().unwrap();
+        let mut loc = Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::ZERO };
+        for _ in 0..dur.tuplet.unwrap().actual {
+            loc = doc.edit(|t| t.enter(loc, dur, &[Pitch::new(Step::C, 0, 5)])).unwrap();
+        }
+        let xml = to_musicxml(doc.score());
+        assert_eq!((xml.matches("<tuplet type=\"start\"").count(), xml.matches("<tuplet type=\"stop\"").count()), (1, 1), "{dur}");
+        let i = back(doc.score());
+        assert_eq!(i.lost, Vec::<String>::new());
+        assert_eq!(i.score.parts[0].staves, doc.score().parts[0].staves, "{dur}");
+    }
+}

@@ -13,7 +13,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Transposing instruments, stored at sounding pitch and shown as each player reads them, or all at concert pitch.
 - Touch entry: press the staff, slide to the pitch under a magnifier, lift to write. A second finger cancels and pans or
   pinches instead.
-- Keyboard and on-screen piano entry. Two voices per staff, chords, ties, slurs, triplets, dynamics, articulations.
+- Keyboard and on-screen piano entry. Two voices per staff, chords, ties, slurs, any tuplet, dynamics, articulations.
 - Hairpins, playing instructions and expression text over any selection, on every selected staff that plays; tremolos on one
   note or between two.
 - Trills, with a line that follows the note through ties and over systems, short trills, mordents and turns, with
@@ -38,7 +38,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Muted sounds for strings, horns and trombones: they play unmuted. A real tam-tam: a slowed cymbal stands in for it
 - Lyrics
 - Making up your own percussion setup (imported ones are kept)
-- Tuplets other than triplets (imported ones are shown), more than two voices
+- More than two voices
 - Manual layout adjustment
 - An iPhone and iPad app in the App Store: you have to build it yourself, on a Mac
 
@@ -90,6 +90,7 @@ starts, and makes the release with them attached.
 | `A`–`G` | Write a note; with Shift, add it to the chord. For percussion, the sound at that place in the treble clef |
 | `0` | Rest |
 | `.` | Dot |
+| Ctrl/Cmd `2`–`9` | Tuplet of that many; again to stop. Browsers may keep these keys for themselves |
 | `/` | Add a grace note to the selected note; while writing, make the notes that follow grace notes of the last one |
 | `+` `-` | Sharp, flat |
 | `T` / `S` | Tie, slur |

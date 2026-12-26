@@ -44,6 +44,16 @@ pub struct Tuplet {
 
 impl Tuplet {
     pub const TRIPLET: Tuplet = Tuplet { actual: 3, normal: 2 };
+    /// The usual meaning of a number alone: as many as fit in the time of fewer plain notes, but for
+    /// 2, 4 and 8, which belong to compound time.
+    pub fn usual(actual: u8) -> Tuplet {
+        let normal = match actual {
+            2 | 4 => 3,
+            8 => 6,
+            _ => 1 << actual.max(2).ilog2(),
+        };
+        Tuplet { actual, normal }
+    }
     pub fn ratio(self) -> Frac {
         Frac::new(self.normal.into(), self.actual.into())
     }
@@ -183,6 +193,10 @@ pub fn decompose(at: Frac, len: Frac, time: TimeSig, tuplet: Option<Tuplet>) -> 
 }
 
 /// Index ranges of the events that form each tuplet, with the ratio.
+///
+/// A group is complete once it holds `actual` of some note value no shorter than its shortest. So
+/// three sixteenths of a sextuplet are only half of one, though they last an ordinary eighth. Where
+/// that never happens, as when three eighths fill a sextuplet of sixteenths, any value will do.
 pub fn tuplet_groups(events: &[Event]) -> Vec<(std::ops::Range<usize>, Tuplet)> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -191,15 +205,20 @@ pub fn tuplet_groups(events: &[Event]) -> Vec<(std::ops::Range<usize>, Tuplet)> 
             i += 1;
             continue;
         };
-        let start = i;
+        let (start, mut end, mut full) = (i, None, false);
         let mut sum = Frac::ZERO;
-        while i < events.len() && events[i].dur.tuplet == Some(t) {
-            sum += events[i].dur.len();
+        let mut shortest = Base::Breve;
+        while i < events.len() && events[i].dur.tuplet == Some(t) && !full {
+            sum += events[i].dur.written();
+            shortest = shortest.max(events[i].dur.base);
             i += 1;
-            if sum.is_dyadic() {
-                break;
+            let unit = sum / Frac::new(t.actual.into(), 1);
+            if unit.num().count_ones() == 1 && unit.is_dyadic() {
+                end = Some(i);
+                full = unit >= shortest.len();
             }
         }
+        i = end.unwrap_or(i);
         out.push((start..i, t));
     }
     out
