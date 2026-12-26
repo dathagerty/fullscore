@@ -834,7 +834,7 @@ fn sung() -> Document {
                 t.set_syllable(here, 0, Some((text, follow)));
                 t.set_syllable(here, 1, Some((words[(i + 2) % 5].0, Follow::Space)));
             }
-            if i % 9 == 0 {
+            if i.is_multiple_of(9) {
                 t.set_dynamic(here, Some(Dynamic::Ff));
             }
         });
