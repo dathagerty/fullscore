@@ -216,3 +216,20 @@ fn percussion_shares_the_channel_kept_for_it() {
     let tracks = read(&to_midi(doc.score()));
     assert_eq!((kits(&tracks[2]), kits(&tracks[3])), (vec![0], vec![0]));
 }
+
+#[test]
+fn each_time_through_a_repeat_has_its_own_verse() {
+    let staff = StaffId { part: 0, staff: 0 };
+    let mut doc = Document::new(Score::new("", vec![instrument("bass").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    for measure in 0..2 {
+        let loc = Loc { staff, measure, voice: 0, at: Frac::ZERO };
+        doc.edit(|t| t.enter(loc, Dur::new(Base::Whole), &[Pitch::new(Step::C, 0, 3)])).unwrap();
+        doc.edit(|t| t.set_syllable(loc, 0, Some((["A", "men"][measure], [Follow::Hyphen, Follow::Space][measure]))));
+    }
+    doc.edit(|t| t.set_syllable(Loc { staff, measure: 0, voice: 0, at: Frac::ZERO }, 1, Some(("O", Follow::Space))));
+    doc.edit(|t| t.repeat(0..2));
+    let words = metas(&read(&to_midi(doc.score()))[1], 0x05);
+    let words: Vec<(u32, String)> = words.into_iter().map(|(at, t)| (at, String::from_utf8(t).unwrap())).collect();
+    let expected = [(0, "A-"), (3840, "men "), (7680, "O "), (11520, "men ")];
+    assert_eq!(words, expected.map(|(at, t)| (at, t.to_string())));
+}

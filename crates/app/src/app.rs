@@ -627,8 +627,73 @@ impl App {
         });
     }
 
+    /// Where words are typed, at the top so that no on-screen keyboard covers them.
+    fn lyrics_bar(&mut self, ui: &mut Ui) {
+        let (up, down, done, back) = ui.input_mut(|i| {
+            let mut hit = |k| i.consume_key(egui::Modifiers::NONE, k);
+            let turn = (hit(egui::Key::ArrowUp), hit(egui::Key::ArrowDown));
+            (turn.0, turn.1, hit(egui::Key::Enter) || hit(egui::Key::Escape), i.key_pressed(egui::Key::Backspace))
+        });
+        let Some(s) = &mut self.ed.singing else { return };
+        let (verse, was_empty) = (s.verse, s.text.is_empty());
+        let (mut by, mut side, mut done) = (i8::from(down) - i8::from(up), None, done);
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            if tool(ui, "−", false, verse > 0).named("Verse before").clicked() {
+                by = -1;
+            }
+            ui.label(format!("Verse {}", verse + 1));
+            if tool(ui, "+", false, verse + 1 < MAX_VERSES).named("Next verse").clicked() {
+                by = 1;
+            }
+            ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                done |= ui.add(Button::new(RichText::new("Done").strong()).fill(theme::ACCENT).min_size(vec2(TOUCH, TOUCH))).clicked();
+                if tool(ui, "⏵", false, true).named("Next note").clicked() {
+                    side = Some(false);
+                }
+                if tool(ui, "⏴", false, true).named("Note before").clicked() {
+                    side = Some(true);
+                }
+                let id = egui::Id::unique("syllable");
+                let edit = egui::TextEdit::singleline(&mut s.text).id(id).hint_text("Words").margin(vec2(10.0, 9.0));
+                let mut out = edit.desired_width(f32::INFINITY).show(ui);
+                out.response.response.clone().named("Words");
+                changed = out.response.response.changed();
+                if std::mem::take(&mut s.fresh) {
+                    out.response.response.request_focus();
+                    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(s.text.chars().count()));
+                    out.state.cursor.set_char_range(Some(all));
+                    out.state.store(ui.ctx(), id);
+                }
+            });
+        });
+        ui.label(RichText::new("A space or a hyphen goes to the next note.  _ holds a word,  ~ joins two on one note.").small().color(theme::FAINT));
+        if changed {
+            self.ed.typed();
+        } else if back && was_empty {
+            side = Some(true);
+        }
+        if by != 0 {
+            self.ed.sing_verse(by);
+        }
+        if let Some(back) = side {
+            self.ed.sing_beside(back);
+        }
+        if done {
+            self.ed.stop_singing();
+        }
+        if self.ed.singing.as_ref().is_some_and(|s| s.fresh) {
+            self.canvas.reveal = true;
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn words_menu(&mut self, ui: &mut Ui) {
         ui.set_max_width(300.0);
+        if ui.add_enabled(self.ed.can_sing(), Button::new("Lyrics…")).on_hover_text("Words under the notes (Ctrl+L)").clicked() {
+            self.ed.sing();
+            ui.close();
+        }
         let words = self.ed.selected_words().cloned();
         if ui.button(if words.is_some() { "Edit words…" } else { "Your own words…" }).clicked() {
             let (expression, text) = match words {
@@ -1182,6 +1247,9 @@ impl eframe::App for App {
             egui::Frame::new().fill(theme::BAR).inner_margin(m)
         };
         Panel::top("top").frame(bar(edge[2], 0)).exact_size(56.0 + f32::from(edge[2])).show_separator_line(false).show(ui, |ui| self.top_bar(ui));
+        if self.ed.singing.is_some() {
+            Panel::top("lyrics").frame(bar(0, 0)).show_separator_line(false).show(ui, |ui| self.lyrics_bar(ui));
+        }
         Panel::bottom("bottom").frame(bar(0, edge[3])).show_separator_line(false).show(ui, |ui| {
             if self.piano && self.ed.on_kit() {
                 self.drums(ui);
@@ -1206,6 +1274,9 @@ impl eframe::App for App {
             if command(egui::Key::O) {
                 files::open(self.tx.clone(), ctx.clone());
             }
+            if command(egui::Key::L) {
+                self.ed.sing();
+            }
         }
         if let Some(trouble) = self.playback.frame(&self.ed, &ctx) {
             self.ed.notice = Some(trouble);
@@ -1222,6 +1293,7 @@ impl eframe::App for App {
             }
             self.canvas.show(ui, &mut self.ed, self.playback.playhead());
         });
+        self.ed.sing_where_selected();
         self.dialogs(&ctx);
         self.toast(&ctx);
         if let Some((loc, pitches)) = self.ed.sounded.take() {

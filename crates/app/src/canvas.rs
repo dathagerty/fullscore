@@ -339,10 +339,19 @@ impl Canvas {
         let layout = ed.layout(width);
         // A note right under the pointer comes first, then marks, then notes nearby.
         let mark = layout.pick_direction(p, reach * 0.5).filter(|_| one);
-        let hit = layout.pick(p, if mark.is_some() { 0.8 } else { reach });
+        let words = layout.pick_syllable(p, reach * 0.3).filter(|_| one && mark.is_none());
+        let hit = layout.pick(p, if mark.is_some() || words.is_some() { 0.8 } else { reach });
         let place = layout.locate(p);
         if let (None, Some(id)) = (hit, mark) {
             ed.selection = Selection::Direction(id);
+        } else if let (None, Some((loc, verse))) = (hit, words) {
+            // The first tap selects the note, and the next opens its words.
+            if matches!(ed.selection, Selection::Note(e) if e.loc == loc) {
+                ed.sing_at(loc, verse);
+            } else {
+                let top = ed.score().event(loc).and_then(score::Event::top);
+                ed.select(engrave::Elem::new(loc, top), false);
+            }
         } else if let Some(e) = hit {
             ed.select(e, extend);
         } else if let Some(place) = place.filter(|pl| (-7..=15).contains(&pl.pos)) {

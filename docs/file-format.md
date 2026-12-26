@@ -35,7 +35,8 @@ Fields at their default (empty, false, none) may be left out. Readers must refus
 Version 2 added `directions`, `tremolo` and `alternate`. Version 3 added repeats, endings and jumps to
 `measures`. Version 4 added `before` and `after` to events. Version 5 added `kit` and `lines` to
 instruments, and the `percussion` clef. Version 6 added `ornament`, `arpeggio` and `gliss` to
-events, and the last four `artics`. Version 7 added `clefs` to a staff's measures. Version 8 added note values below `1/64`. Older files are valid version 8 files without them.
+events, and the last four `artics`. Version 7 added `clefs` to a staff's measures. Version 8 added `lyrics` to
+events, and note values below `1/64`. Older files are valid version 8 files without them.
 
 `style`, beside `header`, says how the score looks. Its only field is `hide_empty`: when true, printed pages leave out
 instruments that rest for a whole system, but for the first system. It changes no music, so it needed no new version:
@@ -107,6 +108,7 @@ and lasts until the next. Changes inside the measure are in `clefs`, a list in t
 | `ornament` | A sign for quick notes around the highest of `notes`: see below. Not on a rest. |
 | `arpeggio` | The chord is spread: `up` from the bottom, or `down`. Not on a rest. |
 | `gliss` | Slides to the next note of the voice, the highest note to the highest and so on down. Not on a rest. |
+| `lyrics` | What is sung to the note: a list with a `text` for each `verse`, counted from 0 (left out) to 11, in order. `follow` is `hyphen` where the word goes on at the next syllable, `line` where its end is held under notes without a syllable. Two words on one note are joined by `‿`. Not on a rest. |
 
 A note's `pitch` is a letter, `bb`, `b`, `#` or `##` if altered, and an octave from -1 to 10, where `C4` is middle C. `tie` joins it to
 the same pitch in the next event of its voice.

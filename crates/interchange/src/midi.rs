@@ -50,9 +50,24 @@ pub fn to_midi(score: &Score) -> Vec<u8> {
             lane.meta(0, 0x21, &[port]);
         }
         play(&what, part, (channel, kit), ticks, &mut lane);
+        words(&unfolded, part, |m, at| ticks((starts[m] + at).to_f64()), &mut lane);
         out.extend(lane.finish(end));
     }
     out
+}
+
+/// Writes what a part sings: each time through a repeat the next verse, if there is one.
+fn words(unfolded: &Unfolded, part: usize, tick: impl Fn(usize, Frac) -> u32, lane: &mut Lane) {
+    for (m, original) in unfolded.order.iter().enumerate() {
+        let before = unfolded.order[..m].iter().filter(|o| *o == original).count();
+        for staff in &unfolded.score.parts[part].staves {
+            for (at, e) in staff.measures[m].voices.iter().flat_map(|v| with_onsets(v)) {
+                let Some(s) = e.lyrics.iter().rfind(|s| usize::from(s.verse) <= before) else { continue };
+                let end = if s.follow == Follow::Hyphen { "-" } else { " " };
+                lane.meta(tick(m, at), 0x05, format!("{}{end}", s.text.replace(ELISION, " ")).as_bytes());
+            }
+        }
+    }
 }
 
 /// The kit for all unpitched parts, as they share a channel. The one for orchestras is only good if

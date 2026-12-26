@@ -18,6 +18,8 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
   note or between two.
 - Trills, with a line that follows the note through ties and over systems, short trills, mordents and turns, with
   accidentals for the notes they use. Spread chords, glissandos, bowings, harmonics and breaths.
+- Lyrics in up to twelve verses, with hyphens and lines that follow the notes. Type them straight through, or paste a whole
+  verse. Dynamics move above a staff that is sung.
 - Clef changes at any note, not only at barlines.
 - Grace notes before and after a note, singly, in groups or in chords, with or without a stroke and a slur.
 - Percussion without pitch: instruments on one line, or a whole section or drum set on five, with noteheads to tell sounds
@@ -36,7 +38,6 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 
 - MIDI input, a mixer
 - Muted sounds for strings, horns and trombones: they play unmuted. A real tam-tam: a slowed cymbal stands in for it
-- Lyrics
 - Making up your own percussion setup (imported ones are kept)
 - More than two voices
 - Manual layout adjustment
@@ -94,6 +95,7 @@ starts, and makes the release with them attached.
 | `/` | Add a grace note to the selected note; while writing, make the notes that follow grace notes of the last one |
 | `+` `-` | Sharp, flat |
 | `T` / `S` | Tie, slur |
+| Ctrl/Cmd `L` | Type lyrics from the selected note on. A space or hyphen goes to the next note, `_` holds the word, `~` joins two on one note, `↑` `↓` change verse, Esc ends |
 | `<` `>` | Crescendo, diminuendo; again to remove |
 | `↑` `↓` | Move by a semitone, or to the next percussion sound; with Ctrl/Cmd, by an octave |
 | `←` `→` | Move the cursor or selection |

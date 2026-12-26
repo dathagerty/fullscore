@@ -10,6 +10,7 @@ mod paint;
 mod playback;
 #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
 mod reach;
+mod sing;
 mod theme;
 
 pub use app::App;

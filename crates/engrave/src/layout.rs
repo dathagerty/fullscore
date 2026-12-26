@@ -1,7 +1,7 @@
 //! Flows measures into systems and pages, and answers questions about places.
 
 use crate::font::{Face, text_width};
-use crate::marks::{Line, Marks, Pin, hairpins};
+use crate::marks::{Line, Marks, Pin, Sign, Spans};
 use crate::measure::{Chord, Fixed, MeasureEng, engrave, engrave_rests, warning};
 use crate::scene::{Elem, Pt, Rect, pt};
 use crate::smufl::{HEAD, barline};
@@ -285,7 +285,7 @@ impl Layout {
             .collect();
         let mut x = vec![left];
         units.iter().for_each(|u| x.push(x[x.len() - 1] + u.eng.width(1.0)));
-        let marks = self.marks(pass.score, &self.staves, &units, &x, 1.0, &hairpins(pass.score, &self.staves));
+        let marks = self.marks(pass.score, &self.staves, &units, &x, 1.0, &Spans::new(pass.score, &self.staves));
         let (above, ys, below) = Self::stack(pass.score, &self.staves, &marks);
         let top = 2.0;
         let y0 = top - above;
@@ -305,16 +305,16 @@ impl Layout {
         });
     }
 
-    fn marks(&self, score: &Score, staves: &[StaffId], units: &[Unit], x: &[f32], stretch: f32, pins: &[Pin]) -> Marks {
+    fn marks(&self, score: &Score, staves: &[StaffId], units: &[Unit], x: &[f32], stretch: f32, spans: &Spans) -> Marks {
         let numbered = matches!(self.flow, Flow::Continuous);
-        Line { score, staves, units, x, stretch, numbered }.place(pins)
+        Line { score, staves, units, x, stretch, numbered }.place(spans)
     }
 
     fn wrapped(&mut self, pass: &mut Pass, width: f32, height: f32, margin: f32) {
         let paged = height.is_finite();
         let hides = paged && pass.score.style.hide_empty;
         let runs = condense(pass.score, &self.staves, paged && self.view.parts.len() == 1);
-        let pins = hairpins(pass.score, &self.staves);
+        let spans = Spans::new(pass.score, &self.staves);
         let mut i = 0;
         let mut y = margin + TITLE_HEIGHT;
         let mut page = 0;
@@ -353,7 +353,7 @@ impl Layout {
             let mut staves = self.staves.clone();
             if hides && !self.systems.is_empty() {
                 let ms = units[0].measure..units.last().map_or(0, |u| u.measure + u.eng.span);
-                let rows = busy(pass.score, &staves, &ms, &pins);
+                let rows = busy(pass.score, &staves, &ms, &spans.pins);
                 // Where nobody plays, everybody rests.
                 if !rows.is_empty() && rows.len() < staves.len() {
                     staves = rows.iter().map(|r| staves[*r]).collect();
@@ -363,7 +363,7 @@ impl Layout {
                     units.iter_mut().for_each(|u| u.eng = Rc::new(u.eng.only(&rows)));
                 }
             }
-            let marks = self.marks(pass.score, &staves, &units, &x, stretch, &pins);
+            let marks = self.marks(pass.score, &staves, &units, &x, stretch, &spans);
             let (above, ys, below) = Self::stack(pass.score, &staves, &marks);
             let bottom_edge = page_top(page) + height - margin;
             let on_fresh_page = y == page_top(page) + margin || (page == 0 && self.systems.is_empty());
@@ -538,6 +538,19 @@ impl Layout {
             }
         }
         best.map(|b| b.1)
+    }
+
+    /// The syllable under a point, or nearly: its note and its verse.
+    pub fn pick_syllable(&self, p: Pt, radius: f32) -> Option<(Loc, u8)> {
+        let systems = self.systems.iter().filter(|s| s.top - 4.0 <= p.y && p.y <= s.bottom + 4.0);
+        let marks = systems.flat_map(|s| s.marks.marks.iter().map(|m| (m, s.staff_y[m.row])));
+        let near = marks.filter_map(|(m, y)| {
+            let Sign::Syllable(_, loc, verse) = &m.sign else { return None };
+            let dx = (m.x0 - p.x).max(p.x - m.x1).max(0.0);
+            let dy = (y + m.top() - p.y).max(p.y - y - m.bottom()).max(0.0);
+            Some((dx.hypot(dy), (*loc, *verse)))
+        });
+        near.filter(|n| n.0 <= radius).min_by(|a, b| a.0.total_cmp(&b.0)).map(|n| n.1)
     }
 
     /// The box around a hairpin or words, or the first piece of one broken over systems.

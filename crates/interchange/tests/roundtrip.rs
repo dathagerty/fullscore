@@ -65,9 +65,9 @@ fn text_is_escaped() {
 #[test]
 fn what_cannot_be_kept_is_reported() {
     let wedge = "<direction><direction-type><wedge type=\"crescendo\"/></direction-type></direction>";
-    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{wedge}{}</measure>", note("C", 8, "whole", "<lyric><text>la</text></lyric>"))).as_bytes()).unwrap();
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{wedge}{}</measure>", note("C", 8, "whole", "<notations><fermata/><arpeggiate/><non-arpeggiate type=\"top\"/></notations>"))).as_bytes()).unwrap();
     assert_eq!(i.lost.len(), 2);
-    assert!(i.lost.iter().any(|l| l.contains("lyrics")) && i.lost.iter().any(|l| l.contains("hairpin")));
+    assert!(i.lost.iter().any(|l| l.contains("brackets")) && i.lost.iter().any(|l| l.contains("hairpin")));
     assert_eq!(i.score.parts[0].staves[0].measures[0].voices[0].len(), 1);
 }
 
@@ -641,4 +641,34 @@ fn the_shortest_notes_survive_the_trip() {
     let i = back(doc.score());
     assert_eq!(i.lost, Vec::<String>::new());
     assert_eq!(i.score.parts[0].staves, doc.score().parts[0].staves);
+}
+
+#[test]
+fn lyrics_survive_the_trip() {
+    let mut doc = Document::new(Score::new("", vec![instrument("alto").unwrap()], 1, TimeSig::new(4, 4), Key::new(0)));
+    let mut loc = Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::ZERO };
+    let words = [("Ky", Follow::Hyphen), ("ri", Follow::Hyphen), ("e‿e", Follow::Space), ("<lé>", Follow::Line)];
+    for (i, (text, follow)) in words.into_iter().enumerate() {
+        let here = loc;
+        loc = doc.edit(|t| t.enter(here, Dur::new(Base::Quarter), &[Pitch::new(Step::C, 0, 5)])).unwrap();
+        doc.edit(|t| {
+            t.set_syllable(here, 0, Some((text, follow)));
+            t.set_syllable(here, 2, (i != 1).then_some(("la", Follow::Space)));
+        });
+    }
+    let xml = to_musicxml(doc.score());
+    let kinds: Vec<&str> = xml.lines().filter_map(|l| l.trim().strip_prefix("<syllabic>")?.split('<').next()).collect();
+    assert_eq!(kinds, ["begin", "single", "middle", "end", "single", "single", "single"]);
+    let i = back(doc.score());
+    assert_eq!(i.lost, Vec::<String>::new());
+    assert_eq!(i.score.parts[0].staves, doc.score().parts[0].staves);
+}
+
+#[test]
+fn hyphens_typed_as_text_become_real_ones() {
+    let sung = |t: &str| format!("<lyric><syllabic>single</syllabic><text>{t}</text></lyric>");
+    let notes = note("C", 2, "quarter", &sung("glo-")) + &note("D", 2, "quarter", &sung("ri__")) + &note("E", 4, "half", &sung("-"));
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{notes}</measure>")).as_bytes()).unwrap();
+    let words = i.score.voice(StaffId { part: 0, staff: 0 }, 0, 0).iter().flat_map(|e| &e.lyrics).map(|s| (s.text.as_str(), s.follow));
+    assert_eq!(words.collect::<Vec<_>>(), [("glo", Follow::Hyphen), ("ri", Follow::Line), ("-", Follow::Space)]);
 }

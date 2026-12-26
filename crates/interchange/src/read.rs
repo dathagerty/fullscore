@@ -488,7 +488,6 @@ impl<'a> Reader<'a> {
         if child(n, "cue").is_some() {
             return self.lose("cue notes");
         }
-        all(n, "lyric").for_each(|_| self.lose("syllables of lyrics"));
         if kits::head(n).is_none_or(|h| h != Head::Normal && self.kits[part].is_none()) {
             self.lose("unusual noteheads, shown as ordinary ones");
         }
@@ -496,6 +495,7 @@ impl<'a> Reader<'a> {
         let stem = st.stem.clone().filter(|_| child(n, "chord").is_some());
         let voice = text(n, "voice").or_else(|| stem.as_ref().map(|s| s.1.clone())).unwrap_or_else(|| "1".into());
         if let Some(g) = child(n, "grace") {
+            all(n, "lyric").for_each(|_| self.lose("syllables under grace notes"));
             let pitch = self.pitch(n, st, part, m, score);
             return self.grace(n, g, pitch, (m, at, staff, voice), slurs);
         }
@@ -526,6 +526,10 @@ impl<'a> Reader<'a> {
             && !list[i].event.notes.iter().any(|n| n.pitch == p)
         {
             list[i].event.notes.push(Note { pitch: p, tie });
+        }
+
+        for l in all(n, "lyric") {
+            self.lyric(l, pitch.is_some(), &mut list[i].event.lyrics);
         }
 
         let spot: Spot = (m, at, staff, voice.clone());
@@ -598,6 +602,40 @@ impl<'a> Reader<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// Reads the words of one verse under a note.
+    fn lyric(&mut self, n: Node, sung: bool, out: &mut Vec<Syllable>) {
+        // Words joined by an elision each have their own text.
+        let mut text = String::new();
+        for t in n.children().filter(Node::is_element) {
+            match t.tag_name().name() {
+                "text" => text += t.text().unwrap_or(""),
+                "elision" => text.push(ELISION),
+                _ => {}
+            }
+        }
+        let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Some programs leave hyphens and lines to be typed.
+        let typed = text.trim_end_matches(['-', '_']).len();
+        let (dash, rule) = (text[typed..].contains('-'), text[typed..].contains('_'));
+        if typed > 0 {
+            text.truncate(typed);
+        }
+        if text.trim_matches(ELISION).is_empty() {
+            return;
+        }
+        // Files may name a verse in words of their own, such as `part1verse2`.
+        let name = n.attribute("number").unwrap_or("1");
+        let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let verse = name[name.len() - digits..].parse::<u8>().unwrap_or(1).max(1) - 1;
+        let first = (verse..MAX_VERSES).find(|v| out.iter().all(|s| s.verse != *v));
+        let (Some(verse), true) = (first, sung) else { return self.lose("syllables of lyrics") };
+        let goes_on = matches!(child(n, "syllabic").and_then(|s| s.text()), Some("begin" | "middle")) || typed > 0 && dash;
+        let held = typed > 0 && rule || child(n, "extend").is_some_and(|e| e.attribute("type") != Some("stop"));
+        let follow = if goes_on { Follow::Hyphen } else if held { Follow::Line } else { Follow::Space };
+        out.push(Syllable { verse, text, follow });
+        out.sort_by_key(|s| s.verse);
     }
 
     /// Reads trills and the like on a note that lasts from one moment to another. `trilled` is
@@ -1154,6 +1192,7 @@ impl<'a> Reader<'a> {
                     e.slur_start = r.event.slur_start;
                     e.slur_end = r.event.slur_end;
                     e.before = r.event.before.clone();
+                    e.lyrics = r.event.lyrics.clone();
                 }
                 if i + 1 == n {
                     e.gliss = r.event.gliss && !e.is_rest();

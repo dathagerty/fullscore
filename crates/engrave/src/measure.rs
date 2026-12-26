@@ -4,7 +4,7 @@
 //! something starts on any staff. Only the gaps between columns depend on justification, so an
 //! engraved measure can be reused at any width.
 
-use crate::font::music_bounds;
+use crate::font::{Face, music_bounds, text_width};
 use crate::smufl::{self, HEAD};
 use score::*;
 use std::collections::HashMap;
@@ -73,6 +73,7 @@ pub struct Chord {
     /// A line leads to the next note.
     pub gliss: bool,
     pub breath: bool,
+    pub words: Vec<Words>,
     /// Set when this is a grace, and then its size and how far it stands from its column, which
     /// is that of its note or, when it comes after, of whatever comes next.
     pub grace: Option<GraceId>,
@@ -84,6 +85,28 @@ pub struct Chord {
     /// Which of the graces before and after have a stroke, and which a slur.
     pub slashed: [bool; 2],
     pub grace_slurs: [bool; 2],
+}
+
+/// A syllable, placed from the column of its note.
+pub struct Words {
+    pub verse: u8,
+    pub text: String,
+    pub x0: f32,
+    pub x1: f32,
+    pub follow: Follow,
+}
+
+/// The size of lyrics.
+pub const SUNG: f32 = 2.2;
+/// The least room between two words, and between syllables with a hyphen.
+const SPACE: f32 = 0.6;
+const HYPHEN: f32 = 1.2;
+
+fn words(s: &Syllable) -> Words {
+    let w = text_width(Face::Roman, &s.text, SUNG);
+    // Under the middle of a note, or starting with it if held for longer.
+    let x0 = if s.follow == Follow::Line { 0.0 } else { (HEAD - w) / 2.0 };
+    Words { verse: s.verse, text: s.text.clone(), x0, x1: x0 + w, follow: s.follow }
 }
 
 /// Room along a stem taken by flags or beams.
@@ -367,6 +390,17 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
     };
     let first_left = out.iter().filter_map(|e| left_at(e, 0));
     lead += first_left.fold(0.0, f32::max);
+    let sung = |e: &StaffEng, col: usize| -> Vec<((usize, u8), (f32, f32))> {
+        let here = e.chords.iter().filter(|c| c.col == col);
+        let place = |c: &Chord, w: &Words| {
+            let gap = if w.follow == Follow::Hyphen { HYPHEN } else { SPACE };
+            ((c.voice, w.verse), (w.x0, w.x1 + gap))
+        };
+        here.flat_map(|c| c.words.iter().map(move |w| place(c, w))).collect()
+    };
+    lead = out.iter().flat_map(|e| sung(e, 0)).fold(lead, |lead, (_, (x0, _))| lead.max(SPACE / 2.0 - x0));
+    // How far each line of words reaches.
+    let mut lines: Vec<HashMap<(usize, u8), f32>> = vec![HashMap::new(); out.len()];
     let mut edge = vec![f32::MIN; out.len()];
     let mut x = 0.0;
     let mut starts = Vec::with_capacity(n);
@@ -388,6 +422,12 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
         let need = pins.fold(need, |need, p| {
             let from = ats.partition_point(|a| *a <= p.0).saturating_sub(1).min(i);
             need.max(starts[from] + p.2)
+        });
+        let need = out.iter().zip(&mut lines).fold(need, |need, (e, line)| {
+            line.extend(sung(e, i).into_iter().map(|(k, (_, x1))| (k, x + x1)));
+            let next = sung(e, i + 1);
+            let end = line.values().map(|x| x - SPACE / 2.0).filter(|_| i + 1 == n);
+            next.iter().filter_map(|(k, (x0, _))| Some(line.get(k)? - x0)).chain(end).fold(need, f32::max)
         });
         col.rod = col.rod.max(need - x);
         x += col.rod.max(col.ideal);
@@ -725,6 +765,7 @@ fn chord(
         arpeggio: None,
         gliss: e.gliss,
         breath: e.artics.contains(&Articulation::Breath),
+        words: e.lyrics.iter().map(words).collect(),
         grace: None,
         scale: 1.0,
         dx: 0.0,

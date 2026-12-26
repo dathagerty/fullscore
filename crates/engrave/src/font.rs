@@ -132,6 +132,8 @@ pub fn text_run(face: Face, s: &str, size: f32) -> impl Iterator<Item = Run> + '
             '♭' => Some(('\u{E260}', 0.85, -0.2)),
             '♮' => Some(('\u{E261}', 0.75, -0.3)),
             '♯' => Some(('\u{E262}', 0.75, -0.3)),
+            // A tie between vowels, which text fonts lack.
+            '‿' => Some(('\u{E551}', 1.0, 0.0)),
             '♩' => Some(('\u{ECA5}', 1.1, 0.0)),
             _ => None,
         };

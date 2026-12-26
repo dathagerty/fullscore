@@ -4,10 +4,11 @@
 
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::Unit;
-use crate::measure::Chord;
+use crate::measure::{Chord, SUNG};
 use crate::scene::{Pt, pt};
 use crate::smufl::{self, CODA, HEAD, SEGNO, SMALL, WAVE_STEP, barline};
 use score::*;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 pub const WORDS: f32 = 2.2;
@@ -24,6 +25,10 @@ pub enum Sign {
     Hairpin(f32, f32),
     Ornament(Ornate),
     Breath,
+    /// Words sung to the note at a place, in a verse.
+    Syllable(String, Loc, u8),
+    /// The line after a word that is held.
+    Rule,
 }
 
 /// An ornament as drawn. Without a glyph it goes on from the system before.
@@ -64,6 +69,7 @@ impl Mark {
         match self.sign {
             Sign::Ornament(o) => self.y - o.reach().0,
             Sign::Breath => self.y - 1.0,
+            Sign::Rule => self.y,
             _ => self.y - 1.7,
         }
     }
@@ -164,7 +170,7 @@ impl Pin {
     }
 }
 
-pub fn hairpins(score: &Score, staves: &[StaffId]) -> Vec<Pin> {
+fn hairpins(score: &Score, staves: &[StaffId]) -> Vec<Pin> {
     let mut out = Vec::new();
     for &staff in staves {
         for measure in 0..score.measures.len() {
@@ -180,6 +186,66 @@ pub fn hairpins(score: &Score, staves: &[StaffId]) -> Vec<Pin> {
     out
 }
 
+/// What joins two syllables of a verse, or holds one: from its note to that of the next, or the last
+/// it is held through.
+pub struct Join {
+    staff: StaffId,
+    voice: usize,
+    verse: u8,
+    from: (usize, Frac),
+    to: (usize, Frac),
+    line: bool,
+}
+
+/// Where syllables start and end, by the moment they are sung.
+type Ends = BTreeMap<(usize, Frac), (f32, f32)>;
+
+fn joins(score: &Score, staff: StaffId, out: &mut Vec<Join>) {
+    for voice in 0..VOICES {
+        // Verses whose last syllable is not done with, and how far it has got.
+        let mut open: Vec<Join> = Vec::new();
+        for measure in 0..score.measures.len() {
+            let events = score.voice(staff, measure, voice);
+            if events.is_empty() {
+                // Silence ends a line, but not a word.
+                out.extend(open.extract_if(.., |j| j.line));
+            }
+            for (at, e) in with_onsets(events) {
+                let here = (measure, at);
+                for mut j in std::mem::take(&mut open) {
+                    if e.syllable(j.verse).is_some() || j.line && e.is_rest() {
+                        j.to = if j.line { j.to } else { here };
+                        out.push(j);
+                    } else {
+                        j.to = if j.line { here } else { j.to };
+                        open.push(j);
+                    }
+                }
+                let follows = e.lyrics.iter().filter(|s| s.follow != Follow::Space);
+                open.extend(follows.map(|s| Join { staff, voice, verse: s.verse, from: here, to: here, line: s.follow == Follow::Line }));
+            }
+        }
+        out.extend(open);
+    }
+}
+
+/// What may go on from one system to the next.
+pub struct Spans {
+    pub pins: Vec<Pin>,
+    joins: Vec<Join>,
+    /// Staves with words under them and all other marks above.
+    sung: Vec<StaffId>,
+}
+
+impl Spans {
+    pub fn new(score: &Score, staves: &[StaffId]) -> Spans {
+        let sung: Vec<StaffId> = staves.iter().copied().filter(|s| score.is_sung(*s)).collect();
+        let mut all = Vec::new();
+        sung.iter().for_each(|s| joins(score, *s, &mut all));
+        Spans { pins: hairpins(score, staves), joins: all, sung }
+    }
+}
+
 /// A system whose measures have their places, but whose staves may not.
 pub struct Line<'a> {
     pub score: &'a Score,
@@ -193,7 +259,7 @@ pub struct Line<'a> {
 }
 
 impl Line<'_> {
-    pub fn place(&self, pins: &[Pin]) -> Marks {
+    pub fn place(&self, spans: &Spans) -> Marks {
         let mut out = Marks::default();
         let xs: Vec<Vec<f32>> = self.units.iter().map(|u| u.eng.xs(self.stretch)).collect();
         for row in 0..self.staves.len() {
@@ -212,8 +278,11 @@ impl Line<'_> {
                 self.ornaments(row, voice, &xs, slurs, &mut ornaments);
             }
             let around = Around { slurs, ornaments: &ornaments };
-            self.below(row, &xs, around, pins, &mut out.marks);
-            self.above(row, &xs, around, &mut out.marks);
+            let sung = spans.sung.contains(&self.staves[row]);
+            self.loudness(row, &xs, around, (&spans.pins, sung), &mut out.marks);
+            let louds = out.marks.split_off(first_mark);
+            self.above(row, &xs, around, &louds, &mut out.marks);
+            out.marks.extend(louds);
 
             for s in slurs {
                 for i in 0..=8 {
@@ -235,6 +304,9 @@ impl Line<'_> {
                 bottom = bottom.max(m.bottom());
             }
             out.marks.extend(ornaments);
+            if sung {
+                bottom = self.words(row, &xs, bottom, &spans.joins, &mut out.marks);
+            }
             out.top.push(top);
             out.bottom.push(bottom);
         }
@@ -455,7 +527,7 @@ impl Line<'_> {
     }
 
     /// Words over the staff, each above whatever it would touch.
-    fn above(&self, row: usize, xs: &[Vec<f32>], around: Around, out: &mut Vec<Mark>) {
+    fn above(&self, row: usize, xs: &[Vec<f32>], around: Around, louds: &[Mark], out: &mut Vec<Mark>) {
         let staff = self.staves[row];
         let mut done: Vec<Mark> = Vec::new();
         for (u, unit) in self.units.iter().enumerate() {
@@ -469,7 +541,7 @@ impl Line<'_> {
                 if self.numbered && row == 0 {
                     roof = roof.min(self.over_numbers((self.unit_at(x0), self.unit_at(x1)), (x0, x1)));
                 }
-                for o in done.iter().filter(|o| o.overlaps(&m)) {
+                for o in louds.iter().chain(&done).filter(|o| o.overlaps(&m)) {
                     roof = roof.min(o.top());
                 }
                 m.y = (roof - 0.8).min(-1.1);
@@ -479,8 +551,75 @@ impl Line<'_> {
         out.extend(done);
     }
 
-    /// Dynamics, expression and hairpins under the staff. Those that meet share a baseline.
-    fn below(&self, row: usize, xs: &[Vec<f32>], around: Around, pins: &[Pin], out: &mut Vec<Mark>) {
+    /// The words under a staff, below everything else, each verse of each voice on a line of its
+    /// own. Returns how far down they reach.
+    fn words(&self, row: usize, xs: &[Vec<f32>], bottom: f32, joins: &[Join], out: &mut Vec<Mark>) -> f32 {
+        let staff = self.staves[row];
+        let (first, last) = (&self.units[0], &self.units[self.units.len() - 1]);
+        let ms = first.measure..last.measure + last.eng.span;
+        let joins = joins.iter().filter(|j| j.staff == staff && j.from.0 < ms.end && j.to.0 >= ms.start);
+        let joins: Vec<&Join> = joins.collect();
+        // Every syllable by its line and moment.
+        let mut placed: BTreeMap<(usize, u8), Ends> = BTreeMap::new();
+        for j in &joins {
+            placed.entry((j.voice, j.verse)).or_default();
+        }
+        for (u, unit) in self.units.iter().enumerate() {
+            for c in &unit.eng.staves[row].chords {
+                let x = self.x[u] + xs[u][c.col];
+                for w in &c.words {
+                    placed.entry((c.voice, w.verse)).or_default().insert((unit.measure, c.at), (x + w.x0, x + w.x1));
+                }
+            }
+        }
+        let start = self.x[0] + first.eng.lead - 1.0;
+        let edge = self.x[self.x.len() - 1] - 0.3;
+        let dash = text_width(Face::Roman, "-", SUNG);
+        let mut y = (bottom + 1.9).max(6.8);
+        let mut end = bottom;
+        for (&(voice, verse), syllables) in &placed {
+            for (u, unit) in self.units.iter().enumerate() {
+                for c in unit.eng.staves[row].chords.iter().filter(|c| c.voice == voice) {
+                    let x = self.x[u] + xs[u][c.col];
+                    for w in c.words.iter().filter(|w| w.verse == verse) {
+                        let sign = Sign::Syllable(w.text.clone(), c.loc(unit.measure), verse);
+                        out.push(Mark { row, x0: x + w.x0, x1: x + w.x1, y, sign, id: None });
+                    }
+                }
+            }
+            for j in joins.iter().filter(|j| (j.voice, j.verse) == (voice, verse)) {
+                let begins = syllables.get(&j.from).map(|s| s.1);
+                let x0 = begins.map_or(start, |x| x + 0.15);
+                if j.line {
+                    let x1 = if ms.contains(&j.to.0) { self.x_of(j.to, xs).map_or(edge, |x| x + HEAD) } else { edge };
+                    if x1 - x0 > 0.8 {
+                        out.push(Mark { row, x0, x1, y, sign: Sign::Rule, id: None });
+                    }
+                    continue;
+                }
+                let next = syllables.get(&j.to).filter(|_| j.to != j.from).map(|s| s.0);
+                // With nothing after it yet, a hyphen stays close.
+                let x1 = if j.to == j.from { x0 + dash + 0.3 } else { next.map_or(edge, |x| x - 0.15) };
+                let room = x1 - x0;
+                // At the start of a line only if the syllable is still some way off.
+                if room < 0.35 || begins.is_none() && next.is_some() && room < 4.0 {
+                    continue;
+                }
+                let n = 1 + (room / 12.0) as usize;
+                for i in 0..n {
+                    let x = x0 + room * (i as f32 + 0.5) / n as f32 - dash / 2.0;
+                    out.push(Mark { row, x0: x, x1: x + dash, y, sign: Sign::Words(Face::Roman, "-".into()), id: None });
+                }
+            }
+            end = y + 0.6;
+            y += 2.5;
+        }
+        end
+    }
+
+    /// Dynamics, expression and hairpins under the staff, or above it if it is sung. Those that
+    /// meet share a baseline.
+    fn loudness(&self, row: usize, xs: &[Vec<f32>], around: Around, (pins, sung): (&[Pin], bool), out: &mut Vec<Mark>) {
         let staff = self.staves[row];
         // Things at a moment, with that moment, for hairpins to stop short of.
         let mut points: Vec<((usize, Frac), Mark)> = Vec::new();
@@ -559,14 +698,18 @@ impl Line<'_> {
             }
         }
         for (x1, mut g) in groups {
-            let floor = self.reach(row, (g[0].x0 - 0.2, x1 + 0.2), xs, around).1;
-            let base = (floor + 2.1).max(6.4);
+            let across = (g[0].x0 - 0.2, x1 + 0.2);
+            let (mut roof, floor) = self.reach(row, across, xs, around);
+            if sung && self.numbered && row == 0 {
+                roof = roof.min(self.over_numbers((self.unit_at(across.0), self.unit_at(across.1)), across));
+            }
+            let (base, step) = if sung { ((roof - 0.9).min(-1.4), -2.3) } else { ((floor + 2.1).max(6.4), 2.3) };
             g.sort_by_key(rank);
             let mut done: Vec<Mark> = Vec::new();
             for mut m in g {
                 m.y = base;
                 while done.iter().any(|o| o.y == m.y && o.overlaps(&m)) {
-                    m.y += 2.3;
+                    m.y += step;
                 }
                 done.push(m);
             }

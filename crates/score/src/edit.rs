@@ -70,6 +70,7 @@ fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
                 p.arpeggio = None;
                 p.dynamic = None;
                 p.before = Graces::default();
+                p.lyrics.clear();
             }
             if !last {
                 p.after = Graces::default();
@@ -435,6 +436,7 @@ impl Tx<'_> {
             e.dynamic = old.dynamic;
             e.slur_start = old.slur_start;
             e.slur_end = old.slur_end;
+            e.lyrics = old.lyrics;
         })
     }
 
@@ -527,6 +529,19 @@ impl Tx<'_> {
             }
             None if !e.is_rest() || a == Articulation::Fermata => e.artics.push(a),
             None => {}
+        })
+    }
+
+    /// Puts words to a note in one verse, or takes them away. Refuses for rests.
+    pub fn set_syllable(&mut self, loc: Loc, verse: u8, words: Option<(&str, Follow)>) -> bool {
+        let words = words.map(|(t, f)| (t.trim(), f)).filter(|(t, _)| !t.is_empty());
+        if self.score.event(loc).is_none_or(Event::is_rest) || verse >= MAX_VERSES {
+            return false;
+        }
+        self.modify(loc, |e| {
+            e.lyrics.retain(|s| s.verse != verse);
+            e.lyrics.extend(words.map(|(text, follow)| Syllable { verse, text: text.into(), follow }));
+            e.lyrics.sort_by_key(|s| s.verse);
         })
     }
 
@@ -1006,6 +1021,7 @@ fn strip(e: &mut Event) {
     e.ornament = None;
     e.arpeggio = None;
     e.gliss = false;
+    e.lyrics.clear();
 }
 
 /// Cuts a stream of events into measures of `time`.

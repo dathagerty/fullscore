@@ -2,6 +2,7 @@
 
 use engrave::*;
 use score::*;
+use std::collections::BTreeMap;
 
 fn full(doc: &Document) -> View {
     View::full(doc.score(), false)
@@ -530,7 +531,7 @@ fn a_trill_line_goes_on_over_a_system_break_and_accidentals_are_as_read() {
         // To E flat, which a clarinet reads as F natural beside its E.
         t.set_ornament(loc(0), Some(Ornament { above: Some(-1), line: true, ..Ornament::new(OrnamentKind::Trill) }));
     });
-    let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Wrapped { width: 40.0 });
+    let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Wrapped { width: 24.0 });
     assert!(layout.systems() > 1);
     let scene = layout.draw(doc.score(), Rect::EVERYTHING);
     let glyphs = |wanted: char| -> Vec<Pt> {
@@ -814,4 +815,95 @@ fn a_tuplet_over_several_beats_has_one_beam_and_one_number() {
     let beams = scene.items.iter().filter(|i| matches!(i.shape, Shape::Quad(_)) && inside(bounds(i))).map(bounds);
     let beams = beams.filter(|b| b.max.x - b.min.x > 5.0 && b.max.y - b.min.y > 0.4).count();
     assert_eq!((fives, beams), (2, 2));
+}
+
+/// Eighth notes with two verses under them, loud and with words above, over several systems.
+fn sung() -> Document {
+    let staff = StaffId { part: 0, staff: 0 };
+    let mut doc = Document::new(Score::new("", vec![instrument("soprano").unwrap(), instrument("violin").unwrap()], 12, TimeSig::new(4, 4), Key::new(0)));
+    let mut at = Loc { staff, measure: 0, voice: 0, at: Frac::ZERO };
+    let words = [("strength", Follow::Space), ("a", Follow::Hyphen), ("through", Follow::Hyphen), ("I", Follow::Space), ("long", Follow::Line)];
+    for i in 0..96 {
+        let here = at;
+        let pitch = Pitch::from_diatonic(28 + i % 13, 0);
+        at = doc.edit(|t| t.enter(here, Dur::new(Base::Eighth), &[pitch])).unwrap_or(here);
+        let i = i as usize;
+        doc.edit(|t| {
+            if i % 7 < 5 {
+                let (text, follow) = words[i % 7];
+                t.set_syllable(here, 0, Some((text, follow)));
+                t.set_syllable(here, 1, Some((words[(i + 2) % 5].0, Follow::Space)));
+            }
+            if i % 9 == 0 {
+                t.set_dynamic(here, Some(Dynamic::Ff));
+            }
+        });
+    }
+    doc
+}
+
+#[test]
+fn words_under_notes_touch_neither_each_other_nor_anything_else() {
+    let doc = sung();
+    for flow in [Flow::Continuous, Flow::Pages { width: 110.0, height: 170.0, margin: 8.0 }] {
+        let layout = Engraver::default().layout(&doc, &full(&doc), flow);
+        // Every syllable, found by feeling for it below its note.
+        let mut boxes: BTreeMap<(usize, Frac, u8), (f32, f32, f32)> = BTreeMap::new();
+        let size = layout.size();
+        for y in 0..(size.y * 3.0) as i32 {
+            for x in 0..(size.x * 5.0) as i32 {
+                let p = pt(x as f32 / 5.0, y as f32 / 3.0);
+                if let Some((loc, verse)) = layout.pick_syllable(p, 0.0) {
+                    let b = boxes.entry((loc.measure, loc.at, verse)).or_insert((p.x, p.x, p.y));
+                    *b = (b.0.min(p.x), b.1.max(p.x), b.2.max(p.y));
+                }
+            }
+        }
+        assert_eq!(boxes.len(), 2 * (0..96).filter(|i| i % 7 < 5).count());
+        for verse in 0..2 {
+            let line: Vec<_> = boxes.iter().filter(|b| b.0.2 == verse).map(|b| b.1).collect();
+            for w in line.windows(2).filter(|w| (w[0].2 - w[1].2).abs() < 0.1) {
+                assert!(w[1].0 - w[0].1 > 0.3, "{:?} runs into {:?}", w[0], w[1]);
+            }
+        }
+        // Dynamics are above the staff, and the violin's staff is clear of both verses.
+        for ((measure, _, _), b) in &boxes {
+            let tops = [0, 1].map(|part| layout.staff_top(StaffId { part, staff: 0 }, *measure).unwrap());
+            assert!(b.2 > tops[0] + 6.0 && b.2 < tops[1], "{b:?} is not between {tops:?}");
+        }
+    }
+}
+
+#[test]
+fn hyphens_and_lines_go_on_over_a_system_break() {
+    let staff = StaffId { part: 0, staff: 0 };
+    let start = |measure| Loc { staff, measure, voice: 0, at: Frac::ZERO };
+    let marks = |follow: Follow, end: usize| {
+        let mut doc = Document::new(Score::new("", vec![instrument("soprano").unwrap()], 6, TimeSig::new(4, 4), Key::new(0)));
+        for m in 0..6 {
+            doc.edit(|t| t.enter(start(m), Dur::new(Base::Whole), &[Pitch::new(Step::C, 0, 5)]));
+        }
+        let plain = |doc: &Document| {
+            let layout = Engraver::default().layout(doc, &full(doc), Flow::Wrapped { width: 24.0 });
+            let below = |i: &Item| bounds(i).min.y;
+            let tops: Vec<f32> = (0..6).map(|m| layout.staff_top(staff, m).unwrap()).collect();
+            let scene = layout.draw(doc.score(), Rect::new(0.0, 0.0, 1000.0, 1000.0));
+            // What is written on the line of the words, by system.
+            let mut found: BTreeMap<i32, usize> = BTreeMap::new();
+            for i in &scene.items {
+                if let Some(top) = tops.iter().find(|t| (5.2..8.0).contains(&(below(i) - *t))) {
+                    *found.entry(*top as i32).or_default() += 1;
+                }
+            }
+            found
+        };
+        let before = plain(&doc);
+        assert!(before.is_empty(), "{before:?}");
+        doc.edit(|t| t.set_syllable(start(0), 0, Some(("O", follow))));
+        doc.edit(|t| t.set_syllable(start(end), 0, Some(("O", Follow::Space))));
+        plain(&doc).len()
+    };
+    let systems = marks(Follow::Hyphen, 5);
+    assert!(systems >= 3, "{systems}");
+    assert_eq!(marks(Follow::Line, 5), systems);
 }

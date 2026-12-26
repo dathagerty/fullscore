@@ -467,6 +467,34 @@ pub struct GraceId {
 /// Orders everything read in one measure, graces included, for accidentals.
 pub type Moment = (Frac, u8, usize);
 
+/// What joins a syllable to the next of its verse.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Follow {
+    /// Nothing: the word ends.
+    #[default]
+    Space,
+    /// The word goes on.
+    Hyphen,
+    /// The word ends, but is held under the notes that have no syllable of their own.
+    Line,
+}
+
+/// What is sung to a note in one verse.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Syllable {
+    /// From 0.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub verse: u8,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub follow: Follow,
+}
+
+pub const MAX_VERSES: u8 = 12;
+/// Joins the vowels of two words sung to one note.
+pub const ELISION: char = '‿';
+
 /// A chord, a single note, or a rest when `notes` is empty.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Event {
@@ -502,6 +530,9 @@ pub struct Event {
     /// Slides to the next note of the voice through those between.
     #[serde(default, skip_serializing_if = "is_default")]
     pub gliss: bool,
+    /// One for each verse that has one, in order. Rests have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lyrics: Vec<Syllable>,
 }
 
 impl Event {
@@ -524,7 +555,11 @@ impl Event {
             ornament: None,
             arpeggio: None,
             gliss: false,
+            lyrics: vec![],
         }
+    }
+    pub fn syllable(&self, verse: u8) -> Option<&Syllable> {
+        self.lyrics.iter().find(|s| s.verse == verse)
     }
     /// The highest note, which is the one an ornament is about.
     pub fn top(&self) -> Option<Pitch> {
@@ -645,6 +680,35 @@ impl Score {
             v.take_while(|(at, _)| end.is_none_or(|end| *at < end)).last().map(|(at, e)| (Loc { measure, at, ..loc }, e))
         };
         last(loc.measure, Some(loc.at)).or_else(|| last(loc.measure.checked_sub(1)?, None).filter(|_| loc.at.is_zero()))
+    }
+    /// The nearest note after or before a place in its voice that a syllable can be sung to, past
+    /// rests, silent measures and what is only held by ties.
+    pub fn sung_beside(&self, loc: Loc, back: bool) -> Option<Loc> {
+        let mut at = loc;
+        loop {
+            let next = if back { self.previous_event(at) } else { self.next_event(at) };
+            at = match next {
+                Some((l, _)) => l,
+                None if back && !at.at.is_zero() => Loc { at: Frac::ZERO, ..at },
+                None if back => Loc { measure: at.measure.checked_sub(1)?, at: Frac::ZERO, ..at },
+                None => Loc { measure: Some(at.measure + 1).filter(|m| *m < self.measures.len())?, at: Frac::ZERO, ..at },
+            };
+            if self.is_struck(at) {
+                return Some(at);
+            }
+        }
+    }
+    /// Whether a note starts here, rather than a rest or something tied from the note before.
+    pub fn is_struck(&self, loc: Loc) -> bool {
+        let Some(e) = self.event(loc).filter(|e| !e.is_rest()) else { return false };
+        let before = self.previous_event(loc).map(|b| b.1);
+        !e.notes.iter().all(|n| before.is_some_and(|b| b.notes.iter().any(|m| m.tie && m.pitch == n.pitch)))
+    }
+    /// Whether a staff is for singing, so that its words go under it and other marks above.
+    pub fn is_sung(&self, staff: StaffId) -> bool {
+        let part = &self.parts[staff.part];
+        let events = || part.staves[staff.staff].measures.iter().flat_map(|m| m.voices.iter().flatten());
+        part.instrument.family == crate::Family::Voice || events().any(|e| !e.lyrics.is_empty())
     }
     /// The last event that the highest note of one is held through by ties. One with an ornament of
     /// its own is not a part of the one before.

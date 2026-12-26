@@ -1,6 +1,7 @@
 //! Editing state and commands, independent of any widget.
 
 use engrave::{Elem, Engraver, Flow, Layout, View, slots};
+use crate::sing::Singing;
 use score::*;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -47,6 +48,8 @@ pub struct Editor {
     pub notice: Option<String>,
     /// Notes just written, moved or selected, as they sound, until someone has listened.
     pub sounded: Option<(Loc, Vec<Pitch>)>,
+    /// Words are being typed.
+    pub singing: Option<Singing>,
     clip: Option<Clip>,
     last: Option<Pitch>,
     engraver: Engraver,
@@ -95,6 +98,7 @@ impl Editor {
             accidental: None,
             notice: None,
             sounded: None,
+            singing: None,
             clip: None,
             last: None,
             engraver: Engraver::default(),
@@ -192,10 +196,12 @@ impl Editor {
     pub fn undo(&mut self) {
         self.doc.undo();
         self.repair();
+        self.sing_again();
     }
     pub fn redo(&mut self) {
         self.doc.redo();
         self.repair();
+        self.sing_again();
     }
 
     /// Runs an edit, then makes sure selection and cursor still mean something.
@@ -743,7 +749,7 @@ impl Editor {
     }
 
     /// Every selected event.
-    fn events(&self) -> Vec<Loc> {
+    pub(crate) fn events(&self) -> Vec<Loc> {
         let s = self.score();
         match self.selection {
             Selection::None | Selection::Direction(_) => vec![],

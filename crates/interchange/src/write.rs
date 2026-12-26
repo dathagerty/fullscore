@@ -445,7 +445,7 @@ struct Edge {
 #[allow(clippy::too_many_arguments)]
 fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: usize, staff: Option<usize>, edge: Edge, x: &mut Xml) {
     if let Some(d) = e.dynamic {
-        x.open("direction placement=\"below\"");
+        x.open(if s.is_sung(loc.staff) { "direction placement=\"above\"" } else { "direction placement=\"below\"" });
         x.open("direction-type");
         x.line(&format!("<dynamics><{}/></dynamics>", d.name()));
         x.close("direction-type");
@@ -561,9 +561,46 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             }
             x.close("notations");
         }
+        for l in e.lyrics.iter().filter(|_| first && !second) {
+            lyric(l, goes_on(s, loc, l.verse), x);
+        }
         x.close("note");
     }
     graces(e, true, &pen, voice, staff, x);
+}
+
+/// Whether a syllable is in the middle of a word begun before it.
+fn goes_on(s: &Score, loc: Loc, verse: u8) -> bool {
+    let mut at = loc;
+    while let Some(before) = s.sung_beside(at, true) {
+        if let Some(l) = s.event(before).and_then(|e| e.syllable(verse)) {
+            return l.follow == Follow::Hyphen;
+        }
+        at = before;
+    }
+    false
+}
+
+fn lyric(l: &Syllable, goes_on: bool, x: &mut Xml) {
+    x.open(&format!("lyric number=\"{}\"", l.verse + 1));
+    for (i, text) in l.text.split(ELISION).enumerate() {
+        if i > 0 {
+            x.line(&format!("<elision>{ELISION}</elision>"));
+        }
+        if i == 0 {
+            x.text("syllabic", match (goes_on, l.follow == Follow::Hyphen) {
+                (false, false) => "single",
+                (false, true) => "begin",
+                (true, true) => "middle",
+                (true, false) => "end",
+            });
+        }
+        x.text("text", text);
+    }
+    if l.follow == Follow::Line {
+        x.line("<extend/>");
+    }
+    x.close("lyric");
 }
 
 /// Most lines written from one chord to another.

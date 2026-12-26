@@ -7,7 +7,8 @@ use std::fmt;
 const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
 /// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing;
-/// 7 added clef changes inside a measure; 8 added notes shorter than a 64th.
+/// 7 added clef changes inside a measure; 8 added lyrics, and notes
+/// shorter than a 64th.
 const VERSION: u32 = 8;
 
 #[derive(Serialize)]
@@ -159,6 +160,12 @@ impl Score {
                             let lone = e.is_rest() && (e.ornament.is_some() || e.arpeggio.is_some() || e.gliss);
                             if lone || signs.into_iter().any(|a| !(-2..=2).contains(&a) || !kit.is_empty()) {
                                 return Err(format!("{name}, measure {}: an impossible ornament", i + 1));
+                            }
+                            let verses = e.lyrics.iter().map(|s| s.verse);
+                            let ordered = verses.clone().zip(verses.clone().skip(1)).all(|(a, b)| a < b);
+                            let empty = e.lyrics.iter().any(|s| s.text.trim().is_empty());
+                            if e.is_rest() && !e.lyrics.is_empty() || !ordered || empty || verses.max().is_some_and(|v| v >= MAX_VERSES) {
+                                return Err(format!("{name}, measure {}: impossible lyrics", i + 1));
                             }
                             len += e.dur.len();
                             // Checked as we go so that sums from a hostile file stay small.
