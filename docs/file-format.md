@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 13,
+  "version": 14,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -42,7 +42,8 @@ and `mix` to a part. Version 11 allows more than two `voices`; it leaves out emp
 have two. Version 12 added
 `chord` to `directions`. Version 13 added `tempos` and
 `turn` to `measures`, `turn` to a staff's measures, `octave`
-to `directions`, and `pages`. Older files are valid version 13 files.
+to `directions`, and `pages`. Version 14 added `pedal` to `directions`. Older
+files are valid version 14 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -166,3 +167,4 @@ fraction of a whole note. Each has one of:
 | `expression` | Words such as `"dolce"`, written in italics below the staff. |
 | `hairpin` | `shape` is `crescendo` or `diminuendo`; `len` is how long it lasts, as a fraction of a whole note, and may cross into later measures. |
 | `octave` | An octave line: `octaves` is how many octaves higher than written its notes sound, one of 1 (8va), -1 (8vb), 2 (15ma) and -2 (15mb); `len` is how long it lasts, as for a hairpin. It covers the notes that start in that time. Their pitches are as they sound, as always. |
+| `pedal` | The pedal is down for as long as `len` says, for every staff of the part. It is written on the last of them. One that starts where another ends is a change of pedal. |

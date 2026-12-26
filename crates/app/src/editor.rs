@@ -250,6 +250,10 @@ impl Editor {
         self.last
     }
 
+    pub fn has_pedal(&self) -> bool {
+        self.instrument(self.cursor).has_pedal()
+    }
+
     /// Whether the cursor is on unpitched percussion.
     pub fn on_kit(&self) -> bool {
         self.instrument(self.cursor).is_kit()
@@ -1209,13 +1213,18 @@ impl Editor {
     /// Puts a hairpin under the selection, or takes away the one that is there. A selected
     /// hairpin changes shape.
     pub fn hairpin(&mut self, shape: Hairpin) {
-        self.line(|len| DirectionKind::Hairpin { shape, len });
+        self.line(|len| DirectionKind::Hairpin { shape, len }, false);
     }
 
     /// Writes the selection so many octaves lower than it sounds, under a line that says so, or
     /// takes that line away. A selected octave line changes.
     pub fn octave_line(&mut self, octaves: i8) {
-        self.line(|len| DirectionKind::Octave { octaves, len });
+        self.line(|len| DirectionKind::Octave { octaves, len }, false);
+    }
+
+    /// Holds the pedal down through the selection, or takes away the mark that is there.
+    pub fn pedal(&mut self) {
+        self.line(|len| DirectionKind::Pedal { len }, true);
     }
 
     /// What the octave line that is selected says, or the one over the first selected note.
@@ -1230,8 +1239,9 @@ impl Editor {
         Some(self.score().octave_on(first.staff, first.measure, first.at)).filter(|o| *o != 0)
     }
 
-    /// Puts a line of some kind at the selection, or takes away the one that is there.
-    fn line(&mut self, kind: impl Fn(Frac) -> DirectionKind) {
+    /// Puts a line of some kind at the selection, or takes away the one that is there. One `for_part`
+    /// goes on the last staff of each part, for all of them.
+    fn line(&mut self, kind: impl Fn(Frac) -> DirectionKind, for_part: bool) {
         if let Selection::Direction(id) = self.selection {
             let Some(old) = self.score().direction(id).map(|d| d.kind.clone()) else { return };
             if let Some(new) = old.len().map(&kind).filter(|k| k.is_like(&old)) {
@@ -1243,8 +1253,19 @@ impl Editor {
             }
             return;
         }
-        let new: Vec<(StaffId, usize, Direction)> = self
-            .stretches()
+        let mut stretches = self.stretches();
+        if for_part {
+            for s in &mut stretches {
+                s.0.staff = self.score().parts[s.0.part].staves.len() - 1;
+            }
+            stretches.sort_by_key(|s| (s.0.part, s.1));
+            stretches.dedup_by(|b, a| {
+                let same = a.0 == b.0;
+                a.2 = if same { a.2.max(b.2) } else { a.2 };
+                same
+            });
+        }
+        let new: Vec<(StaffId, usize, Direction)> = stretches
             .into_iter()
             .map(|(staff, from, to)| {
                 let len = self.score().between(from, to);

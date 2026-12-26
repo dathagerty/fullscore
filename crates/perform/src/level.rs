@@ -89,7 +89,7 @@ impl Marks {
                         out.swells.push((at, at + len.to_f64(), *shape == Hairpin::Crescendo));
                     }
                     DirectionKind::Dynamic(d) => out.set.push((at, *d)),
-                    DirectionKind::Chord(_) | DirectionKind::Octave { .. } => {}
+                    DirectionKind::Chord(_) | DirectionKind::Octave { .. } | DirectionKind::Pedal { .. } => {}
                     DirectionKind::Expression(t) | DirectionKind::Technique(t) => {
                         words.extend(gradual(t).map(|louder| (at, louder)));
                     }

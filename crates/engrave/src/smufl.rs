@@ -154,6 +154,9 @@ pub fn ornament(o: OrnamentKind) -> char {
     }
 }
 /// One wave of the line after a trill, and how far the next is from it.
+/// "Ped."
+pub const PED: char = '\u{E650}';
+
 /// The numeral and letters that start an octave line, in brackets where it goes on from the line before.
 pub fn octave(octaves: i8, again: bool) -> Vec<char> {
     let sign = match octaves {

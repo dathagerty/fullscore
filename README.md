@@ -15,6 +15,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
   pinches instead.
 - Keyboard and on-screen piano entry. Up to four voices per staff, chords, ties, slurs and phrase marks over them, any tuplet, dynamics, articulations.
 - Octave lines (8va, 8vb, 15ma, 15mb), which move notes on the page and never change how they sound.
+- Pedal marks for piano, celesta and vibraphone, heard in playback.
 - Hairpins, playing instructions and expression text over any selection, on every selected staff that plays; tremolos on one
   note or between two.
 - Tempo marks at any note, and *rit.*, *accel.* and the like over any stretch, which playback follows. *A tempo* brings the speed back.

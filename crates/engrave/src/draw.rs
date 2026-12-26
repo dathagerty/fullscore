@@ -2,7 +2,7 @@
 
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::{Flow, Layout, NAME_SIZE, System, Unit};
-use crate::marks::{DASH, SPEED, Above, HOOK, Mark, Ornate, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height, octave_height};
+use crate::marks::{DASH, NOTCH, PEDAL, PedalEnd, PedalStart, SPEED, Above, HOOK, Mark, Ornate, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height, octave_height};
 use crate::measure::{Beam, CHORD, CLEF_CHANGE, Chord, SUNG, Spread, StaffEng, self};
 use crate::scene::{Elem, MUSIC, Pt, Rect, Scene, Shape, pt};
 use crate::smufl::*;
@@ -170,6 +170,28 @@ impl Layout {
                     }
                     if *ends && count > 0.0 {
                         out.line(pt(m.x1, line), pt(m.x1, line + 0.9 * toward), HAIRPIN);
+                    }
+                }
+                Sign::Pedal(from, to) => {
+                    let mut x = m.x0;
+                    match from {
+                        PedalStart::Sign => {
+                            out.music(PED, x, y, PEDAL, None);
+                            x += music_bounds(PED).max.x * PEDAL + 0.3;
+                        }
+                        // The far half of a notch.
+                        PedalStart::Changed => {
+                            out.line(pt(x, y - 1.0), pt(x + NOTCH, y), HAIRPIN);
+                            x += NOTCH;
+                        }
+                        PedalStart::Again => {}
+                    }
+                    let end = if *to == PedalEnd::Changed { (m.x1 - NOTCH).max(x) } else { m.x1 };
+                    out.line(pt(x, y), pt(end, y), HAIRPIN);
+                    match to {
+                        PedalEnd::Up => out.line(pt(end, y), pt(end, y - 1.0), HAIRPIN),
+                        PedalEnd::Changed => out.line(pt(end, y), pt(m.x1, y - 1.0), HAIRPIN),
+                        PedalEnd::On => {}
                     }
                 }
                 Sign::Hairpin(a, b) => {

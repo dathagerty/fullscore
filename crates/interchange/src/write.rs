@@ -98,7 +98,7 @@ pub fn to_musicxml(s: &Score) -> String {
     x.out
 }
 
-/// A hairpin or octave line.
+/// A hairpin, octave line or pedal.
 struct Hair {
     staff: StaffId,
     from: (usize, Frac),
@@ -129,6 +129,7 @@ fn staff_marks(s: &Score, id: StaffId, m: usize, lines: &[Hair]) -> Vec<(Frac, &
     for h in lines.iter().filter(|h| h.staff == id && h.to.0 == m) {
         out.push(match h.kind {
             DirectionKind::Octave { octaves, .. } => (h.to.1, side(octaves), format!("<octave-shift type=\"stop\" size=\"{}\" number=\"{number}\"/>", size(octaves))),
+            DirectionKind::Pedal { .. } => (h.to.1, "below", "<pedal type=\"stop\" line=\"yes\" sign=\"yes\"/>".into()),
             _ => (h.to.1, "below", format!("<wedge type=\"stop\" number=\"{number}\"/>")),
         });
     }
@@ -139,6 +140,7 @@ fn staff_marks(s: &Score, id: StaffId, m: usize, lines: &[Hair]) -> Vec<(Frac, &
                 let way = if octaves > 0 { "down" } else { "up" };
                 (h.from.1, side(octaves), format!("<octave-shift type=\"{way}\" size=\"{}\" number=\"{number}\"/>", size(octaves)))
             }
+            DirectionKind::Pedal { .. } => (h.from.1, "below", "<pedal type=\"start\" line=\"yes\" sign=\"yes\"/>".into()),
             DirectionKind::Hairpin { shape: Hairpin::Crescendo, .. } => (h.from.1, "below", format!("<wedge type=\"crescendo\" number=\"{number}\"/>")),
             _ => (h.from.1, "below", format!("<wedge type=\"diminuendo\" number=\"{number}\"/>")),
         });
@@ -151,7 +153,7 @@ fn staff_marks(s: &Score, id: StaffId, m: usize, lines: &[Hair]) -> Vec<(Frac, &
                 out.push((d.at, "below", format!("<words font-style=\"italic\">{}</words>", escape(t))));
             }
             DirectionKind::Chord(h) => out.push((d.at, "", harmony(&h.transpose(s.written_key(id.part, m, false).1)))),
-            DirectionKind::Hairpin { .. } | DirectionKind::Octave { .. } => {}
+            DirectionKind::Hairpin { .. } | DirectionKind::Octave { .. } | DirectionKind::Pedal { .. } => {}
         }
     }
     out.sort_by_key(|d| d.0);

@@ -180,6 +180,13 @@ const ROWS: &[Row] = {
     ]
 };
 
+impl Instrument {
+    /// Whether it has a pedal that lets notes ring on.
+    pub fn has_pedal(&self) -> bool {
+        ["piano", "electric-piano", "celesta", "vibraphone", "tubular-bells"].contains(&&self.id[..])
+    }
+}
+
 /// Every instrument the app knows, in score order.
 pub fn catalog() -> impl Iterator<Item = Instrument> {
     let pitched = |r: &Row| {

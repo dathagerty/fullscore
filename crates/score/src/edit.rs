@@ -657,7 +657,7 @@ impl Tx<'_> {
         self.apply(Op::Directions { staff, measure, directions });
     }
 
-    /// Adds a mark to a staff. A hairpin or octave line takes the place of any it would overlap, and a
+    /// Adds a mark to a staff. A line takes the place of any of its kind it would overlap, and a
     /// dynamic or chord symbol that of another at the same moment.
     pub fn add_direction(&mut self, staff: StaffId, measure: usize, d: Direction) {
         for id in self.score.lines_during(staff, (measure, d.at), &d.kind).into_iter().rev() {

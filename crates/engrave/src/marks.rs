@@ -6,7 +6,7 @@ use crate::font::{Face, music_bounds, text_width};
 use crate::layout::Unit;
 use crate::measure::{CHORD, Chord, SUNG, goes_up};
 use crate::scene::{Pt, pt};
-use crate::smufl::{self, CODA, HEAD, SEGNO, SMALL, WAVE_STEP, barline};
+use crate::smufl::{self, CODA, HEAD, PED, SEGNO, SMALL, WAVE_STEP, barline};
 use score::*;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -27,6 +27,8 @@ pub enum Sign {
     /// How many octaves higher to play, whether that was said on the line before, and whether it
     /// ends here.
     Octave { octaves: i8, again: bool, ends: bool },
+    /// How a stretch of pedal starts and ends.
+    Pedal(PedalStart, PedalEnd),
     Ornament(Ornate),
     Breath,
     /// Words sung to the note at a place, in a verse.
@@ -34,6 +36,28 @@ pub enum Sign {
     /// The line after a word that is held.
     Rule,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PedalStart {
+    Sign,
+    /// Down again after a change.
+    Changed,
+    /// On from the system before.
+    Again,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PedalEnd {
+    Up,
+    /// Up for a moment.
+    Changed,
+    /// On into the next system.
+    On,
+}
+
+/// The size of the sign for the pedal, and half the width of the notch for a change.
+pub const PEDAL: f32 = 0.8;
+pub const NOTCH: f32 = 0.6;
 
 /// An ornament as drawn. Without a glyph it goes on from the system before.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -82,6 +106,8 @@ impl Mark {
     pub fn top(&self) -> f32 {
         match self.sign {
             Sign::Octave { octaves, .. } => self.y - octave_height(octaves),
+            Sign::Pedal(PedalStart::Sign, _) => self.y + music_bounds(PED).min.y * PEDAL,
+            Sign::Pedal(..) => self.y - 1.0,
             Sign::Ornament(o) => self.y - o.reach().0,
             Sign::Breath => self.y - 1.0,
             Sign::Rule => self.y,
@@ -91,7 +117,7 @@ impl Mark {
     }
     pub fn bottom(&self) -> f32 {
         match self.sign {
-            Sign::Octave { .. } => self.y + 0.1,
+            Sign::Octave { .. } | Sign::Pedal(..) => self.y + 0.1,
             Sign::Ornament(o) => self.y + o.reach().1,
             Sign::Breath => self.y,
             _ => self.y + 0.6,
@@ -243,6 +269,33 @@ fn shifts(score: &Score, staves: &[StaffId]) -> Vec<Shift> {
     out
 }
 
+/// A pedal held down, on a visible staff.
+struct Press {
+    from: (usize, Frac),
+    to: (usize, Frac),
+    /// Whether it starts, and ends, with a change.
+    changes: (bool, bool),
+    id: DirectionId,
+}
+
+fn presses(score: &Score, staves: &[StaffId]) -> Vec<Press> {
+    let mut out: Vec<Press> = Vec::new();
+    for &staff in staves {
+        let first = out.len();
+        for measure in 0..score.measures.len() {
+            for (index, d) in score.staff_measure(staff, measure).directions.iter().enumerate() {
+                if let DirectionKind::Pedal { len } = d.kind {
+                    let from = (measure, d.at);
+                    let last = out.get_mut(first..).and_then(|o| o.last_mut());
+                    let changed = last.filter(|p| score.between(p.to, from).is_zero()).map(|p| p.changes.1 = true).is_some();
+                    out.push(Press { from, to: score.later(from, len), changes: (changed, false), id: DirectionId { staff, measure, index } });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// What joins two syllables of a verse, or holds one: from its note to that of the next, or the last
 /// it is held through.
 pub struct Join {
@@ -299,6 +352,7 @@ fn joins(score: &Score, staff: StaffId, out: &mut Vec<Join>) {
 pub struct Spans {
     pub pins: Vec<Pin>,
     shifts: Vec<Shift>,
+    presses: Vec<Press>,
     arcs: Vec<Arc>,
     joins: Vec<Join>,
     /// Staves with words under them and all other marks above.
@@ -317,7 +371,7 @@ impl Spans {
                 arcs.extend(slurs.map(|(from, to)| Arc { staff, voice, phrase, from, to }));
             }
         }
-        Spans { pins: hairpins(score, staves), shifts: shifts(score, staves), arcs, joins: all, sung }
+        Spans { pins: hairpins(score, staves), shifts: shifts(score, staves), presses: presses(score, staves), arcs, joins: all, sung }
     }
 }
 
@@ -360,6 +414,7 @@ impl Line<'_> {
             self.loudness(row, &xs, around, (&spans.pins, sung), &mut out.marks);
             let louds = out.marks.split_off(first_mark);
             self.above(row, &xs, around, &louds, &mut out.marks);
+            self.pedals(row, &xs, &spans.presses, around, &louds, &mut out.marks);
             out.marks.extend(louds);
 
             for s in slurs {
@@ -643,6 +698,38 @@ impl Line<'_> {
             let m = Mark { row, x0, x1, y: 0.0, sign, id: Some(s.id) };
             out.push(self.beside(m, xs, Around { slurs, ornaments: out }, 0.6, s.octaves < 0));
         }
+    }
+
+    /// Pedals under the staff and all its other marks, all of a system on one line.
+    fn pedals(&self, row: usize, xs: &[Vec<f32>], presses: &[Press], around: Around, louds: &[Mark], out: &mut Vec<Mark>) {
+        let (first, last) = (&self.units[0], &self.units[self.units.len() - 1]);
+        let (start, end) = ((first.measure, Frac::ZERO), (last.measure + last.eng.span, Frac::ZERO));
+        let begin = out.len();
+        let mut y = 7.0f32;
+        for p in presses.iter().filter(|p| p.id.staff == self.staves[row] && p.from < end && p.to > start) {
+            let last_bar = self.x[self.x.len() - 1];
+            let on = p.to >= end || p.changes.1 && self.score.between(p.to, end).is_zero();
+            let (from, x0) = match p.changes.0 {
+                _ if p.from < start => (PedalStart::Again, self.x[0] + first.eng.lead - 0.6),
+                false => (PedalStart::Sign, self.x_of(p.from, xs).unwrap_or(self.x[0]) - 0.3),
+                // With nothing before it on this system there is no notch to go on from.
+                true if p.from == start => (PedalStart::Sign, self.x_of(p.from, xs).unwrap_or(self.x[0]) - 0.3),
+                true => (PedalStart::Changed, self.x_of(p.from, xs).unwrap_or(self.x[0]) + HEAD / 2.0),
+            };
+            let (to, x1) = match p.changes.1 {
+                _ if on => (PedalEnd::On, last_bar - 0.3),
+                // Where the next note is, not at the barline before it.
+                true => (PedalEnd::Changed, self.x_of(self.score.after_barline(p.to), xs).unwrap_or(last_bar) + HEAD / 2.0),
+                false => (PedalEnd::Up, self.x_of(p.to, xs).unwrap_or(last_bar) - 0.4),
+            };
+            let least = if from == PedalStart::Sign { music_bounds(PED).max.x * PEDAL + 0.8 } else { 1.2 };
+            let m = Mark { row, x0, x1: x1.max(x0 + least), y: 0.0, sign: Sign::Pedal(from, to), id: Some(p.id) };
+            let floor = self.reach(row, (m.x0, m.x1), xs, around).1;
+            let floor = louds.iter().filter(|o| o.overlaps(&m)).fold(floor, |f, o| f.max(o.bottom()));
+            y = y.max(floor + 0.5 + (m.y - m.top()));
+            out.push(m);
+        }
+        out[begin..].iter_mut().for_each(|m| m.y = y);
     }
 
     /// Ornaments and breaths of one voice, over the staff or, for the lower of two voices, under it.

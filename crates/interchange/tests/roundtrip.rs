@@ -1016,3 +1016,17 @@ fn octave_lines_keep_the_notes_that_sound() {
     let again = from_musicxml(xml.as_bytes()).unwrap().score;
     assert_eq!(again.parts[0].staves, i.score.parts[0].staves);
 }
+
+#[test]
+fn pedals_go_down_change_and_come_up() {
+    let pedal = |t: &str| format!("<direction><direction-type><pedal type=\"{t}\" line=\"yes\"/></direction-type></direction>");
+    let one = [note("C", 4, "half", ""), pedal("start"), note("D", 4, "half", "")];
+    let two = [pedal("change"), note("E", 4, "half", ""), pedal("stop"), note("F", 4, "half", "")];
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{}</measure><measure number=\"2\">{}</measure>", one.concat(), two.concat())).as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let half = Frac::new(1, 2);
+    let there = |s: &Score| [0, 1].map(|m| s.parts[0].staves[0].measures[m].directions.clone());
+    let press = |at| vec![Direction { at, kind: DirectionKind::Pedal { len: half } }];
+    assert_eq!(there(&i.score), [press(half), press(Frac::ZERO)]);
+    assert_eq!(there(&back(&i.score).score), there(&i.score));
+}

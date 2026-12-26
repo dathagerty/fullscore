@@ -914,6 +914,10 @@ impl App {
                 }
             });
         }
+        if self.ed.has_pedal() && ui.button("Pedal").on_hover_text("Held down from the first selected note to the end of the last").clicked() {
+            self.ed.pedal();
+            ui.close();
+        }
         let words = self.ed.selected_words().cloned();
         if ui.button(if words.is_some() { "Edit words…" } else { "Your own words…" }).clicked() {
             let (expression, text) = match words {

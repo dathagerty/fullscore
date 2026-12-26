@@ -543,3 +543,22 @@ fn a_change_of_instrument_changes_the_sound() {
     let one = Performance::glimpse(doc.score(), loc(0, 1, f(0, 1)), &["C5".parse().unwrap()]);
     assert_eq!(one.tracks[0].instrument, "piccolo");
 }
+
+#[test]
+fn a_pedal_lets_notes_ring_until_it_is_let_go() {
+    let ends = |id: &str| {
+        let mut doc = blank(&[id], 2);
+        write(&mut doc, 0, &[("C5", "1/4"), ("D5", "1/4"), ("E5", "1/4"), ("F5", "1/4")]);
+        // Down from the second note to the end of the third, on whichever staff is last.
+        let last = StaffId { part: 0, staff: doc.score().parts[0].staves.len() - 1 };
+        let kind = DirectionKind::Pedal { len: f(1, 2) };
+        doc.edit(|t| t.add_direction(last, 0, Direction { at: f(1, 4), kind }));
+        let p = Performance::new(doc.score());
+        let beat = p.notes[1].start;
+        p.notes.iter().map(|n| (n.end / beat * 10.0).round() / 10.0).collect::<Vec<_>>()
+    };
+    let (piano, flute) = (ends("piano"), ends("flute"));
+    assert_eq!(piano[1..3], [3.0, 3.0]);
+    assert_eq!((piano[0], piano[3]), (flute[0], flute[3]));
+    assert!(flute[1] <= 2.0);
+}

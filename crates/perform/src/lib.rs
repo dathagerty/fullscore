@@ -101,11 +101,32 @@ const TURN: f64 = 0.09;
 /// Time between the notes of a spread chord, in seconds, at most.
 const SPREAD: f64 = 0.055;
 
+/// Notes that end this soon after a pedal goes down aren't caught by it, in seconds.
+const LIFT: f64 = 0.05;
+
 /// How long notes heard by themselves are held, in seconds.
 const GLIMPSE: f64 = 0.5;
 
 fn key(instrument: &Instrument, p: Pitch) -> u8 {
     instrument.drum(p).map_or(p.midi().clamp(0, 127) as u8, |d| d.key)
+}
+
+/// When the pedal of a part is down, in seconds, in order.
+fn pedals(score: &Score, clock: &Clock, part: usize) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for staff in &score.parts[part].staves {
+        let mut start = Frac::ZERO;
+        for (info, here) in score.measures.iter().zip(&staff.measures) {
+            for d in &here.directions {
+                if let DirectionKind::Pedal { len } = d.kind {
+                    out.push((seconds_of(clock, start + d.at), seconds_of(clock, start + d.at + len)));
+                }
+            }
+            start += info.len();
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
 }
 
 fn seconds_of(clock: &Clock, at: Frac) -> f64 {
@@ -146,6 +167,17 @@ impl Performance {
                 play(score, &clock, staff, voice, &who, &manners, &level, &mut notes);
             }
             tracks.extend(instruments.iter().map(|i| Track::new(score, staff, i, level.clone())));
+        }
+        let pedals: Vec<Vec<(f64, f64)>> = (0..score.parts.len()).map(|p| pedals(score, &clock, p)).collect();
+        for n in &mut notes {
+            let track = &tracks[n.track];
+            let instruments = score.parts[track.staff.part].instruments();
+            let held = &pedals[track.staff.part];
+            if !held.is_empty() && instruments.iter().any(|i| i.id == track.instrument && i.has_pedal()) {
+                // What is still down when the pedal goes down rings until it is let go.
+                let caught = held.iter().find(|p| n.start < p.1 - LIFT && n.end > p.0 + LIFT && n.end < p.1);
+                n.end = caught.map_or(n.end, |p| p.1);
+            }
         }
         notes.sort_by(|a, b| a.start.total_cmp(&b.start));
         Performance { tracks, notes, clock, order: unfolded.order.clone() }

@@ -340,19 +340,22 @@ pub enum DirectionKind {
     /// Notes that start within `len` are written so many octaves lower than they sound, or higher if
     /// negative.
     Octave { octaves: i8, len: Frac },
+    /// The pedal is held down for `len`, for every staff of the part. Another that starts where this
+    /// ends is a change of pedal.
+    Pedal { len: Frac },
 }
 
 impl DirectionKind {
     /// How long it lasts, if it is a line of some kind.
     pub fn len(&self) -> Option<Frac> {
         match self {
-            DirectionKind::Hairpin { len, .. } | DirectionKind::Octave { len, .. } => Some(*len),
+            DirectionKind::Hairpin { len, .. } | DirectionKind::Octave { len, .. } | DirectionKind::Pedal { len } => Some(*len),
             _ => None,
         }
     }
     pub fn len_mut(&mut self) -> Option<&mut Frac> {
         match self {
-            DirectionKind::Hairpin { len, .. } | DirectionKind::Octave { len, .. } => Some(len),
+            DirectionKind::Hairpin { len, .. } | DirectionKind::Octave { len, .. } | DirectionKind::Pedal { len } => Some(len),
             _ => None,
         }
     }
@@ -372,6 +375,7 @@ impl Direction {
             DirectionKind::Expression(_) => 3,
             DirectionKind::Hairpin { .. } => 4,
             DirectionKind::Octave { .. } => 5,
+            DirectionKind::Pedal { .. } => 6,
         };
         (self.at, kind)
     }
@@ -968,6 +972,10 @@ impl Score {
         let starts = (0..=measure).flat_map(|m| self.measures[m].tempos.iter().map(move |t| (m, t)));
         let ends = starts.filter_map(|(m, t)| if let Pace::Gradual(g) = &t.kind { Some(self.later((m, t.at), g.len)) } else { None });
         ends.filter(|e| e.0 == measure).map(|e| e.1).collect()
+    }
+    /// The same moment, after a barline rather than before it.
+    pub fn after_barline(&self, (m, at): (usize, Frac)) -> (usize, Frac) {
+        if at == self.measures[m].len() && m + 1 < self.measures.len() { (m + 1, Frac::ZERO) } else { (m, at) }
     }
     /// Time from one moment to a later one.
     pub fn between(&self, from: (usize, Frac), to: (usize, Frac)) -> Frac {

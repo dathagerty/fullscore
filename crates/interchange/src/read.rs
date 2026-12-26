@@ -176,6 +176,8 @@ struct Marks {
     wedges: Vec<(String, (usize, Frac, usize, Hairpin))>,
     /// Octave lines, likewise, with how many octaves higher they say to play.
     shifts: Vec<(String, (usize, Frac, usize, i8))>,
+    /// When the pedal last went down, if it hasn't come up.
+    pedal: Option<Moment>,
     /// Dashes after words about the speed, not ended yet: the file's number, and where they start.
     dashes: Vec<(String, Moment)>,
     /// Where the last note under a trill ends, in each voice of a staff.
@@ -645,6 +647,7 @@ impl<'a> Reader<'a> {
         let slurs = self.attach_graces(slurs, &mut bars);
         self.keep_slurs(slurs, &mut bars);
         marks.wedges.iter().for_each(|_| self.lose("hairpins without an end"));
+        marks.pedal.iter().for_each(|_| self.lose("pedal marks without an end"));
         marks.shifts.iter().for_each(|_| self.lose("octave lines without an end (the notes are at true pitch)"));
         self.voices(part, bars, marks.dynamics, score);
         // Words that only say what is shown for every change of instrument.
@@ -1151,7 +1154,23 @@ impl<'a> Reader<'a> {
                         None => self.lose("hairpins without a start"),
                     }
                 }
-                "pedal" if d.attribute("type") == Some("start") => self.lose("pedal marks"),
+                "pedal" => {
+                    let (up, down) = match d.attribute("type") {
+                        Some("start" | "resume" | "change") => (true, true),
+                        Some("stop" | "discontinue") => (true, false),
+                        Some("sostenuto") => {
+                            self.lose("pedal marks other than for the right pedal");
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    if let Some(from) = marks.pedal.take_if(|p| up && *p < (m, moment)) {
+                        self.pedal(from, (m, moment), (part, staves), score);
+                    }
+                    if down {
+                        marks.pedal.get_or_insert((m, moment));
+                    }
+                }
                 "octave-shift" => {
                     let key = d.attribute("number").unwrap_or("1").to_string();
                     let far = if d.attribute("size").is_some_and(|s| s != "8") { 2 } else { 1 };
@@ -1323,6 +1342,15 @@ impl<'a> Reader<'a> {
             // The same one again, written for another voice.
             [id] if score.direction(id).is_some_and(|d| (id.measure, d.at) == from && d.kind == kind) => {}
             _ => self.lose("overlapping octave lines (the notes are at true pitch)"),
+        }
+    }
+
+    /// Pedals are for every staff of a part, and stand under the last.
+    fn pedal(&mut self, from: Moment, to: Moment, (part, staves): (usize, usize), score: &mut Score) {
+        let kind = DirectionKind::Pedal { len: tidy(score.between(from, to)) };
+        let staff = StaffId { part, staff: staves - 1 };
+        if kind.len() > Some(Frac::ZERO) && score.lines_during(staff, from, &kind).is_empty() {
+            self.mark(from, staff, kind, score);
         }
     }
 
