@@ -503,7 +503,6 @@ impl Tx<'_> {
             for n in &mut g.notes {
                 n.dur.tuplet = None;
                 n.notes.retain(|n| n.pitch.is_valid());
-                n.notes.iter_mut().for_each(|n| n.tie = false);
                 sort_notes(&mut n.notes);
                 n.notes.dedup_by_key(|n| n.pitch);
             }
@@ -527,6 +526,23 @@ impl Tx<'_> {
                 }
             }
         })
+    }
+
+    /// Puts an ornament on a grace note, or takes it off.
+    pub fn set_grace_ornament(&mut self, loc: Loc, id: GraceId, o: Option<OrnamentKind>) -> bool {
+        self.set_graces(loc, id.after, |g| {
+            if let Some(g) = g.notes.get_mut(id.index) {
+                g.ornament = o;
+            }
+        })
+    }
+
+    /// Ties a grace note to the same pitch in what comes next, or no longer. Refuses if it isn't there.
+    pub fn toggle_grace_tie(&mut self, loc: Loc, id: GraceId, pitch: Pitch) -> bool {
+        let tied = |s: &Score| s.event(loc).is_some_and(|e| e.grace_tie(id, pitch).is_some());
+        let before = tied(self.score);
+        self.modify(loc, |e| e.notes_at(Some(id), pitch).for_each(|n| n.tie = !before));
+        tied(self.score) != before
     }
 
     /// Changes one pitch of a grace note. Refuses if the grace has the new one already.

@@ -274,8 +274,9 @@ impl Performance {
 /// A grace note with the time it is given, in seconds.
 struct Quick<'a> {
     grace: &'a Grace,
-    /// The event it belongs to.
+    /// The event it belongs to, and which of its graces it is.
     of: usize,
+    id: GraceId,
     start: f64,
     end: f64,
     slurred: bool,
@@ -293,11 +294,16 @@ fn grace_times<'a>(clock: &Clock, line: &[Placed<'a>]) -> (Vec<(f64, f64)>, Vec<
     };
     // Those on the beat: the event, and what they take.
     let mut on_beat: Vec<(usize, f64)> = Vec::new();
-    // Those that are quick, by the event whose end they take.
-    let mut quick: Vec<Vec<(usize, &'a Grace, bool, f64)>> = line.iter().map(|_| Vec::new()).collect();
+    // Those that are quick, by the event whose end they take, as if each began at nothing.
+    let mut quick: Vec<Vec<Quick>> = line.iter().map(|_| Vec::new()).collect();
     let mut out = Vec::new();
     for (i, p) in line.iter().enumerate() {
-        let short = |g: &'a Graces| g.notes.iter().map(move |n| (i, n, g.slur, written(n, i).min(GRACE)));
+        let short = |after: bool| {
+            let g = p.e.graces(after);
+            g.notes.iter().enumerate().map(move |(index, n)| {
+                Quick { grace: n, of: i, id: GraceId { after, index }, start: 0.0, end: written(n, i).min(GRACE), slurred: g.slur }
+            })
+        };
         let before = &p.e.before;
         let leaning = before.notes.len() == 1 && !before.slash;
         let silence = times[i].0 - if i > 0 { times[i - 1].1 } else { 0.0 };
@@ -305,20 +311,21 @@ fn grace_times<'a>(clock: &Clock, line: &[Placed<'a>]) -> (Vec<(f64, f64)>, Vec<
             on_beat.push((i, written(&before.notes[0], i)));
         } else if silence > 1e-6 {
             // An empty measure is before it.
-            let wanted: f64 = short(before).map(|s| s.3).sum();
+            let wanted: f64 = short(false).map(|q| q.end).sum();
             let scale = (silence / wanted.max(1e-9)).min(1.0);
             let mut start = times[i].0 - wanted * scale;
-            for (of, grace, slurred, len) in short(before) {
-                out.push(Quick { grace, of, start, end: start + len * scale, slurred });
-                start += len * scale;
+            for q in short(false) {
+                let end = start + q.end * scale;
+                out.push(Quick { start, end, ..q });
+                start = end;
             }
         } else if i > 0 {
-            quick[i - 1].extend(short(before));
+            quick[i - 1].extend(short(false));
         } else if !before.notes.is_empty() {
             // With nothing before it, it can only fall on the beat.
-            on_beat.push((i, short(before).map(|s| s.3).sum()));
+            on_beat.push((i, short(false).map(|q| q.end).sum()));
         }
-        quick[i].extend(short(&p.e.after));
+        quick[i].extend(short(true));
     }
     for (i, wanted) in on_beat {
         let g = &line[i].e.before;
@@ -327,18 +334,18 @@ fn grace_times<'a>(clock: &Clock, line: &[Placed<'a>]) -> (Vec<(f64, f64)>, Vec<
         let start = times[i].0;
         out.extend(g.notes.iter().enumerate().map(|(n, grace)| {
             let start = start + each * n as f64;
-            Quick { grace, of: i, start, end: start + each, slurred: g.slur }
+            Quick { grace, of: i, id: GraceId { after: false, index: n }, start, end: start + each, slurred: g.slur }
         }));
         times[i].0 += wanted;
     }
     for (i, list) in quick.into_iter().enumerate() {
-        let wanted: f64 = list.iter().map(|q| q.3).sum();
+        let wanted: f64 = list.iter().map(|q| q.end).sum();
         let scale = ((times[i].1 - times[i].0) / 2.0 / wanted.max(1e-9)).min(1.0);
         let mut start = times[i].1 - wanted * scale;
         times[i].1 = start;
-        for (of, grace, slurred, len) in list {
-            let end = start + len * scale;
-            out.push(Quick { grace, of, start, end, slurred });
+        for q in list {
+            let end = start + q.end * scale;
+            out.push(Quick { start, end, ..q });
             start = end;
         }
     }
@@ -367,7 +374,22 @@ fn play<'a>(
     let ends = |p: &Placed| p.at + p.e.dur.len();
     let slurred = slurred(&line);
     let (times, graces) = grace_times(clock, &line);
-    for q in graces {
+    // Whether a grace is held into what comes next, and since when a note has been sounding that was
+    // held into from graces.
+    let held_on = |q: &Quick, p: Pitch| {
+        let e = line[q.of].e;
+        match e.grace_tie(q.id, p) {
+            Some(Some(next)) => e.grace(next).is_some_and(|g| g.ornament.is_none() || g.pitches().last() != Some(p)),
+            Some(None) => plain(e) && !anew(e, p),
+            None => false,
+        }
+    };
+    let since = |of: usize, id: Option<GraceId>, p: Pitch| {
+        let mut before = graces.iter().filter(|q| q.of == of && id.map_or(!q.id.after, |id| q.id.after == id.after && q.id < id)).collect::<Vec<_>>();
+        before.sort_by_key(|q| q.id);
+        before.into_iter().rev().take_while(|q| held_on(q, p)).last().map(|q| q.start)
+    };
+    for q in &graces {
         let p = &line[q.of];
         let (track, instrument) = who(p.place.measure);
         // As loud as the note it belongs to, though that may be a moment later.
@@ -381,7 +403,18 @@ fn play<'a>(
             (accent + self::accent(&e), q.start + held_for(q.end - q.start, &e, tied_on, false))
         };
         let (manner, colour) = (manners.at(p.at, instrument.family), manners.colour(p.at, instrument.family));
-        out.extend(q.grace.pitches().map(|x| Note { track, key: key(instrument, x), start: q.start, end, accent, manner, colour }));
+        for x in q.grace.pitches().filter(|x| !held_on(q, *x)) {
+            let mut note = |key, start, end| out.push(Note { track, key, start, end, accent, manner, colour });
+            if let Some(kind) = q.grace.ornament.filter(|_| q.grace.pitches().last() == Some(x)) {
+                let main = key(instrument, x);
+                let near = |above| score.grace_neighbour(p.place, q.id, above).map_or(main, |n| key(instrument, n));
+                for (key, from, to) in ornament(kind, main, near, instrument.is_kit() || instrument.id == "timpani", q.end - q.start, end - q.start) {
+                    note(key, q.start + from, q.start + to);
+                }
+                continue;
+            }
+            note(key(instrument, x), since(q.of, Some(q.id), x).unwrap_or(q.start), end);
+        }
     }
     for (i, p) in line.iter().enumerate() {
         let e = p.e;
@@ -425,7 +458,7 @@ fn play<'a>(
                 held = same;
                 last += 1;
             }
-            let t0 = times[i].0;
+            let t0 = since(i, None, n.pitch).unwrap_or(times[i].0);
             let full = times[last].1 - t0;
             let len = held_for(full, line[last].e, slurred[last], manners.short(p.at));
             let mut note = |key: u8, from: f64, to: f64| {

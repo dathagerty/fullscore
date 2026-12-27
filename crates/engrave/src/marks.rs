@@ -925,6 +925,14 @@ impl Line<'_> {
             };
             for c in chords.iter().filter(mine).filter(|c| !c.heads.is_empty()) {
                 let loc = c.loc(unit.measure);
+                for (g, o) in c.graces.iter().filter_map(|g| Some((g, g.ornament?))) {
+                    let glyph = smufl::ornament(o.kind);
+                    // Clear of the stroke through its stem.
+                    let struck = g.grace.is_some_and(|id| id.index == 0 && c.slashed[usize::from(id.after)]);
+                    let width = music_bounds(glyph).max.x;
+                    let x0 = self.x[u] + xs[u][g.col] + g.dx + g.heads[0].dx + (HEAD * g.scale - width) / 2.0;
+                    put(x0, x0 + width, Sign::Ornament(Ornate { glyph: Some(glyph), above: None, below: None, line: false }), if struck { 0.8 } else { 0.3 }, under);
+                }
                 if let Some(a) = c.after.filter(|a| *a != Articulation::Caesura) {
                     let x = end_of(loc) - 0.5;
                     put(x, x + 0.6, Sign::Stop(a), 0.4, false);

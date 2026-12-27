@@ -1469,9 +1469,10 @@ impl App {
     fn ornament_menu(&mut self, ui: &mut Ui) {
         ui.set_max_width(TOUCH * 5.0 + 40.0);
         let now = self.ed.selected_ornament();
+        let shown = self.ed.ornament_shown();
         ui.horizontal(|ui| {
             for kind in OrnamentKind::ALL {
-                let on = now.is_some_and(|o| o.kind == kind);
+                let on = shown == Some(kind);
                 let em = if matches!(kind, OrnamentKind::ShortTrill | OrnamentKind::Mordent) { 34.0 } else { 42.0 };
                 if self.glyph(ui, engrave::ornament_glyph(kind), em, on, true, kind.name()).clicked() {
                     self.ed.ornament(kind);

@@ -50,7 +50,7 @@ notes, `leaps` to events, the last seven `artics`, and `remind` to `style`.
 Version 18 added `set` to events and `way` to `leaps`. Version 19 added `slur_bend` and `phrase_bend` to `set`, `bend` to `leaps`, `moved` to `measures`,
 and `room` to staves and their measures. Version 20 added `finger` and `string` to notes. Version 21 added `cross` to `set`, and
 `artics` and whole notes to grace notes. Version 22 added `fermata` to measures.
-Version 23 added `fermata` to a staff's measures. Version 24 added `shares` to a part. Version 25 added `head` to notes, and the head `slash`. Version 26 added `words` to hairpins. Version 27 added `divided` to a staff's measures, and staves beyond those of the instrument. Older files are valid version 27 files.
+Version 23 added `fermata` to a staff's measures. Version 24 added `shares` to a part. Version 25 added `head` to notes, and the head `slash`. Version 26 added `words` to hairpins. Version 27 added `divided` to a staff's measures, and staves beyond those of the instrument, and `tie` and `ornament` to grace notes. Older files are valid version 27 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -201,7 +201,7 @@ Grace notes take no time in the measure. `before` and `after` each have:
 
 | Field | Meaning |
 | --- | --- |
-| `notes` | The grace notes in order, at most 64. Each has a `dur`, which says how it is written and may have dots but no tuplet, and its `pitches`, lowest first, such as `{ "dur": "1/8", "pitches": ["D5"] }`. In place of a pitch there may be a whole note, as in `notes` but without a `tie`, such as `{ "pitch": "D5", "reminder": "bracketed" }`. It may have `artics`, as a chord does, except for fermatas, breaths and caesuras. |
+| `notes` | The grace notes in order, at most 64. Each has a `dur`, which says how it is written and may have dots but no tuplet, and its `pitches`, lowest first, such as `{ "dur": "1/8", "pitches": ["D5"] }`. In place of a pitch there may be a whole note, as in `notes`, such as `{ "pitch": "D5", "tie": true }`. A tie leads to the same pitch in the next grace note, or from the last one `before` to the note itself; any other means nothing. It may have `artics`, as a chord does, except for fermatas, breaths and caesuras, and an `ornament`, which is only its `kind`, such as `"trill"`. |
 | `slash` | There is a stroke through the first stem. |
 | `slur` | They are slurred to the note. |
 

@@ -201,6 +201,7 @@ impl Tx<'_> {
                 if events.iter().all(|e| e.is_rest() && e.dynamic.is_none()) {
                     events.clear();
                 }
+                events.iter_mut().for_each(|e| { e.drop_loose_graces_ties(); });
                 let instrument = self.score.parts[staff.part].at(measure);
                 if instrument.is_kit() {
                     instrument.fit(&mut events);

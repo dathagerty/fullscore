@@ -863,7 +863,7 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cu
         for (id, g) in e.all_graces() {
             // Stems go up, except in a lower voice.
             let up = Some(!both || settled.unwrap_or(true));
-            let one = Event { artics: g.artics.clone(), ..Event::chord(g.dur, g.notes.clone()) };
+            let one = Event { artics: g.artics.clone(), ornament: g.ornament.map(Ornament::new), ..Event::chord(g.dur, g.notes.clone()) };
             let mut small = chord(&one, place, &r, ([false; VOICES], false), up, &show(Side::Grace(id)));
             small.shrink(smufl::GRACE);
             small.marks.clear();
@@ -951,7 +951,8 @@ fn place_beside(chords: &mut [Chord], clefs: &mut [SmallClef]) {
                 (0..c.graces.len()).filter(|i| c.graces[*i].grace.is_some_and(|g| g.after == after)).collect();
             for i in mine.iter().rev() {
                 let g = &mut c.graces[*i];
-                x -= g.right + GAP;
+                // Room for a tie to be seen.
+                x -= g.right + if g.heads.iter().any(|h| h.tie) { GAP + 0.6 } else { GAP };
                 g.dx = x;
                 x -= g.left;
             }

@@ -691,7 +691,8 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
     } else {
         loc.measure.checked_sub(1).and_then(|m| s.voice(loc.staff, m, loc.voice).last())
     };
-    let tied_in = |p: Pitch| before.is_some_and(|b| b.notes.iter().any(|n| n.tie && n.pitch == p));
+    let small = e.before.notes.len().checked_sub(1).map(|index| GraceId { after: false, index });
+    let tied_in = |p: Pitch| before.is_some_and(|b| b.notes.iter().any(|n| n.tie && n.pitch == p)) || small.is_some_and(|id| e.grace_tie(id, p).is_some());
     // Each note with its place in its chord, and which side of a two-note tremolo it is on.
     let pair = !e.alternate.is_empty();
     let len = if pair { len / 2 } else { len };
@@ -878,13 +879,7 @@ fn ornament(e: &Event, starts: bool, stops: bool, number: usize, to_written: Int
     let mut out = String::from("<ornaments>");
     let own = e.ornament.filter(|_| starts);
     if let Some(o) = own {
-        out += match o.kind {
-            OrnamentKind::Trill => "<trill-mark/>",
-            OrnamentKind::ShortTrill => "<inverted-mordent/>",
-            OrnamentKind::Mordent => "<mordent/>",
-            OrnamentKind::Turn => "<turn/>",
-            OrnamentKind::InvertedTurn => "<inverted-turn/>",
-        };
+        out += ornament_sign(o.kind);
         for (above, step, side) in [(true, 1, "above"), (false, -1, "below")] {
             let Some((alter, top)) = o.alter(above).zip(e.top()) else { continue };
             let near = Pitch::from_diatonic(top.diatonic() + step, alter).transpose(to_written);
@@ -899,6 +894,16 @@ fn ornament(e: &Event, starts: bool, stops: bool, number: usize, to_written: Int
         out += &format!("<wavy-line type=\"stop\" number=\"{number}\"/>");
     }
     out + "</ornaments>"
+}
+
+fn ornament_sign(kind: OrnamentKind) -> &'static str {
+    match kind {
+        OrnamentKind::Trill => "<trill-mark/>",
+        OrnamentKind::ShortTrill => "<inverted-mordent/>",
+        OrnamentKind::Mordent => "<mordent/>",
+        OrnamentKind::Turn => "<turn/>",
+        OrnamentKind::InvertedTurn => "<inverted-turn/>",
+    }
 }
 
 fn kind(b: Base) -> &'static str {
@@ -994,6 +999,10 @@ fn graces(e: &Event, after: bool, pen: &Pen, voice: usize, staff: Option<usize>,
                 x.line("<chord/>");
             }
             pen.pitch(*p, x);
+            let id = GraceId { after, index: i };
+            let before = i.checked_sub(1).map(|index| GraceId { index, ..id });
+            let ties = [before.is_some_and(|b| e.grace_tie(b, *p).is_some()).then_some("stop"), e.grace_tie(id, *p).map(|_| "start")];
+            ties.iter().flatten().for_each(|t| x.line(&format!("<tie type=\"{t}\"/>")));
             pen.sound(*p, x);
             x.text("voice", voice);
             x.text("type", kind(g.dur.base));
@@ -1005,11 +1014,16 @@ fn graces(e: &Event, after: bool, pen: &Pen, voice: usize, staff: Option<usize>,
             let far = if after { i + 1 == all.notes.len() } else { i == 0 };
             let slurred = all.slur && far && n == 0;
             let marked = n == 0 && !g.artics.is_empty();
-            if slurred || marked || note.finger.is_some() || note.string.is_some() {
+            let ornament = g.ornament.filter(|_| n == 0);
+            if slurred || marked || ornament.is_some() || ties != [None; 2] || note.finger.is_some() || note.string.is_some() {
                 x.open("notations");
+                ties.iter().flatten().for_each(|t| x.line(&format!("<tied type=\"{t}\"/>")));
                 if slurred {
                     let end = if after { "stop" } else { "start" };
                     x.line(&format!("<slur type=\"{end}\" number=\"{}\"/>", voice_slur((voice - 1) % VOICES)));
+                }
+                if let Some(o) = ornament {
+                    x.line(&format!("<ornaments>{}</ornaments>", ornament_sign(o)));
                 }
                 fingering(note, x);
                 if marked {

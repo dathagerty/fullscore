@@ -468,6 +468,20 @@ impl Layout {
                 arc((from + 0.05, to - 0.05), (y + h.pos as f32 / 2.0, end), over, elem, out);
             }
         }
+        for c in &staff.chords {
+            let at = |g: &Chord| s.x[u] + xs[g.col] + g.dx;
+            for (i, g) in c.graces.iter().enumerate() {
+                let side = |g: &Chord| g.grace.map(|id| id.after);
+                let next = c.graces.get(i + 1).filter(|n| side(n) == side(g)).map(|n| (n, at(n))).or_else(|| (side(g) == Some(false)).then_some((c, s.x[u] + xs[c.col])));
+                for h in g.heads.iter().filter(|h| h.tie) {
+                    let Some((x, (dx, pos))) = next.and_then(|(n, x)| Some((x, head_at(n, h.pitch)?))) else { continue };
+                    let dots = g.dots.iter().map(|d| d.0 + 0.3).fold(0.0, f32::max);
+                    let from = at(g) + (h.dx + music_bounds(h.glyph).max.x * g.scale).max(dots);
+                    let elem = Some(Elem { loc: g.loc(s.units[u].measure), grace: g.grace, pitch: Some(h.pitch) });
+                    arc((from, x + dx - 0.05), (y + h.pos as f32 / 2.0, y + pos as f32 / 2.0), !g.up, elem, out);
+                }
+            }
+        }
         if u == 0 {
             for (pos, over) in &staff.tied_in {
                 let to = s.x[0] + eng.lead;

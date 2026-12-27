@@ -44,7 +44,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Transposing a passage or the whole score by any interval, key signatures and chord symbols included, and respelling notes.
 - Pickups, and measures divided by a repeat, numbered as in print. *Go to* finds a measure, rehearsal mark or tempo.
 - Clef changes at any note, not only at barlines.
-- Grace notes before and after a note, singly, in groups or in chords, with or without a stroke and a slur, with articulations, fingerings and reminder accidentals of their own.
+- Grace notes before and after a note, singly, in groups or in chords, with or without a stroke and a slur, with articulations, ornaments, fingerings and reminder accidentals of their own, and tied to each other or to the note.
 - Over 80 instruments, and ready-made ensembles from string quartet to brass band and large orchestra. Add, remove, reorder and
   rename players, and save the result as an ensemble of your own to start other scores with.
 - Percussion without pitch: instruments on one line, or a whole section or drum set on five, with noteheads to tell sounds

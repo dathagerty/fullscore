@@ -778,17 +778,20 @@ pub struct Graces {
 pub struct Grace {
     /// Only how it is written. Never in a tuplet.
     pub dur: Dur,
-    /// Lowest first, and never tied.
+    /// Lowest first. A tie leads to the same pitch in the next of them, or in the note they are before.
     #[serde(rename = "pitches", with = "bare")]
     pub notes: Vec<Note>,
     /// Never one that is about how a note ends, nor a fermata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artics: Vec<Articulation>,
+    /// The notes beside its highest are those of the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ornament: Option<OrnamentKind>,
 }
 
 impl Grace {
     pub fn new(dur: Dur, pitches: impl IntoIterator<Item = Pitch>) -> Self {
-        Grace { dur, notes: pitches.into_iter().map(Note::new).collect(), artics: vec![] }
+        Grace { dur, notes: pitches.into_iter().map(Note::new).collect(), artics: vec![], ornament: None }
     }
     pub fn pitches(&self) -> impl Iterator<Item = Pitch> {
         self.notes.iter().map(|n| n.pitch)
@@ -1067,6 +1070,23 @@ impl Event {
     }
     pub fn grace(&self, id: GraceId) -> Option<&Grace> {
         self.graces(id.after).notes.get(id.index)
+    }
+    /// Whether a note of a grace is tied, and where to: the next grace, or `None` for the note itself.
+    pub fn grace_tie(&self, id: GraceId, pitch: Pitch) -> Option<Option<GraceId>> {
+        self.grace(id)?.notes.iter().find(|n| n.tie && n.pitch == pitch)?;
+        let next = GraceId { index: id.index + 1, ..id };
+        match self.grace(next) {
+            Some(g) => g.pitches().any(|p| p == pitch).then_some(Some(next)),
+            None => (!id.after && self.notes.iter().any(|n| n.pitch == pitch)).then_some(None),
+        }
+    }
+    /// Takes off ties of graces that lead nowhere. Returns how many.
+    pub fn drop_loose_graces_ties(&mut self) -> usize {
+        let tied = |(id, g): (GraceId, &Grace)| g.notes.iter().filter(|n| n.tie).map(move |n| (id, n.pitch)).collect::<Vec<_>>();
+        let all: Vec<(GraceId, Pitch)> = self.all_graces().flat_map(tied).collect();
+        let loose: Vec<_> = all.into_iter().filter(|(id, p)| self.grace_tie(*id, *p).is_none()).collect();
+        loose.iter().for_each(|(id, p)| self.notes_at(Some(*id), *p).for_each(|n| n.tie = false));
+        loose.len()
     }
     /// Every grace note, in the order they are played.
     pub fn all_graces(&self) -> impl Iterator<Item = (GraceId, &Grace)> {
@@ -1431,6 +1451,13 @@ impl Score {
         let top = self.event(loc)?.top()?.transpose(to_written);
         let d = top.diatonic() + if above { 1 } else { -1 };
         Some(Pitch::from_diatonic(d, self.implied_alter(loc, None, d, true)).transpose(to_written.inverse()))
+    }
+    /// The sounding note a step above or below the highest of a grace, as an ornament on it has it.
+    pub fn grace_neighbour(&self, loc: Loc, id: GraceId, above: bool) -> Option<Pitch> {
+        let (_, to_written) = self.written_key(loc.staff.part, loc.measure, true);
+        let top = self.event(loc)?.grace(id)?.pitches().last()?.transpose(to_written);
+        let d = top.diatonic() + if above { 1 } else { -1 };
+        Some(Pitch::from_diatonic(d, self.implied_alter(loc, Some(id), d, true)).transpose(to_written.inverse()))
     }
     pub fn direction(&self, id: DirectionId) -> Option<&Direction> {
         let staff = self.parts.get(id.staff.part)?.staves.get(id.staff.staff)?;

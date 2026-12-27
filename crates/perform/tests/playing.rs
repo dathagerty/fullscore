@@ -770,3 +770,23 @@ fn both_halves_of_a_divided_section_play_as_they_were_told_before() {
     let soft = p.tracks[p.notes[0].track].level.at(0.0);
     assert!(p.notes.iter().all(|n| p.tracks[n.track].level.at(n.start) == soft));
 }
+
+#[test]
+fn a_grace_note_tied_to_its_note_is_heard_once_and_one_with_a_trill_shakes() {
+    let mut doc = blank(&["flute"], 2);
+    write(&mut doc, 0, &[("C5", "1/2"), ("E5", "1/2")]);
+    let at = loc(0, 0, f(1, 2));
+    let small = |s: &str| Grace::new(Dur::new(Base::N16), [s.parse().unwrap()]);
+    doc.edit(|t| t.set_graces(at, false, |g| g.notes = vec![small("D5"), small("E5")]));
+    let apart = Performance::new(doc.score());
+    assert_eq!(apart.notes.iter().map(|n| n.key).collect::<Vec<_>>(), [72, 74, 76, 76]);
+    doc.edit(|t| t.toggle_grace_tie(at, GraceId { after: false, index: 1 }, "E5".parse().unwrap()));
+    let tied = Performance::new(doc.score());
+    assert_eq!(tied.notes.iter().map(|n| n.key).collect::<Vec<_>>(), [72, 74, 76]);
+    assert!(close(tied.notes[2].start, apart.notes[2].start) && close(tied.notes[2].end, apart.notes[3].end));
+
+    doc.edit(|t| t.set_grace_ornament(at, GraceId { after: false, index: 0 }, Some(OrnamentKind::ShortTrill)));
+    let shaken = Performance::new(doc.score());
+    assert_eq!(shaken.notes.iter().map(|n| n.key).collect::<Vec<_>>(), [72, 74, 76, 74, 76]);
+    assert!(shaken.notes[1..4].iter().all(|n| n.start < 2.0));
+}

@@ -160,6 +160,7 @@ struct Loose {
     dur: Option<Dur>,
     notes: Vec<Note>,
     artics: Vec<Articulation>,
+    ornament: Option<OrnamentKind>,
     slash: bool,
 }
 
@@ -1108,16 +1109,14 @@ impl<'a> Reader<'a> {
 
     /// Reads a grace note, or adds to the chord the last one started.
     fn grace(&mut self, n: Node, g: Node, note: Option<Note>, spot: Spot, slurs: &mut Slurs) {
-        let Some(note) = note else { return self.lose("rests among grace notes") };
-        if all(n, "tie").next().is_some() {
-            self.lose("ties on grace notes");
-        }
+        let Some(mut note) = note else { return self.lose("rests among grace notes") };
+        note.tie = all(n, "tie").any(|t| t.attribute("type") == Some("start"));
         match slurs.graces.last_mut().filter(|l| child(n, "chord").is_some() && l.spot == spot) {
             Some(l) => l.notes.push(note),
             None => {
                 let trailing = g.attribute("steal-time-previous").is_some();
                 let slash = g.attribute("slash") == Some("yes");
-                slurs.graces.push(Loose { spot: spot.clone(), trailing, dur: value(n), notes: vec![note], artics: vec![], slash });
+                slurs.graces.push(Loose { spot: spot.clone(), trailing, dur: value(n), notes: vec![note], artics: vec![], ornament: None, slash });
             }
         }
         let last = slurs.graces.len() - 1;
@@ -1132,7 +1131,14 @@ impl<'a> Reader<'a> {
                     g.artics.retain(|a| a.fits_graces());
                     (g.artics.len()..had).for_each(|_| self.lose("marks on grace notes"));
                 }
-                "ornaments" => self.lose("ornaments on grace notes"),
+                "ornaments" => {
+                    let mut r = Raw { at: spot.1, len: Frac::ZERO, dur: None, event: Event::chord(Dur::new(Base::Eighth), vec![note]), pair: None, signs: [None; 2], cross: 0, up: None, beam: None, joined: None };
+                    self.ornament(mark, false, ((spot.0, spot.1), (spot.0, spot.1)), &mut r, &mut None);
+                    if r.signs != [None; 2] {
+                        self.lose("accidentals on the ornaments of grace notes");
+                    }
+                    slurs.graces[last].ornament = r.event.ornament.map(|o| o.kind);
+                }
                 _ => self.lose("marks on grace notes"),
             }
         }
@@ -1172,7 +1178,7 @@ impl<'a> Reader<'a> {
                 if home.is_none() && let Some((spot, r)) = find(bars, &first.spot, after) {
                     let g = if after { &mut r.event.after } else { &mut r.event.before };
                     if g.notes.is_empty() && run.len() <= MAX_GRACES {
-                        g.notes = run.iter().map(|l| Grace { dur: l.dur.unwrap_or(usual), notes: l.notes.clone(), artics: l.artics.clone() }).collect();
+                        g.notes = run.iter().map(|l| Grace { dur: l.dur.unwrap_or(usual), notes: l.notes.clone(), artics: l.artics.clone(), ornament: l.ornament }).collect();
                         g.notes.iter_mut().for_each(|g| g.notes.sort_by_key(|n| (n.pitch.diatonic(), n.pitch.alter)));
                         g.slash = run.iter().any(|l| l.slash);
                         home = Some((spot, after));
@@ -1954,6 +1960,7 @@ impl<'a> Reader<'a> {
                     e.gliss = r.event.gliss && !e.is_rest();
                     e.after = r.event.after.clone();
                 }
+                (0..e.drop_loose_graces_ties()).for_each(|_| self.lose("ties on grace notes"));
                 out.push(e);
             }
             at = r.at + r.len;

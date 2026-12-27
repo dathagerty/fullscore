@@ -1482,6 +1482,11 @@ impl Editor {
 
     /// Puts an ornament on every selected note; choosing the same again takes it off.
     pub fn ornament(&mut self, kind: OrnamentKind) {
+        if let Selection::Note(Elem { loc, grace: Some(id), .. }) = self.selection {
+            let now = self.score().event(loc).and_then(|e| e.grace(id)?.ornament);
+            self.edit(|t| t.set_grace_ornament(loc, id, (now != Some(kind)).then_some(kind)));
+            return;
+        }
         let locs = self.sounding();
         let has = |s: &Score, l: Loc| s.event(l).and_then(|e| e.ornament).filter(|o| o.kind == kind);
         let on = !locs.iter().all(|l| has(self.score(), *l).is_some());
@@ -1497,8 +1502,19 @@ impl Editor {
         });
     }
 
+    /// The kind of ornament on the first selected note that has one, or on a grace note selected by itself.
+    pub fn ornament_shown(&self) -> Option<OrnamentKind> {
+        match self.selection {
+            Selection::Note(Elem { loc, grace: Some(id), .. }) => self.score().event(loc)?.grace(id)?.ornament,
+            _ => self.selected_ornament().map(|o| o.kind),
+        }
+    }
+
     /// The ornament on the first selected note that has one, its accidentals as the player reads them.
     pub fn selected_ornament(&self) -> Option<Ornament> {
+        if matches!(self.selection, Selection::Note(Elem { grace: Some(_), .. })) {
+            return None;
+        }
         let s = self.score();
         let (l, mut o) = self.events().into_iter().find_map(|l| Some((l, s.event(l)?.ornament?)))?;
         let (_, to_written) = s.written_key(l.staff.part, l.measure, self.view.concert);
@@ -1625,6 +1641,12 @@ impl Editor {
 
     pub fn tie(&mut self) {
         let notes = self.notes();
+        if let [(loc, Some(id), pitch)] = notes[..] {
+            if !self.edit(|t| t.toggle_grace_tie(loc, id, pitch)) {
+                self.notice = Some("A tie needs the same note right after it.".into());
+            }
+            return;
+        }
         self.edit(|t| notes.iter().filter(|n| n.1.is_none()).for_each(|(l, _, p)| { t.toggle_tie(*l, *p); }));
     }
 
@@ -3230,6 +3252,31 @@ mod tests {
         assert_eq!(pitches(&e, 1, 0), ["C4+E4+G4"]);
         e.doc.undo();
         assert_ne!(pitches(&e, 1, 0), ["C4+E4+G4"]);
+    }
+
+    #[test]
+    fn a_grace_note_is_tied_and_ornamented_by_itself() {
+        let mut e = editor();
+        e.set_base(Base::Half);
+        enter(&mut e, 0, &[Step::C]);
+        let loc = Loc { staff: staff(0), measure: 0, voice: 0, at: Frac::ZERO };
+        let main = e.score().event(loc).unwrap().notes[0].pitch;
+        e.edit(|t| t.set_graces(loc, false, |g| g.notes = vec![Grace::new(Dur::new(Base::Eighth), [main])]));
+        let id = GraceId { after: false, index: 0 };
+        e.selection = Selection::Note(Elem { loc, grace: Some(id), pitch: Some(main) });
+        e.tie();
+        e.ornament(OrnamentKind::Turn);
+        let event = e.score().event(loc).unwrap();
+        assert_eq!((event.grace_tie(id, main), event.ornament), (Some(None), None));
+        assert_eq!((e.ornament_shown(), e.selected_ornament()), (Some(OrnamentKind::Turn), None));
+        e.tie();
+        e.ornament(OrnamentKind::Turn);
+        assert_eq!(e.score().event(loc).unwrap().before.notes, [Grace::new(Dur::new(Base::Eighth), [main])]);
+        // Nothing to tie to once it is moved.
+        e.edit(|t| t.repitch_grace(loc, id, main, "D4".parse().unwrap()));
+        e.selection = Selection::Note(Elem { loc, grace: Some(id), pitch: Some("D4".parse().unwrap()) });
+        e.tie();
+        assert!(e.notice.is_some());
     }
 
     #[test]

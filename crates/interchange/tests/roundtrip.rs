@@ -1460,3 +1460,30 @@ fn a_divided_section_survives_and_a_piano_that_hides_a_hand_stays_a_piano() {
     let piano = &from_musicxml(hidden.as_bytes()).unwrap().score.parts[2];
     assert_eq!((piano.instrument.clefs.len(), piano.staves.len()), (2, 2));
 }
+
+#[test]
+fn ties_and_ornaments_of_grace_notes_survive() {
+    let mut doc = Document::new(Score::new("Small", vec![instrument("horn-f").unwrap()], 1, TimeSig::new(4, 4), Key::new(0)));
+    let loc = Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::ZERO };
+    let p = |s: &str| s.parse::<Pitch>().unwrap();
+    let id = |after, index| GraceId { after, index };
+    doc.edit(|t| {
+        t.enter(loc, Dur::new(Base::Half), &[p("C4"), p("E4")]);
+        t.set_graces(loc, false, |g| g.notes = vec![Grace::new(Dur::new(Base::Eighth), [p("G4")]), Grace::new(Dur::new(Base::Eighth), [p("E4"), p("G4")])]);
+        t.set_graces(loc, true, |g| g.notes = vec![Grace::new(Dur::new(Base::N16), [p("D4")])]);
+        assert!(t.toggle_grace_tie(loc, id(false, 0), p("G4")));
+        assert!(t.toggle_grace_tie(loc, id(false, 1), p("E4")));
+        // To nothing: the chord has no such note, and what comes after leads nowhere.
+        assert!(!t.toggle_grace_tie(loc, id(false, 1), p("G4")));
+        assert!(!t.toggle_grace_tie(loc, id(true, 0), p("D4")));
+        t.set_grace_ornament(loc, id(false, 0), Some(OrnamentKind::Mordent));
+        t.set_grace_ornament(loc, id(true, 0), Some(OrnamentKind::Trill));
+    });
+    let got = back(doc.score());
+    assert_eq!(got.lost, Vec::<String>::new());
+    assert_eq!(got.score.parts, doc.score().parts);
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+    // The tie goes when the note it leads to does.
+    doc.edit(|t| t.repitch_grace(loc, id(false, 1), p("G4"), p("A4")));
+    assert!(doc.score().event(loc).unwrap().grace_tie(id(false, 0), p("G4")).is_none());
+}
