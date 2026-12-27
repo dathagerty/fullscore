@@ -416,10 +416,7 @@ fn endings_need_not_be_tidy() {
 #[test]
 fn grace_notes_survive() {
     let mut doc = Document::new(Score::new("", vec![instrument("harp").unwrap(), instrument("clarinet-bb").unwrap()], 3, TimeSig::new(4, 4), Key::new(0)));
-    let grace = |dur: &str, pitches: &[&str]| Grace {
-        dur: dur.parse().unwrap(),
-        pitches: pitches.iter().map(|p| p.parse().unwrap()).collect(),
-    };
+    let grace = |dur: &str, pitches: &[&str]| Grace::new(dur.parse().unwrap(), pitches.iter().map(|p| p.parse().unwrap()));
     doc.edit(|t| {
         for (staff, voice) in [(0, 0), (0, 1), (1, 0)] {
             for (part, measure) in [(0, 0), (0, 2), (1, 0)] {
@@ -1143,11 +1140,11 @@ fn fingerings_belong_to_one_note_of_a_chord() {
     doc.edit(|t| {
         t.enter(at(0), Dur::new(Base::Quarter), &[p("D4"), p("B4"), p("G5")]);
         t.enter(at(1), Dur::new(Base::Quarter), &[p("A4")]);
-        t.set_finger(at(0), p("B4"), Finger::new(1));
-        t.set_finger(at(0), p("G5"), Finger::new(2));
-        t.set_finger(at(1), p("A4"), Some(Finger::THUMB));
-        t.set_string(at(1), p("A4"), Some(3));
-        t.set_string(at(0), p("D4"), Some(4));
+        t.set_finger(at(0), None, p("B4"), Finger::new(1));
+        t.set_finger(at(0), None, p("G5"), Finger::new(2));
+        t.set_finger(at(1), None, p("A4"), Some(Finger::THUMB));
+        t.set_string(at(1), None, p("A4"), Some(3));
+        t.set_string(at(0), None, p("D4"), Some(4));
     });
     let i = back(doc.score());
     assert_eq!((i.lost.len(), i.score.voice(at(0).staff, 0, 0)), (0, doc.score().voice(at(0).staff, 0, 0)));
@@ -1313,4 +1310,28 @@ fn two_voices_of_one_name_on_two_staves_are_not_one() {
         let v = s.voice(StaffId { part: 0, staff }, 0, 0);
         assert_eq!((v.len(), v[0].notes.len(), v[0].set.cross), (1, 1, 0));
     }
+}
+
+#[test]
+fn marks_on_grace_notes_are_kept() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 1, TimeSig::new(4, 4), Key::new(0)));
+    let at = Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::ZERO };
+    let id = GraceId { after: false, index: 0 };
+    let pitch = |s: &str| s.parse::<Pitch>().unwrap();
+    doc.edit(|t| {
+        t.enter(at, Dur::new(Base::Half), &[pitch("C5")]);
+        t.set_graces(at, false, |g| {
+            g.notes = vec![Grace::new(Dur::new(Base::N16), [pitch("A4"), pitch("F5")]), Grace::new(Dur::new(Base::N16), [pitch("B4")])];
+            g.slur = true;
+        });
+        for a in [Articulation::Accent, Articulation::UpBow] {
+            t.toggle_grace_articulation(at, id, a);
+        }
+        t.set_reminder(at, Some(id), pitch("F5"), Reminder::Bracketed);
+        t.set_finger(at, Some(id), pitch("A4"), Finger::new(1));
+        t.set_string(at, Some(id), pitch("A4"), Some(3));
+    });
+    let import = back(doc.score());
+    assert_eq!(import.lost, Vec::<String>::new());
+    assert_eq!(import.score.voice(at.staff, 0, 0), doc.score().voice(at.staff, 0, 0));
 }

@@ -562,6 +562,10 @@ impl Articulation {
     pub fn is_fermata(self) -> bool {
         matches!(self, Articulation::Fermata | Articulation::ShortFermata | Articulation::LongFermata)
     }
+    /// Whether a grace note can have it.
+    pub fn fits_graces(self) -> bool {
+        !self.ends() && !self.is_fermata()
+    }
     /// Whether a note can't have both.
     pub fn excludes(self, other: Articulation) -> bool {
         use Articulation::*;
@@ -733,8 +737,42 @@ pub struct Graces {
 pub struct Grace {
     /// Only how it is written. Never in a tuplet.
     pub dur: Dur,
-    /// Lowest first.
-    pub pitches: Vec<Pitch>,
+    /// Lowest first, and never tied.
+    #[serde(rename = "pitches", with = "bare")]
+    pub notes: Vec<Note>,
+    /// Never one that is about how a note ends, nor a fermata.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artics: Vec<Articulation>,
+}
+
+impl Grace {
+    pub fn new(dur: Dur, pitches: impl IntoIterator<Item = Pitch>) -> Self {
+        Grace { dur, notes: pitches.into_iter().map(Note::new).collect(), artics: vec![] }
+    }
+    pub fn pitches(&self) -> impl Iterator<Item = Pitch> {
+        self.notes.iter().map(|n| n.pitch)
+    }
+}
+
+/// Notes with nothing more to say than their pitch are written as that alone.
+mod bare {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        Pitch(Pitch),
+        Note(Note),
+    }
+
+    pub fn serialize<S: Serializer>(notes: &[Note], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(notes.iter().map(|n| if *n == Note::new(n.pitch) { Either::Pitch(n.pitch) } else { Either::Note(*n) }))
+    }
+    pub fn deserialize<'d, D: Deserializer<'d>>(d: D) -> Result<Vec<Note>, D::Error> {
+        let all = Vec::<Either>::deserialize(d)?;
+        Ok(all.into_iter().map(|e| match e { Either::Pitch(p) => Note::new(p), Either::Note(n) => n }).collect())
+    }
 }
 
 /// Most grace notes in a row.
@@ -998,12 +1036,23 @@ impl Event {
     /// Every pitch, graces included.
     pub fn pitches(&self) -> impl Iterator<Item = Pitch> {
         let graces = self.before.notes.iter().chain(&self.after.notes);
-        self.all_notes().map(|n| n.pitch).chain(graces.flat_map(|g| g.pitches.iter().copied()))
+        self.all_notes().map(|n| n.pitch).chain(graces.flat_map(Grace::pitches))
+    }
+    /// The notes of this pitch, or of a grace's.
+    pub(crate) fn notes_at(&mut self, grace: Option<GraceId>, pitch: Pitch) -> impl Iterator<Item = &mut Note> {
+        let all: Vec<&mut Note> = match grace {
+            None => self.notes.iter_mut().chain(&mut self.alternate).collect(),
+            Some(id) => {
+                let g = if id.after { &mut self.after } else { &mut self.before };
+                g.notes.get_mut(id.index).into_iter().flat_map(|g| &mut g.notes).collect()
+            }
+        };
+        all.into_iter().filter(move |n| n.pitch == pitch)
     }
     pub(crate) fn pitches_mut(&mut self) -> impl Iterator<Item = &mut Pitch> {
         let graces = self.before.notes.iter_mut().chain(&mut self.after.notes);
         let notes = self.notes.iter_mut().chain(&mut self.alternate);
-        notes.map(|n| &mut n.pitch).chain(graces.flat_map(|g| &mut g.pitches))
+        notes.map(|n| &mut n.pitch).chain(graces.flat_map(|g| g.notes.iter_mut().map(|n| &mut n.pitch)))
     }
     /// When this event, starting at `at`, or one of its graces is read.
     pub fn moment(&self, at: Frac, grace: Option<GraceId>) -> Moment {
@@ -1446,7 +1495,7 @@ impl Score {
         let mut best: Option<(Moment, i8)> = None;
         for crate::Shown { at, event: e, .. } in self.shown(staff, loc.measure) {
             let notes = e.all_notes().map(|n| (e.moment(at, None), n.pitch));
-            let graces = e.all_graces().flat_map(|(id, g)| g.pitches.iter().map(move |p| (e.moment(at, Some(id)), *p)));
+            let graces = e.all_graces().flat_map(|(id, g)| g.pitches().map(move |p| (e.moment(at, Some(id)), p)));
             for (when, pitch) in notes.chain(graces) {
                 let p = pitch.transpose(to_written);
                 if when < here && place(p.diatonic(), at) == written && best.is_none_or(|(b, _)| when >= b) {

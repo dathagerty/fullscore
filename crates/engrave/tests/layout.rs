@@ -17,7 +17,7 @@ fn sounding_events(s: &Score, staves: &[StaffId]) -> Vec<Elem> {
                     let loc = Loc { staff, measure, voice, at };
                     out.extend(e.all_notes().map(|n| Elem::new(loc, Some(n.pitch))));
                     let small = |(id, g): (GraceId, &Grace)| {
-                        g.pitches.iter().map(|p| Elem { loc, grace: Some(id), pitch: Some(*p) }).collect::<Vec<_>>()
+                        g.pitches().map(|p| Elem { loc, grace: Some(id), pitch: Some(p) }).collect::<Vec<_>>()
                     };
                     out.extend(e.all_graces().flat_map(small));
                 }
@@ -452,7 +452,7 @@ fn graces() -> Document {
                         let count = (quarters as usize + usize::from(after)) % 4;
                         let dur = Dur::new([Base::Eighth, Base::N16, Base::N32][count % 3]);
                         t.set_graces(loc, after, |g| {
-                            g.notes = small[..count].iter().map(|p| Grace { dur, pitches: vec![p.parse().unwrap()] }).collect();
+                            g.notes = small[..count].iter().map(|p| Grace::new(dur, [p.parse().unwrap()])).collect();
                             (g.slash, g.slur) = (count == 1, true);
                         });
                     }
@@ -508,7 +508,7 @@ fn grace_notes_are_small_and_keep_their_accidentals_in_order() {
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
         found.into_iter().map(|f| (f.1, f.2)).collect()
     };
-    let grace = |p: &str| Grace { dur: Dur::new(Base::N16), pitches: vec![p.parse().unwrap()] };
+    let grace = |p: &str| Grace::new(Dur::new(Base::N16), [p.parse().unwrap()]);
     doc.edit(|t| {
         t.enter(loc, Dur::new(Base::Half), &["F#5".parse().unwrap()]);
         t.set_graces(loc, false, |g| g.notes = vec![grace("F#5"), grace("G5")]);
@@ -782,7 +782,7 @@ fn a_clef_inside_a_measure_stands_clear_of_the_notes() {
                     t.set_clef_from(*id, m, at, [Clef::Alto, Clef::Bass, Clef::Treble, Clef::Tenor][(n + m + k) % 4]);
                     if k == 0 && m % 3 == 0 {
                         t.set_graces(Loc { staff: *id, measure: m, voice: 0, at: Frac::ZERO }, true, |g| {
-                            g.notes = vec![Grace { dur: Dur::new(Base::N16), pitches: vec![Pitch::new(Step::C, 0, 5)] }];
+                            g.notes = vec![Grace::new(Dur::new(Base::N16), [Pitch::new(Step::C, 0, 5)])];
                         });
                     }
                 }
@@ -1549,10 +1549,10 @@ fn fingers_stand_over_the_right_hand_and_under_the_left() {
         t.enter(at(0), Dur::new(Base::Whole), &[p("C5"), p("E5"), p("G5")]);
         t.enter(at(1), Dur::new(Base::Whole), &[p("C3"), p("G3")]);
         for (n, k) in [("C5", 1), ("E5", 3), ("G5", 5)] {
-            t.set_finger(at(0), p(n), Finger::new(k));
+            t.set_finger(at(0), None, p(n), Finger::new(k));
         }
-        t.set_finger(at(1), p("C3"), Finger::new(5));
-        t.set_finger(at(1), p("G3"), Finger::new(1));
+        t.set_finger(at(1), None, p("C3"), Finger::new(5));
+        t.set_finger(at(1), None, p("G3"), Finger::new(1));
     });
     let l = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
     let scene = l.draw(doc.score(), Rect::EVERYTHING);

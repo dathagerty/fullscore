@@ -748,8 +748,8 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         });
         let trill = trill.flatten().filter(|t| t.0 || t.1);
         let spread = e.arpeggio.is_some() && !second;
-        let (finger, string) = n.map_or((None, None), |n| (n.finger, n.string));
-        let marked = finger.is_some() || string.is_some() || graced || slides || spread || trill.is_some() || first
+        let fingered = n.is_some_and(|n| n.finger.is_some() || n.string.is_some());
+        let marked = fingered || graced || slides || spread || trill.is_some() || first
             && (!shown.artics.is_empty() || shown.slur_start || shown.slur_end || shown.phrase_start || shown.phrase_end || edge.start || edge.stop || !edge.leaps.is_empty() || e.tremolo > 0);
         if stop || start || marked {
             x.open("notations");
@@ -777,11 +777,7 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
             if let Some((starts, stops)) = trill {
                 x.line(&ornament(e, starts, stops, loc.voice + 1, to_written));
             }
-            let finger = finger.map(|f| f.number().map_or("<thumb-position/>".into(), |n| format!("<fingering>{n}</fingering>")));
-            let how: String = finger.into_iter().chain(string.map(|n| format!("<string>{n}</string>"))).collect();
-            if !how.is_empty() {
-                x.line(&format!("<technical>{how}</technical>"));
-            }
+            n.iter().for_each(|n| fingering(n, x));
             if first {
                 notations(&shown, loc.voice, &edge, x);
                 if e.tremolo > 0 {
@@ -968,7 +964,8 @@ fn voice_slur(voice: usize) -> usize {
 fn graces(e: &Event, after: bool, pen: &Pen, voice: usize, staff: Option<usize>, x: &mut Xml) {
     let all = e.graces(after);
     for (i, g) in all.notes.iter().enumerate() {
-        for (n, p) in g.pitches.iter().enumerate() {
+        for (n, note) in g.notes.iter().enumerate() {
+            let p = &note.pitch;
             x.open("note");
             let slash = if all.slash { " slash=\"yes\"" } else { "" };
             let steal = if after { " steal-time-previous=\"20\"" } else { "" };
@@ -981,14 +978,24 @@ fn graces(e: &Event, after: bool, pen: &Pen, voice: usize, staff: Option<usize>,
             x.text("voice", voice);
             x.text("type", kind(g.dur.base));
             (0..g.dur.dots).for_each(|_| x.line("<dot/>"));
+            pen.reminder(note, x);
             pen.head(*p, x);
             staff.iter().for_each(|n| x.text("staff", n));
             // The slur runs between the note and the grace farthest from it.
             let far = if after { i + 1 == all.notes.len() } else { i == 0 };
-            if all.slur && far && n == 0 {
-                let end = if after { "stop" } else { "start" };
-                let number = voice_slur((voice - 1) % VOICES);
-                x.line(&format!("<notations><slur type=\"{end}\" number=\"{number}\"/></notations>"));
+            let slurred = all.slur && far && n == 0;
+            let marked = n == 0 && !g.artics.is_empty();
+            if slurred || marked || note.finger.is_some() || note.string.is_some() {
+                x.open("notations");
+                if slurred {
+                    let end = if after { "stop" } else { "start" };
+                    x.line(&format!("<slur type=\"{end}\" number=\"{}\"/>", voice_slur((voice - 1) % VOICES)));
+                }
+                fingering(note, x);
+                if marked {
+                    articulations(&g.artics, x);
+                }
+                x.close("notations");
             }
             x.close("note");
         }
@@ -1018,8 +1025,19 @@ fn notations(e: &Event, voice: usize, edge: &Edge, x: &mut Xml) {
     if edge.stop {
         x.line("<tuplet type=\"stop\"/>");
     }
-    let small: Vec<&str> = e
-        .artics
+    articulations(&e.artics, x);
+}
+
+fn fingering(n: &Note, x: &mut Xml) {
+    let finger = n.finger.map(|f| f.number().map_or("<thumb-position/>".into(), |n| format!("<fingering>{n}</fingering>")));
+    let how: String = finger.into_iter().chain(n.string.map(|n| format!("<string>{n}</string>"))).collect();
+    if !how.is_empty() {
+        x.line(&format!("<technical>{how}</technical>"));
+    }
+}
+
+fn articulations(artics: &[Articulation], x: &mut Xml) {
+    let small: Vec<&str> = artics
         .iter()
         .filter_map(|a| match a {
             Articulation::Staccato => Some("<staccato/>"),
@@ -1043,12 +1061,12 @@ fn notations(e: &Event, voice: usize, edge: &Edge, x: &mut Xml) {
         (Articulation::Open, "<open/>"),
         (Articulation::Snap, "<snap-pizzicato/>"),
     ];
-    let playing: String = playing.into_iter().filter(|(a, _)| e.artics.contains(a)).map(|p| p.1).collect();
+    let playing: String = playing.into_iter().filter(|(a, _)| artics.contains(a)).map(|p| p.1).collect();
     if !playing.is_empty() {
         x.line(&format!("<technical>{playing}</technical>"));
     }
     for (a, shape) in [(Articulation::Fermata, "normal"), (Articulation::ShortFermata, "angled"), (Articulation::LongFermata, "square")] {
-        if e.artics.contains(&a) {
+        if artics.contains(&a) {
             x.line(&format!("<fermata type=\"upright\">{shape}</fermata>"));
         }
     }

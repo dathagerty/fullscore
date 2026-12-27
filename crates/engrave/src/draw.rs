@@ -734,7 +734,7 @@ fn draw_chord(c: &Chord, measure: usize, x: f32, y: f32, beamed: bool, out: &mut
         }
     }
     for (g, dx, my) in &c.marks {
-        out.music(*g, x + dx, y + my, 1.0, None);
+        out.music(*g, x + dx, y + my, k, None);
     }
     if let Some(a) = &c.arpeggio {
         arpeggio(a, x, y, out);

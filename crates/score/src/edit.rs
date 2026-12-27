@@ -368,24 +368,18 @@ impl Tx<'_> {
     }
 
     /// Has a note show its accidental, or only if it needs to.
-    pub fn set_reminder(&mut self, loc: Loc, pitch: Pitch, reminder: Reminder) -> bool {
-        self.modify(loc, |e| {
-            e.notes.iter_mut().chain(&mut e.alternate).filter(|n| n.pitch == pitch).for_each(|n| n.reminder = reminder);
-        })
+    pub fn set_reminder(&mut self, loc: Loc, grace: Option<GraceId>, pitch: Pitch, reminder: Reminder) -> bool {
+        self.modify(loc, |e| e.notes_at(grace, pitch).for_each(|n| n.reminder = reminder))
     }
 
     /// Says which finger plays a note, or no longer.
-    pub fn set_finger(&mut self, loc: Loc, pitch: Pitch, finger: Option<Finger>) -> bool {
-        self.modify(loc, |e| {
-            e.notes.iter_mut().chain(&mut e.alternate).filter(|n| n.pitch == pitch).for_each(|n| n.finger = finger);
-        })
+    pub fn set_finger(&mut self, loc: Loc, grace: Option<GraceId>, pitch: Pitch, finger: Option<Finger>) -> bool {
+        self.modify(loc, |e| e.notes_at(grace, pitch).for_each(|n| n.finger = finger))
     }
 
     /// Says which string a note is played on, 1 to 9, or no longer.
-    pub fn set_string(&mut self, loc: Loc, pitch: Pitch, string: Option<u8>) -> bool {
-        self.modify(loc, |e| {
-            e.notes.iter_mut().chain(&mut e.alternate).filter(|n| n.pitch == pitch).for_each(|n| n.string = string);
-        })
+    pub fn set_string(&mut self, loc: Loc, grace: Option<GraceId>, pitch: Pitch, string: Option<u8>) -> bool {
+        self.modify(loc, |e| e.notes_at(grace, pitch).for_each(|n| n.string = string))
     }
 
     /// Changes one pitch, along with everything it is tied to.
@@ -500,11 +494,12 @@ impl Tx<'_> {
             f(g);
             for n in &mut g.notes {
                 n.dur.tuplet = None;
-                n.pitches.retain(|p| p.is_valid());
-                n.pitches.sort_by_key(|p| (p.diatonic(), p.alter));
-                n.pitches.dedup();
+                n.notes.retain(|n| n.pitch.is_valid());
+                n.notes.iter_mut().for_each(|n| n.tie = false);
+                sort_notes(&mut n.notes);
+                n.notes.dedup_by_key(|n| n.pitch);
             }
-            g.notes.retain(|n| !n.pitches.is_empty());
+            g.notes.retain(|n| !n.notes.is_empty());
             g.notes.truncate(MAX_GRACES);
             if g.notes.is_empty() {
                 *g = Graces::default();
@@ -512,14 +507,28 @@ impl Tx<'_> {
         })
     }
 
+    /// Puts an articulation on a grace note, or takes it off. Refuses those that graces can't have.
+    pub fn toggle_grace_articulation(&mut self, loc: Loc, id: GraceId, a: Articulation) -> bool {
+        a.fits_graces() && self.set_graces(loc, id.after, |g| {
+            let Some(g) = g.notes.get_mut(id.index) else { return };
+            match g.artics.iter().position(|x| *x == a) {
+                Some(i) => drop(g.artics.remove(i)),
+                None => {
+                    g.artics.retain(|x| !x.excludes(a));
+                    g.artics.push(a);
+                }
+            }
+        })
+    }
+
     /// Changes one pitch of a grace note. Refuses if the grace has the new one already.
     pub fn repitch_grace(&mut self, loc: Loc, id: GraceId, from: Pitch, to: Pitch) -> bool {
-        let there = |p: Pitch| self.score.event(loc).and_then(|e| e.grace(id)).is_some_and(|g| g.pitches.contains(&p));
+        let there = |p: Pitch| self.score.event(loc).and_then(|e| e.grace(id)).is_some_and(|g| g.pitches().any(|x| x == p));
         if !to.is_valid() || !there(from) || there(to) {
             return false;
         }
         self.set_graces(loc, id.after, |g| {
-            g.notes[id.index].pitches.iter_mut().filter(|p| **p == from).for_each(|p| *p = to);
+            g.notes[id.index].notes.iter_mut().filter(|n| n.pitch == from).for_each(|n| n.pitch = to);
         })
     }
 

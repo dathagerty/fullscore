@@ -364,9 +364,16 @@ fn play<'a>(
         let (track, instrument) = who(p.place.measure);
         // As loud as the note it belongs to, though that may be a moment later.
         let accent = level.at(seconds_of(clock, p.at)) - level.at(q.start) - if instrument.is_kit() { FLAM } else { 0.0 };
-        let end = q.end + if q.slurred || slurred[q.of] { SLUR } else { 0.0 };
+        let tied_on = q.slurred || slurred[q.of];
+        // Those with nothing said about them run into what follows.
+        let (accent, end) = if q.grace.artics.is_empty() {
+            (accent, q.end + if tied_on { SLUR } else { 0.0 })
+        } else {
+            let e = Event { artics: q.grace.artics.clone(), ..Event::rest(q.grace.dur) };
+            (accent + self::accent(&e), q.start + held_for(q.end - q.start, &e, tied_on, false))
+        };
         let (manner, colour) = (manners.at(p.at, instrument.family), manners.colour(p.at, instrument.family));
-        out.extend(q.grace.pitches.iter().map(|x| Note { track, key: key(instrument, *x), start: q.start, end, accent, manner, colour }));
+        out.extend(q.grace.pitches().map(|x| Note { track, key: key(instrument, x), start: q.start, end, accent, manner, colour }));
     }
     for (i, p) in line.iter().enumerate() {
         let e = p.e;

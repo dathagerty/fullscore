@@ -77,7 +77,7 @@ impl Eyes<'_> {
             let notes: Vec<Note> = match side {
                 Side::First => e.notes.clone(),
                 Side::Second => e.alternate.clone(),
-                Side::Grace(id) => e.grace(id).map(|g| g.pitches.iter().map(|p| Note::new(*p)).collect()).unwrap_or_default(),
+                Side::Grace(id) => e.grace(id).map(|g| g.notes.clone()).unwrap_or_default(),
             };
             for n in notes {
                 let written = (self.written)(n.pitch, at);

@@ -235,7 +235,7 @@ impl Editor {
                 loc_ok(e.loc)
                     && s.event(e.loc).is_some_and(|ev| match (e.pitch, e.grace) {
                         (Some(p), None) => ev.all_notes().any(|n| n.pitch == p),
-                        (Some(p), Some(id)) => ev.grace(id).is_some_and(|g| g.pitches.contains(&p)),
+                        (Some(p), Some(id)) => ev.grace(id).is_some_and(|g| g.pitches().any(|x| x == p)),
                         (None, _) => ev.is_rest(),
                     })
             }
@@ -364,7 +364,7 @@ impl Editor {
     fn sound(&mut self, e: Elem) {
         let Some(event) = self.score().event(e.loc) else { return };
         let all = match e.grace {
-            Some(id) => event.all_graces().find(|g| g.0 == id).map(|g| g.1.pitches.clone()).unwrap_or_default(),
+            Some(id) => event.all_graces().find(|g| g.0 == id).map(|g| g.1.pitches().collect()).unwrap_or_default(),
             None => event.notes.iter().map(|n| n.pitch).collect(),
         };
         let pitches = e.pitch.map_or(all, |p| vec![p]);
@@ -384,10 +384,10 @@ impl Editor {
         let done = self.edit(|t| {
             t.set_graces(loc, id.after, |g| {
                 match g.notes.get_mut(id.index).filter(|_| onto) {
-                    Some(n) if !chord => n.pitches = vec![pitch],
-                    Some(n) => match n.pitches.iter().position(|p| *p == pitch) {
-                        Some(i) => drop(n.pitches.remove(i)),
-                        None => n.pitches.push(pitch),
+                    Some(n) if !chord => n.notes = vec![Note::new(pitch)],
+                    Some(n) => match n.notes.iter().position(|n| n.pitch == pitch) {
+                        Some(i) => drop(n.notes.remove(i)),
+                        None => n.notes.push(Note::new(pitch)),
                     },
                     None => add_grace(g, id, pitch),
                 }
@@ -438,7 +438,7 @@ impl Editor {
         let centre = |loc, grace, pitch| layout.position(Elem { loc, grace, pitch: Some(pitch) }).map(|p| p.x);
         let of = |loc: Loc, e: &Event, after| -> Vec<(GraceId, f32)> {
             let mine = e.all_graces().filter(|g| g.0.after == after);
-            mine.filter_map(|(id, g)| Some((id, centre(loc, Some(id), *g.pitches.first()?)?))).collect()
+            mine.filter_map(|(id, g)| Some((id, centre(loc, Some(id), g.pitches().next()?)?))).collect()
         };
         let mut before: Option<(Loc, &Event, f32)> = None;
         let mut next: Option<(Loc, &Event, f32)> = None;
@@ -883,7 +883,7 @@ impl Editor {
             let Some(ev) = s.event(loc) else { return vec![] };
             let small = |after| {
                 let mine = ev.all_graces().filter(move |g| g.0.after == after);
-                mine.map(move |(id, g)| Elem { loc, grace: Some(id), pitch: g.pitches.last().copied() })
+                mine.map(move |(id, g)| Elem { loc, grace: Some(id), pitch: g.pitches().last() })
             };
             let note = Elem::new(loc, ev.notes.last().map(|n| n.pitch));
             small(false).chain([note]).chain(small(true)).collect()
@@ -1004,7 +1004,7 @@ impl Editor {
         for l in self.events() {
             let Some(e) = self.score().event(l) else { continue };
             out.extend(e.all_notes().map(|n| (l, None, n.pitch)));
-            out.extend(e.all_graces().flat_map(|(id, g)| g.pitches.iter().map(move |p| (l, Some(id), *p))));
+            out.extend(e.all_graces().flat_map(|(id, g)| g.pitches().map(move |p| (l, Some(id), p))));
         }
         out
     }
@@ -1026,13 +1026,13 @@ impl Editor {
                 self.edit(|t| t.toggle_pitch(loc, p));
             }
             Selection::Note(Elem { loc, grace: Some(id), pitch: Some(p) }) => {
-                self.edit(|t| t.set_graces(loc, id.after, |g| g.notes[id.index].pitches.retain(|x| *x != p)));
+                self.edit(|t| t.set_graces(loc, id.after, |g| g.notes[id.index].notes.retain(|n| n.pitch != p)));
                 // On to what is left of it, else the one before, else the note.
                 let Some(e) = self.score().event(loc) else { return };
                 let mut near = [Some(id.index), id.index.checked_sub(1)].into_iter().flatten();
                 let near = near.find_map(|index| {
                     let id = GraceId { index, ..id };
-                    Some((id, *e.grace(id)?.pitches.last()?))
+                    Some((id, e.grace(id)?.pitches().last()?))
                 });
                 self.selection = match near {
                     Some((id, p)) => Selection::Note(Elem { loc, grace: Some(id), pitch: Some(p) }),
@@ -1274,39 +1274,45 @@ impl Editor {
         }
     }
 
-    /// How the first selected note's accidental is shown, if it can be chosen. Grace notes only
-    /// have those they need.
+    /// The selected notes that can say more than their pitch, which those of a kit don't.
+    fn pitched(&self) -> Vec<(Loc, Option<GraceId>, Pitch)> {
+        let mut notes = self.notes();
+        notes.retain(|(l, ..)| !self.instrument(*l).is_kit());
+        notes
+    }
+
+    /// How the first selected note's accidental is shown, if it can be chosen.
     pub fn reminder(&self) -> Option<Reminder> {
-        let (l, _, p) = self.notes().into_iter().find(|(l, g, _)| g.is_none() && !self.instrument(*l).is_kit())?;
-        self.score().event(l)?.all_notes().find(|n| n.pitch == p).map(|n| n.reminder)
+        self.fingered().map(|n| n.reminder)
     }
 
     /// Has the selected notes show their accidentals, or only where needed.
     pub fn set_reminder(&mut self, r: Reminder) {
-        let notes = self.notes();
-        let kit = |l: Loc| self.instrument(l).is_kit();
-        let notes: Vec<_> = notes.into_iter().filter(|(l, g, _)| g.is_none() && !kit(*l)).collect();
+        let notes = self.pitched();
         self.edit(|t| {
-            for (l, _, p) in notes {
-                t.set_reminder(l, p, r);
+            for (l, g, p) in notes {
+                t.set_reminder(l, g, p, r);
             }
         });
     }
 
     /// The first selected note that can have a finger and a string.
     pub fn fingered(&self) -> Option<Note> {
-        let (l, _, p) = self.notes().into_iter().find(|(l, g, _)| g.is_none() && !self.instrument(*l).is_kit())?;
-        self.score().event(l)?.all_notes().find(|n| n.pitch == p).copied()
+        let (l, g, p) = self.pitched().into_iter().next()?;
+        let e = self.score().event(l)?;
+        match g {
+            None => e.all_notes().find(|n| n.pitch == p).copied(),
+            Some(id) => e.grace(id)?.notes.iter().find(|n| n.pitch == p).copied(),
+        }
     }
 
     /// Gives the selected notes a string, or takes it away if the first has it.
     pub fn set_string(&mut self, string: u8) {
         let string = Some(string).filter(|s| self.fingered().is_some_and(|n| n.string != Some(*s)));
-        let mut notes = self.notes();
-        notes.retain(|(l, g, _)| g.is_none() && !self.instrument(*l).is_kit());
+        let notes = self.pitched();
         self.edit(|t| {
-            for (l, _, p) in notes {
-                t.set_string(l, p, string);
+            for (l, g, p) in notes {
+                t.set_string(l, g, p, string);
             }
         });
     }
@@ -1314,38 +1320,51 @@ impl Editor {
     /// Gives the selected notes a finger. A single note that has it already loses it, and otherwise
     /// the next is selected, to go on with.
     pub fn set_finger(&mut self, finger: Option<Finger>) {
-        let mut notes = self.notes();
-        notes.retain(|(l, g, _)| g.is_none() && !self.instrument(*l).is_kit());
+        let notes = self.pitched();
         let one = matches!(self.selection, Selection::Note(_)) && notes.len() == 1;
         let off = one && self.fingered().is_some_and(|n| n.finger == finger);
         self.edit(|t| {
-            for (l, _, p) in &notes {
-                t.set_finger(*l, *p, finger.filter(|_| !off));
+            for (l, g, p) in &notes {
+                t.set_finger(*l, *g, *p, finger.filter(|_| !off));
             }
         });
         if one && !off && finger.is_some() && !self.writing {
-            self.select_after(notes[0].0, notes[0].2);
+            self.select_after(notes[0]);
         }
     }
 
-    /// Selects the note above another in its chord, or else the lowest of the next chord.
-    fn select_after(&mut self, loc: Loc, pitch: Pitch) {
+    /// Selects the note above another in its chord, or else the lowest of the next chord or grace.
+    fn select_after(&mut self, (loc, grace, pitch): (Loc, Option<GraceId>, Pitch)) {
         let s = self.score();
-        let above = s.event(loc).and_then(|e| e.notes.iter().map(|n| n.pitch).skip_while(|p| *p != pitch).nth(1));
-        let mut next = above.map(|p| (loc, p));
+        // Everything in an event in the order it is read.
+        let all = |loc: Loc, e: &Event| -> Vec<Elem> {
+            let graces = |after| e.graces(after).notes.iter().enumerate().flat_map(move |(index, g)| {
+                g.pitches().map(move |p| Elem { loc, grace: Some(GraceId { after, index }), pitch: Some(p) })
+            });
+            let own = e.notes.iter().map(|n| Elem::new(loc, Some(n.pitch)));
+            graces(false).chain(own).chain(graces(true)).collect()
+        };
+        let here = s.event(loc).map(|e| all(loc, e)).unwrap_or_default();
+        let mut next = here.into_iter().skip_while(|e| (e.grace, e.pitch) != (grace, Some(pitch))).nth(1);
         let mut at = loc;
         while next.is_none()
             && let Some((l, e)) = s.next_event(at)
         {
-            next = e.notes.first().map(|n| (l, n.pitch));
+            next = all(l, e).into_iter().next();
             at = l;
         }
-        if let Some((l, p)) = next {
-            self.selection = Selection::Note(Elem::new(l, Some(p)));
+        if let Some(e) = next {
+            self.selection = Selection::Note(e);
         }
     }
 
     pub fn articulation(&mut self, a: Articulation) {
+        if let Selection::Note(Elem { loc, grace: Some(id), .. }) = self.selection
+            && a.fits_graces()
+        {
+            self.edit(|t| t.toggle_grace_articulation(loc, id, a));
+            return;
+        }
         let locs = self.events();
         // One press gives a mixed selection the mark everywhere; the next takes it off.
         let has = |s: &Score, l: Loc| s.event(l).is_none_or(|e| e.is_rest() || e.artics.contains(&a));
@@ -2110,7 +2129,7 @@ fn add_grace(g: &mut Graces, id: GraceId, pitch: Pitch) {
     let index = id.index.min(g.notes.len());
     let beside = index.checked_sub(1).or((!g.notes.is_empty()).then_some(0));
     let dur = beside.map_or(if id.after { several } else { single }, |i| g.notes[i].dur);
-    g.notes.insert(index, Grace { dur, pitches: vec![pitch] });
+    g.notes.insert(index, Grace::new(dur, [pitch]));
 }
 
 /// Pages sized for the music, or as asked for.
@@ -2347,7 +2366,7 @@ mod tests {
     fn graces(e: &Editor, quarters: i64) -> (Vec<String>, Vec<String>) {
         let ev = e.score().event(Loc { staff: staff(0), measure: 0, voice: 0, at: Frac::new(quarters, 4) }).unwrap();
         let show = |g: &Graces| {
-            let one = |n: &Grace| format!("{} {}", n.pitches.iter().map(Pitch::to_string).collect::<Vec<_>>().join("+"), n.dur);
+            let one = |n: &Grace| format!("{} {}", n.pitches().map(|p| p.to_string()).collect::<Vec<_>>().join("+"), n.dur);
             g.notes.iter().map(one).collect()
         };
         (show(&ev.before), show(&ev.after))
@@ -2556,6 +2575,32 @@ mod tests {
         assert_eq!(heard(&mut e), None);
         e.octave(1);
         assert!(heard(&mut e).unwrap().1.contains(' '), "the first chord of those moved");
+    }
+
+    #[test]
+    fn what_is_said_of_a_grace_note_is_not_said_of_its_note() {
+        let mut e = Editor::new(Score::new("", vec![instrument("violin").unwrap()], 1, TimeSig::new(4, 4), Key::new(0)));
+        let at = Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::ZERO };
+        let (low, high) = (Pitch::new(Step::A, 0, 4), Pitch::new(Step::C, 0, 5));
+        e.edit(|t| {
+            t.enter(at, Dur::new(Base::Quarter), &[high]);
+            t.set_graces(at, false, |g| g.notes = vec![Grace::new(Dur::new(Base::Eighth), [low])])
+        });
+        let grace = Elem { loc: at, grace: Some(GraceId { after: false, index: 0 }), pitch: Some(low) };
+        e.selection = Selection::Note(grace);
+        e.articulation(Articulation::Accent);
+        e.set_reminder(Reminder::Bracketed);
+        assert_eq!(e.reminder(), Some(Reminder::Bracketed));
+        // On to the note itself, once it has a finger.
+        e.set_finger(Finger::new(2));
+        assert_eq!(e.selection, Selection::Note(Elem::new(at, Some(high))));
+        let event = e.score().event(at).unwrap();
+        assert_eq!((event.before.notes[0].artics.len(), event.before.notes[0].notes[0].finger), (1, Finger::new(2)));
+        assert_eq!((event.artics.len(), event.notes[0]), (0, Note::new(high)));
+        // A fermata is for the note.
+        e.selection = Selection::Note(grace);
+        e.articulation(Articulation::Fermata);
+        assert_eq!(e.score().event(at).unwrap().artics, [Articulation::Fermata]);
     }
 
     #[test]
@@ -2791,7 +2836,7 @@ mod tests {
         e.accidental(-1);
         assert_eq!(pitches(&e, 0, 0)[0], "A5");
         e.add_grace(false);
-        assert_eq!(e.score().event(e.events()[0]).unwrap().before.notes[0].pitches[0].to_string(), "A5");
+        assert_eq!(e.score().event(e.events()[0]).unwrap().before.notes[0].notes[0].pitch.to_string(), "A5");
         e.score().check().unwrap();
     }
 

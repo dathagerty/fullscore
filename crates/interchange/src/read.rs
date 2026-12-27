@@ -158,7 +158,8 @@ struct Loose {
     /// Said to take its time from the note before.
     trailing: bool,
     dur: Option<Dur>,
-    pitches: Vec<Pitch>,
+    notes: Vec<Note>,
+    artics: Vec<Articulation>,
     slash: bool,
 }
 
@@ -842,26 +843,11 @@ impl<'a> Reader<'a> {
                         Some("square" | "double-square") => Articulation::LongFermata,
                         _ => Articulation::Fermata,
                     };
-                    add_mark(&mut list[i].event, kind);
+                    add_mark(&mut list[i].event.artics, kind);
                 }
-                "articulations" => {
-                    for a in notation.children().filter(Node::is_element) {
-                        let marks: &[Articulation] = match a.tag_name().name() {
-                            "staccato" => &[Articulation::Staccato],
-                            "staccatissimo" | "spiccato" => &[Articulation::Staccatissimo],
-                            "caesura" => &[Articulation::Caesura],
-                            "tenuto" => &[Articulation::Tenuto],
-                            "accent" => &[Articulation::Accent],
-                            "strong-accent" => &[Articulation::Marcato],
-                            "detached-legato" => &[Articulation::Tenuto, Articulation::Staccato],
-                            "breath-mark" => &[Articulation::Breath],
-                            _ => &[],
-                        };
-                        if marks.is_empty() {
-                            self.lose("less common articulations");
-                        }
-                        marks.iter().for_each(|a| add_mark(&mut list[i].event, *a));
-                    }
+                "articulations" | "technical" => {
+                    let e = &mut list[i].event;
+                    self.playing(notation, pitch, &mut e.artics, &mut e.notes);
                 }
                 "dynamics" => {
                     for d in notation.children().filter(Node::is_element) {
@@ -889,35 +875,6 @@ impl<'a> Reader<'a> {
                         }
                     }
                 }
-                "technical" => {
-                    for t in notation.children().filter(Node::is_element) {
-                        match t.tag_name().name() {
-                            "up-bow" => add_mark(&mut list[i].event, Articulation::UpBow),
-                            "down-bow" => add_mark(&mut list[i].event, Articulation::DownBow),
-                            "harmonic" => add_mark(&mut list[i].event, Articulation::Harmonic),
-                            "stopped" => add_mark(&mut list[i].event, Articulation::Stopped),
-                            "open" | "open-string" => add_mark(&mut list[i].event, Articulation::Open),
-                            "snap-pizzicato" => add_mark(&mut list[i].event, Articulation::Snap),
-                            kind @ ("fingering" | "thumb-position") => {
-                                let finger = if kind == "fingering" { t.text().and_then(|t| t.trim().parse().ok()) } else { Some(Finger::THUMB) };
-                                let note = list[i].event.notes.iter_mut().find(|n| Some(n.pitch) == pitch);
-                                match note.filter(|n| finger.is_some() && n.finger.is_none()) {
-                                    Some(note) => note.finger = finger,
-                                    None => self.lose("fingerings with more than one finger for a note"),
-                                }
-                            }
-                            "string" => {
-                                let string = t.text().and_then(|t| t.trim().parse().ok()).filter(|n| (1..=9).contains(n));
-                                let note = list[i].event.notes.iter_mut().find(|n| Some(n.pitch) == pitch);
-                                match note.filter(|_| string.is_some()) {
-                                    Some(note) => note.string = string,
-                                    None => self.lose("numbers of strings"),
-                                }
-                            }
-                            _ => self.lose("less common playing marks"),
-                        }
-                    }
-                }
                 "arpeggiate" => {
                     let down = notation.attribute("direction") == Some("down");
                     list[i].event.arpeggio = Some(if down { Arpeggio::Down } else { Arpeggio::Up });
@@ -925,6 +882,57 @@ impl<'a> Reader<'a> {
                 "non-arpeggiate" => self.lose("brackets beside chords"),
                 "glissando" | "slide" => list[i].event.gliss |= notation.attribute("type") == Some("start") && self.kits[part][m].is_none(),
                 _ => {}
+            }
+        }
+    }
+
+    /// Reads how a note is played: its articulations, or the technique, finger and string.
+    fn playing(&mut self, n: Node, pitch: Option<Pitch>, artics: &mut Vec<Articulation>, notes: &mut [Note]) {
+        if n.has_tag_name("articulations") {
+            for a in n.children().filter(Node::is_element) {
+                let marks: &[Articulation] = match a.tag_name().name() {
+                    "staccato" => &[Articulation::Staccato],
+                    "staccatissimo" | "spiccato" => &[Articulation::Staccatissimo],
+                    "caesura" => &[Articulation::Caesura],
+                    "tenuto" => &[Articulation::Tenuto],
+                    "accent" => &[Articulation::Accent],
+                    "strong-accent" => &[Articulation::Marcato],
+                    "detached-legato" => &[Articulation::Tenuto, Articulation::Staccato],
+                    "breath-mark" => &[Articulation::Breath],
+                    _ => &[],
+                };
+                if marks.is_empty() {
+                    self.lose("less common articulations");
+                }
+                marks.iter().for_each(|a| add_mark(artics, *a));
+            }
+            return;
+        }
+        for t in n.children().filter(Node::is_element) {
+            match t.tag_name().name() {
+                "up-bow" => add_mark(artics, Articulation::UpBow),
+                "down-bow" => add_mark(artics, Articulation::DownBow),
+                "harmonic" => add_mark(artics, Articulation::Harmonic),
+                "stopped" => add_mark(artics, Articulation::Stopped),
+                "open" | "open-string" => add_mark(artics, Articulation::Open),
+                "snap-pizzicato" => add_mark(artics, Articulation::Snap),
+                kind @ ("fingering" | "thumb-position") => {
+                    let finger = if kind == "fingering" { t.text().and_then(|t| t.trim().parse().ok()) } else { Some(Finger::THUMB) };
+                    let note = notes.iter_mut().find(|n| Some(n.pitch) == pitch);
+                    match note.filter(|n| finger.is_some() && n.finger.is_none()) {
+                        Some(note) => note.finger = finger,
+                        None => self.lose("fingerings with more than one finger for a note"),
+                    }
+                }
+                "string" => {
+                    let string = t.text().and_then(|t| t.trim().parse().ok()).filter(|n| (1..=9).contains(n));
+                    let note = notes.iter_mut().find(|n| Some(n.pitch) == pitch);
+                    match note.filter(|_| string.is_some()) {
+                        Some(note) => note.string = string,
+                        None => self.lose("numbers of strings"),
+                    }
+                }
+                _ => self.lose("less common playing marks"),
             }
         }
     }
@@ -1070,15 +1078,13 @@ impl<'a> Reader<'a> {
         if all(n, "tie").next().is_some() {
             self.lose("ties on grace notes");
         }
-        if matches!(reminder(n), Reminder::Bracketed) {
-            self.lose("parentheses around accidentals of grace notes");
-        }
+        let note = Note { reminder: reminder(n), ..Note::new(pitch) };
         match slurs.graces.last_mut().filter(|l| child(n, "chord").is_some() && l.spot == spot) {
-            Some(l) => l.pitches.push(pitch),
+            Some(l) => l.notes.push(note),
             None => {
                 let trailing = g.attribute("steal-time-previous").is_some();
                 let slash = g.attribute("slash") == Some("yes");
-                slurs.graces.push(Loose { spot: spot.clone(), trailing, dur: value(n), pitches: vec![pitch], slash });
+                slurs.graces.push(Loose { spot: spot.clone(), trailing, dur: value(n), notes: vec![note], artics: vec![], slash });
             }
         }
         let last = slurs.graces.len() - 1;
@@ -1086,6 +1092,14 @@ impl<'a> Reader<'a> {
             match mark.tag_name().name() {
                 "slur" => self.slur(mark, End { spot: spot.clone(), grace: Some(last), way: way(mark) }, slurs),
                 "tied" | "tuplet" => {}
+                "articulations" | "technical" => {
+                    let g = &mut slurs.graces[last];
+                    self.playing(mark, Some(pitch), &mut g.artics, &mut g.notes);
+                    let had = g.artics.len();
+                    g.artics.retain(|a| a.fits_graces());
+                    (g.artics.len()..had).for_each(|_| self.lose("marks on grace notes"));
+                }
+                "ornaments" => self.lose("ornaments on grace notes"),
                 _ => self.lose("marks on grace notes"),
             }
         }
@@ -1125,8 +1139,8 @@ impl<'a> Reader<'a> {
                 if home.is_none() && let Some((spot, r)) = find(bars, &first.spot, after) {
                     let g = if after { &mut r.event.after } else { &mut r.event.before };
                     if g.notes.is_empty() && run.len() <= MAX_GRACES {
-                        g.notes = run.iter().map(|l| Grace { dur: l.dur.unwrap_or(usual), pitches: l.pitches.clone() }).collect();
-                        g.notes.iter_mut().for_each(|n| n.pitches.sort_by_key(|p| (p.diatonic(), p.alter)));
+                        g.notes = run.iter().map(|l| Grace { dur: l.dur.unwrap_or(usual), notes: l.notes.clone(), artics: l.artics.clone() }).collect();
+                        g.notes.iter_mut().for_each(|g| g.notes.sort_by_key(|n| (n.pitch.diatonic(), n.pitch.alter)));
                         g.slash = run.iter().any(|l| l.slash);
                         home = Some((spot, after));
                     }
@@ -1861,9 +1875,9 @@ fn first_sound<'a>(m: &Node<'a, 'a>) -> Option<&'a str> {
     all(*m, "note").find_map(|n| child(n, "instrument")?.attribute("id"))
 }
 
-fn add_mark(e: &mut Event, a: Articulation) {
-    if !e.artics.iter().any(|x| *x == a || x.excludes(a)) {
-        e.artics.push(a);
+fn add_mark(artics: &mut Vec<Articulation>, a: Articulation) {
+    if !artics.iter().any(|x| *x == a || x.excludes(a)) {
+        artics.push(a);
     }
 }
 
@@ -2058,9 +2072,13 @@ fn needed_signs(part: usize, score: &mut Score) {
         for (m, all) in needed.iter().enumerate() {
             for r in all {
                 let e = &mut score.parts[part].staves[r.staff.staff].measures[m].voices[r.voice][r.event];
-                let side = if r.side == Side::Second { &mut e.alternate } else { &mut e.notes };
+                let side = match r.side {
+                    Side::First => &mut e.notes,
+                    Side::Second => &mut e.alternate,
+                    Side::Grace(id) => &mut if id.after { &mut e.after } else { &mut e.before }.notes[id.index].notes,
+                };
                 let shown = |n: &&mut Note| n.pitch == r.sounding && n.reminder == Reminder::Shown;
-                side.iter_mut().filter(shown).filter(|_| !matches!(r.side, Side::Grace(_))).for_each(|n| n.reminder = Reminder::None);
+                side.iter_mut().filter(shown).for_each(|n| n.reminder = Reminder::None);
             }
         }
     }

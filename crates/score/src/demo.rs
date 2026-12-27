@@ -158,7 +158,7 @@ fn token(t: &str) -> Event {
     let graces: Vec<&str> = graces.split(',').filter(|g| !g.is_empty()).collect();
     e.before.slash = graces.len() == 1;
     let dur = Dur::new(if graces.len() == 1 { Base::Eighth } else { Base::N16 });
-    e.before.notes = graces.iter().map(|g| Grace { dur, pitches: vec![g.parse().expect("a pitch")] }).collect();
+    e.before.notes = graces.iter().map(|g| Grace::new(dur, [g.parse().expect("a pitch")])).collect();
     e.slur_start = all.contains('(');
     e.slur_end = all.contains(')');
     for m in marks {

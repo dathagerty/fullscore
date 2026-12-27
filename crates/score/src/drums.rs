@@ -183,8 +183,8 @@ impl Instrument {
                 notes.dedup_by_key(|n| n.pitch);
             }
             for g in e.before.notes.iter_mut().chain(&mut e.after.notes) {
-                g.pitches.sort_by_key(|p| (p.diatonic(), p.alter));
-                g.pitches.dedup();
+                model::sort_notes(&mut g.notes);
+                g.notes.dedup_by_key(|n| n.pitch);
             }
         }
     }

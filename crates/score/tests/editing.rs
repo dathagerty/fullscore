@@ -157,7 +157,7 @@ fn accidentals_remind_when_asked_to() {
     doc.undo();
 
     // On one note, until its pitch changes.
-    assert!(doc.edit(|t| t.set_reminder(at(1, 0, 1), p("F5"), Reminder::Bracketed)));
+    assert!(doc.edit(|t| t.set_reminder(at(1, 0, 1), None, p("F5"), Reminder::Bracketed)));
     assert_eq!(signs(&doc, 1), "(-");
     let s = doc.score();
     assert_eq!(from_json(&to_json(s)).unwrap(), *s);
@@ -169,7 +169,7 @@ fn accidentals_remind_when_asked_to() {
 fn a_reminder_stays_on_the_first_of_tied_notes() {
     let mut doc = doc(2, (4, 4));
     doc.edit(|t| t.enter(at(0, 0, 1), d("1/1"), &[p("C5")]));
-    doc.edit(|t| t.set_reminder(at(0, 0, 1), p("C5"), Reminder::Shown));
+    doc.edit(|t| t.set_reminder(at(0, 0, 1), None, p("C5"), Reminder::Shown));
     assert!(doc.edit(|t| t.set_time(0, TimeSig::new(3, 4))));
     assert_eq!(show(&doc, V1, 0), "C5~ 1/2. | C5 1/4, r 1/4, r 1/4 | -");
     let with = |m| doc.score().voice(V1, m, 0)[0].notes[0].reminder;
@@ -522,11 +522,11 @@ fn impossible_marks_in_a_file_are_refused() {
 }
 
 fn grace(dur: &str, pitches: &[&str]) -> Grace {
-    Grace { dur: d(dur), pitches: pitches.iter().map(|x| p(x)).collect() }
+    Grace::new(d(dur), pitches.iter().map(|x| p(x)))
 }
 /// Pitches of the graces on one side of the event at a place.
 fn graces(doc: &Document, loc: Loc, after: bool) -> Vec<String> {
-    let name = |g: &Grace| g.pitches.iter().map(Pitch::to_string).collect::<Vec<_>>().join("+");
+    let name = |g: &Grace| g.pitches().map(|p| p.to_string()).collect::<Vec<_>>().join("+");
     doc.score().event(loc).unwrap().graces(after).notes.iter().map(name).collect()
 }
 
@@ -586,7 +586,7 @@ fn grace_notes_can_be_changed_one_at_a_time() {
     });
     assert_eq!(graces(&doc, at(0, 0, 1), false), ["A4+B4"]);
     // Taking the last one away leaves nothing of the group's marks.
-    doc.edit(|t| t.set_graces(at(0, 0, 1), false, |g| g.notes[0].pitches.clear()));
+    doc.edit(|t| t.set_graces(at(0, 0, 1), false, |g| g.notes[0].notes.clear()));
     assert_eq!(doc.score().event(at(0, 0, 1)).unwrap().before, Graces::default());
     doc.undo();
     assert_eq!(graces(&doc, at(0, 0, 1), false), ["A4+B4"]);
@@ -1740,4 +1740,35 @@ fn a_note_on_the_other_staff_stays_in_its_voice() {
     // What is left of it stays there when it is cut short.
     doc.edit(|t| t.enter(on(1, 1), d("1/16"), &[p("G4")]));
     assert!(!doc.score().has_guests(upper, 0) || doc.score().event(on(1, 2)).unwrap().set.cross == -1);
+}
+
+#[test]
+fn grace_notes_have_marks_of_their_own() {
+    let mut doc = doc(1, (4, 4));
+    let first = GraceId { after: false, index: 0 };
+    doc.edit(|t| {
+        t.enter(at(0, 0, 1), d("1/4"), &[p("C5")]);
+        t.set_graces(at(0, 0, 1), false, |g| g.notes = vec![grace("1/16", &["A4", "F5"]), grace("1/16", &["B4"])]);
+    });
+    // With nothing to say, they are written as they always were.
+    assert!(to_json(doc.score()).contains(r#""pitches":["A4","F5"]"#));
+    doc.edit(|t| {
+        assert!(t.toggle_grace_articulation(at(0, 0, 1), first, Articulation::Staccato));
+        assert!(!t.toggle_grace_articulation(at(0, 0, 1), first, Articulation::Fermata));
+        assert!(!t.toggle_grace_articulation(at(0, 0, 1), first, Articulation::Breath));
+        t.set_reminder(at(0, 0, 1), Some(first), p("F5"), Reminder::Bracketed);
+        t.set_finger(at(0, 0, 1), Some(first), p("A4"), Finger::new(2));
+    });
+    let s = doc.score();
+    let e = s.event(at(0, 0, 1)).unwrap();
+    let g = e.grace(first).unwrap();
+    assert_eq!((g.artics.as_slice(), g.notes[0].finger, g.notes[1].reminder), (&[Articulation::Staccato][..], Finger::new(2), Reminder::Bracketed));
+    assert!(e.artics.is_empty() && e.notes[0].finger.is_none());
+    let sign = s.read(V1, 0, false).into_iter().find(|n| n.written == p("F5")).unwrap();
+    assert_eq!((sign.needed, sign.sign), (false, Some(true)));
+    let text = to_json(s);
+    assert_eq!(from_json(&text).unwrap(), *s);
+    assert!(from_json(&text.replacen(r#""artics":["staccato"]"#, r#""artics":["fermata"]"#, 1)).is_err());
+    doc.edit(|t| t.toggle_grace_articulation(at(0, 0, 1), first, Articulation::Staccato));
+    assert!(doc.score().event(at(0, 0, 1)).unwrap().before.notes[0].artics.is_empty());
 }

@@ -143,6 +143,7 @@ impl Chord {
         self.heads.iter_mut().for_each(|h| h.dx *= k);
         self.accidentals.iter_mut().for_each(|a| a.1 *= k);
         self.dots.iter_mut().for_each(|d| d.0 *= k);
+        self.marks.iter_mut().for_each(|m| m.1 *= k);
         self.ledgers.iter_mut().for_each(|l| (l.0, l.1) = (l.0 * k, l.1 * k));
         (self.left, self.right) = (self.left * k, self.right * k);
         let far = if self.up { self.heads.first() } else { self.heads.last() }.map_or(4, |h| h.pos) as f32 / 2.0;
@@ -184,7 +185,7 @@ impl Chord {
         let mut y = f32::MAX;
         self.heads.iter().for_each(|h| y = y.min(h.pos as f32 / 2.0 - 0.5 * self.scale));
         self.stem.iter().for_each(|s| y = y.min(s.tip));
-        self.marks.iter().for_each(|m| y = y.min(m.2 + music_bounds(m.0).min.y));
+        self.marks.iter().for_each(|m| y = y.min(m.2 + music_bounds(m.0).min.y * self.scale));
         self.rest.iter().for_each(|r| y = y.min(r.2 + music_bounds(r.0).min.y));
         self.strokes().iter().for_each(|s| y = y.min(s.1 - s.2 / 2.0));
         y
@@ -193,7 +194,7 @@ impl Chord {
         let mut y = f32::MIN;
         self.heads.iter().for_each(|h| y = y.max(h.pos as f32 / 2.0 + 0.5 * self.scale));
         self.stem.iter().for_each(|s| y = y.max(s.tip));
-        self.marks.iter().for_each(|m| y = y.max(m.2 + music_bounds(m.0).max.y));
+        self.marks.iter().for_each(|m| y = y.max(m.2 + music_bounds(m.0).max.y * self.scale));
         self.rest.iter().for_each(|r| y = y.max(r.2 + music_bounds(r.0).max.y));
         self.strokes().iter().for_each(|s| y = y.max(s.1 + s.2 / 2.0));
         y
@@ -837,9 +838,11 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cu
         for (id, g) in e.all_graces() {
             // Stems go up, except in a lower voice.
             let up = Some(!both || settled.unwrap_or(true));
-            let notes = g.pitches.iter().map(|p| Note::new(*p)).collect();
-            let mut small = chord(&Event::chord(g.dur, notes), place, &r, ([false; VOICES], false), up, &show(Side::Grace(id)));
+            let one = Event { artics: g.artics.clone(), ..Event::chord(g.dur, g.notes.clone()) };
+            let mut small = chord(&one, place, &r, ([false; VOICES], false), up, &show(Side::Grace(id)));
             small.shrink(smufl::GRACE);
+            small.marks.clear();
+            articulate(&mut small, &one, both, r.of.lines, staff);
             small.grace = Some(id);
             if id.index == 0 && e.graces(id.after).slash {
                 small.left = small.left.max(0.7 - small.stem.as_ref().map_or(0.0, |s| s.dx));
@@ -1151,16 +1154,27 @@ fn chord(
         c.right += if a == Articulation::Caesura { 2.1 } else { 0.6 };
     }
 
+    articulate(&mut c, e, both, r.of.lines, staff);
+    c
+}
+
+/// Puts articulations, fingers and strings on a chord whose heads and stem have their places.
+fn articulate(c: &mut Chord, e: &Event, both: bool, lines: u8, staff: StaffId) {
+    let k = c.scale;
+    let ends = |h: Option<&Head>| h.map_or(4, |h| h.pos) as f32 / 2.0;
+    let (hi, lo) = (ends(c.heads.first()), ends(c.heads.last()));
     // Articulations go by the heads, away from the stem; fermatas and marcato always above.
-    let mut near_y = if c.up { lo as f32 / 2.0 + 0.5 } else { hi as f32 / 2.0 - 0.5 };
-    let mut far_y = c.stem.as_ref().map_or(hi as f32 / 2.0 - 0.5, |s| if s.up { s.tip } else { hi as f32 / 2.0 - 0.5 });
+    let mut near_y = if c.up { lo + 0.5 * k } else { hi - 0.5 * k };
+    let mut far_y = c.stem.as_ref().map_or(hi - 0.5 * k, |s| if s.up { s.tip } else { hi - 0.5 * k });
     if !c.up || both {
         far_y = far_y.min(near_y);
     }
     if let (true, None, Some((_, y, h))) = (c.up, &c.stem, c.strokes()) {
         far_y = far_y.min(y - h / 2.0);
     }
-    let (first, last) = smufl::lines(r.of.lines);
+    // Below it all.
+    let mut under = c.stem.as_ref().filter(|s| !s.up).map_or(lo + 0.5 * k, |s| s.tip.max(lo + 0.5 * k));
+    let (first, last) = smufl::lines(lines);
     let mut marks = e.artics.clone();
     marks.retain(|a| !a.ends());
     marks.sort_by_key(|a| *a as u8);
@@ -1180,32 +1194,31 @@ fn chord(
     let (outer, inner): (Vec<_>, Vec<_>) = signs.partition(|s| s.3);
     for (glyph, above, small, _) in inner.into_iter().chain(fingers).chain(outer) {
         let b = music_bounds(glyph);
-        let (w, h) = (b.max.x - b.min.x, b.max.y - b.min.y);
-        let x = (HEAD - w) / 2.0;
+        let (w, h) = ((b.max.x - b.min.x) * k, (b.max.y - b.min.y) * k);
+        let x = (HEAD * k - w) / 2.0;
         if above {
             let from = if c.up { &mut far_y } else { &mut near_y };
-            let mut base = *from - 0.35;
+            let mut base = *from - 0.35 * k;
             // Dots and dashes inside the staff belong in a space; the rest stay outside it.
             if small && base > first {
                 base = base.floor() + 0.5 + h / 2.0 - if (base.floor() + 0.5 + h / 2.0) > base { 1.0 } else { 0.0 };
             } else {
                 base = base.min(first - 0.3);
             }
-            c.marks.push((glyph, x, base));
+            c.marks.push((glyph, x, base - b.max.y * k));
             *from = base - h;
         } else {
-            let mut top = near_y + 0.35;
+            let mut top = under + 0.35 * k;
             if small && top < last {
                 let centre = (top + h / 2.0 - 0.5).ceil() + 0.5;
                 top = centre - h / 2.0;
-            } else {
+            } else if top + h > first - 0.3 {
                 top = top.max(last + 0.3);
             }
-            c.marks.push((glyph, x, top));
-            near_y = top + h;
+            c.marks.push((glyph, x, top - b.min.y * k));
+            under = top + h;
         }
     }
-    c
 }
 
 /// An ornament with its alterations as they are read rather than as they sound.

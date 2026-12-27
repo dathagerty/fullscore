@@ -91,7 +91,7 @@ fn tuplets_graces_and_tremolos_are_read() {
     let s = violin(&music);
     let events = voice(&s, 0, 0);
     assert_eq!(events.iter().map(|e| e.dur.len()).collect::<Vec<_>>(), [Frac::new(1, 12), Frac::new(1, 12), Frac::new(1, 12), Frac::new(1, 4), Frac::new(1, 2)]);
-    let graces = |g: &Graces| g.notes.iter().map(|g| g.pitches[0].midi()).collect::<Vec<_>>();
+    let graces = |g: &Graces| g.notes.iter().map(|g| g.notes[0].pitch.midi()).collect::<Vec<_>>();
     assert_eq!((graces(&events[3].before), graces(&events[3].after)), (vec![65], vec![67, 69]));
     assert!(events[3].before.slash);
     assert_eq!((events[4].tremolo, events[4].alternate[0].pitch.midi()), (3, 67));

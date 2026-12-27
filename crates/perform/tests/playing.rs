@@ -295,7 +295,7 @@ fn a_hairpin_does_not_run_on_after_a_repeat() {
 
 fn graces(doc: &mut Document, l: Loc, after: bool, slash: bool, dur: &str, pitches: &[&str]) {
     let dur: Dur = dur.parse().unwrap();
-    let notes = pitches.iter().map(|p| Grace { dur, pitches: vec![p.parse().unwrap()] }).collect();
+    let notes = pitches.iter().map(|p| Grace::new(dur, [p.parse().unwrap()])).collect();
     assert!(doc.edit(|t| t.set_graces(l, after, |g| *g = Graces { notes, slash, slur: false })));
 }
 
@@ -353,7 +353,7 @@ fn percussion_is_struck_by_name_not_pitch() {
     let mut doc = blank(&["percussion"], 1);
     write(&mut doc, 0, &[("F4 F5", "1/4"), ("C#5", "1/4"), ("C5", "1/2")]);
     doc.edit(|t| t.set_tremolo(loc(0, 0, f(1, 2)), 3));
-    doc.edit(|t| t.set_graces(loc(0, 0, f(1, 4)), false, |g| g.notes = vec![Grace { dur: Dur::new(Base::Eighth), pitches: vec!["C5".parse().unwrap()] }]));
+    doc.edit(|t| t.set_graces(loc(0, 0, f(1, 4)), false, |g| g.notes = vec![Grace::new(Dur::new(Base::Eighth), ["C5".parse().unwrap()])]));
     let p = Performance::new(doc.score());
     assert!(p.tracks[0].kit && p.tracks[0].sound(Manner::Solo, Colour::Plain) == ORCHESTRAL);
     let keys: Vec<u8> = p.notes.iter().map(|n| n.key).collect();
