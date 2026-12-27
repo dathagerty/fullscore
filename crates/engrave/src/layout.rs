@@ -552,6 +552,34 @@ impl Layout {
         })
     }
 
+    /// Where a line that lasts starts and ends, wherever those are.
+    pub fn line_ends(&self, id: DirectionId) -> Option<[Pt; 2]> {
+        let marks = self.systems.iter().flat_map(|s| s.marks.marks.iter().map(|m| (m, s.staff_y[m.row])));
+        let mut of = marks.filter(|(m, _)| m.id == Some(id.into())).map(|(m, y)| (m, y + (m.top() + m.bottom()) / 2.0));
+        let (first, y0) = of.next()?;
+        let (last, y1) = of.next_back().unwrap_or((first, y0));
+        // Beside words, not on them.
+        let beside = if matches!(first.sign, Sign::Gradual(_)) { 0.7 } else { 0.0 };
+        Some([pt(first.x0 - beside, y0), pt(last.x1, y1)])
+    }
+
+    /// The moment nearest to a point at which something on a staff starts, a beat does, or a measure
+    /// ends.
+    pub fn moment_near(&self, score: &Score, staff: StaffId, p: Pt) -> Option<(usize, Frac)> {
+        let m = self.locate(p)?.measure;
+        let info = score.measures.get(m)?;
+        let mut all: Vec<Frac> = (0..VOICES).flat_map(|v| with_onsets(score.voice(staff, m, v)).map(|o| o.0)).collect();
+        let (beat, late) = (info.time.beat(), score.late(m));
+        let mut at = late.floor_to(beat);
+        while at < late + info.len() {
+            all.extend((at >= late).then(|| at - late));
+            at += beat;
+        }
+        all.push(info.len());
+        let near = all.into_iter().filter_map(|at| Some((at, (self.x_of(m, at)? - p.x).abs())));
+        near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|n| (m, n.0))
+    }
+
     fn find(&self, measure: usize) -> Option<(&System, usize)> {
         let si = self.systems.partition_point(|s| s.measures().end <= measure);
         let s = self.systems.get(si)?;

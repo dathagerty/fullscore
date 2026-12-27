@@ -1786,3 +1786,23 @@ fn a_cresc_with_dashes_is_said_again_on_the_next_system() {
     assert!(again.len() > 8 && again.replace("(cresc.)", "").is_empty(), "{said}");
     assert!(marked.len() > said.len() + said.len() / 2, "dashes between");
 }
+
+#[test]
+fn the_ends_of_a_line_are_where_it_is_drawn() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 40, TimeSig::new(4, 4), Key::new(0)));
+    let id = StaffId { part: 0, staff: 0 };
+    doc.edit(|t| {
+        for measure in 0..40 {
+            t.enter(Loc { staff: id, measure, voice: 0, at: Frac::ZERO }, Dur::new(Base::Half), &["C5".parse().unwrap()]);
+        }
+        t.add_direction(id, 1, Direction::new(Frac::new(1, 2), DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(20, 1), words: None }));
+    });
+    let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Wrapped { width: 100.0 });
+    let [a, b] = layout.line_ends(DirectionId { staff: id, measure: 1, index: 0 }).unwrap();
+    assert!(b.y > a.y + 10.0, "on another system");
+    assert_eq!(layout.moment_near(doc.score(), id, a), Some((1, Frac::new(1, 2))));
+    assert_eq!(layout.moment_near(doc.score(), id, b), Some((21, Frac::new(1, 2))));
+    // Beats count too, where nothing starts.
+    let x = layout.x_of(21, Frac::new(3, 4)).unwrap();
+    assert_eq!(layout.moment_near(doc.score(), id, pt(x, b.y)), Some((21, Frac::new(3, 4))));
+}

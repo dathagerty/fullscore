@@ -36,6 +36,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
   accidentals for the notes they use. Spread chords, glissandos, bowings, fingerings, string numbers, harmonics, breaths, caesuras, short and long fermatas (over notes, rests, silent measures or barlines),
   stopped and open horn, and snap and left-hand pizzicato.
 - *cresc.* and *dim.* with dashes for as long as they last, which playback follows.
+- Hairpins, octave lines and pedals are made longer or shorter by pulling their ends, and snap to notes and beats.
 - Artificial harmonics with one tap: a diamond a fourth above, or wherever you move it, heard as high as they sound. Any note can have a diamond, cross, triangle or slash for a head.
 - Lyrics in up to twelve verses, with hyphens and lines that follow the notes. Type them straight through, or paste a whole
   verse. Dynamics move above a staff that is sung.

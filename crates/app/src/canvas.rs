@@ -25,6 +25,8 @@ enum Gesture {
     Mark { start: Pos2, from: [i16; 2], begun: bool },
     /// Pulling the selected slur by its start, middle or end: how it was before.
     Bend { start: Pos2, from: Bend, by: usize, begun: bool },
+    /// Pulling the selected line by its start or end: where that was.
+    Line { start: Pos2, end: bool, from: Pt, begun: bool },
     /// Moving a staff down or up: how far down it was before.
     Staff { start: Pos2, from: i16, begun: bool },
     /// Two fingers, until all are lifted.
@@ -380,6 +382,20 @@ impl Canvas {
                 }
                 None
             }
+            Gesture::Line { start, end, from, begun } => {
+                let d = (at - start) / self.zoom;
+                let to = engrave::pt(from.x + d.x, from.y + d.y);
+                let staff = ed.line_selected().map(|l| l.0.staff);
+                let (layout, score) = ed.laid_out(width);
+                let to = staff.and_then(|s| layout.moment_near(score, s, to));
+                let begun = to.is_some_and(|to| ed.pull_line_to(end, to, begun)) || begun;
+                self.gesture = Gesture::Line { start, end, from, begun };
+                if released {
+                    self.gesture = Gesture::Idle;
+                    self.tap = None;
+                }
+                None
+            }
             Gesture::Staff { start, from, begun } => {
                 let to = (f32::from(from) + (at.y - start.y) / self.zoom * 10.0).round().clamp(-9999.0, 9999.0) as i16;
                 let begun = ed.move_staff_to(if to.abs() < 3 { 0 } else { to }, begun) || begun;
@@ -410,7 +426,9 @@ impl Canvas {
                     let pulled = ed.slur_bend().and_then(|from| Some((from, handle(ed, width, p, reach.max(8.0 / self.zoom))?)));
                     let held = ed.staff_to_move().and_then(|(s, m)| ed.layout(width).staff_handle(s, m));
                     let held = held.filter(|h| (h.x - p.x).hypot(h.y - p.y) <= reach.max(8.0 / self.zoom)).and_then(|_| ed.staff_moved());
+                    let line = line_end(ed, width, p, reach.max(8.0 / self.zoom));
                     self.gesture = match mark {
+                        _ if let Some((end, from)) = line => Gesture::Line { start, end, from, begun: false },
                         _ if let Some(from) = held => Gesture::Staff { start, from, begun: false },
                         _ if let Some((from, by)) = pulled => Gesture::Bend { start, from, by, begun: false },
                         Some(from) => Gesture::Mark { start, from, begun: false },
@@ -708,6 +726,10 @@ fn target(ed: &mut Editor, width: f32, p: Pt) -> Option<Target> {
 /// Where the selected slur can be pulled: its start (0), middle (1) and end (2). One that goes on
 /// from line to line has a middle on each.
 fn handles(ed: &mut Editor, width: f32) -> Vec<(usize, Pt)> {
+    if let Some((id, _)) = ed.line_selected() {
+        let ends = ed.layout(width).line_ends(id);
+        return ends.into_iter().flatten().enumerate().map(|(i, p)| (2 * i, p)).collect();
+    }
     let Selection::Slur(id) = ed.selection else { return vec![] };
     let mut out = Vec::new();
     for (_, c, ends) in ed.layout(width).slurs().filter(|s| s.0 == id) {
@@ -722,6 +744,26 @@ fn handles(ed: &mut Editor, width: f32) -> Vec<(usize, Pt)> {
 fn handle(ed: &mut Editor, width: f32, p: Pt, reach: f32) -> Option<usize> {
     let all = handles(ed, width).into_iter().map(|(i, h)| (i, (h.x - p.x).hypot(h.y - p.y)));
     all.filter(|h| h.1 <= reach).min_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
+}
+
+/// The end of the selected line under a point: whether it is the last, and where it is. What is
+/// between them stays free to move all of it.
+fn line_end(ed: &mut Editor, width: f32, p: Pt, reach: f32) -> Option<(bool, Pt)> {
+    let (id, _) = ed.line_selected()?;
+    let [a, b] = ed.layout(width).line_ends(id)?;
+    let level = (a.y - b.y).abs() < 1.0;
+    let near = |e: Pt, inward: f32| {
+        let within = (p.x - e.x) * inward;
+        let most = if level && within > 0.0 { reach.min((b.x - a.x) / 3.0) } else { reach };
+        let far = (e.x - p.x).hypot(e.y - p.y);
+        (far <= most).then_some(far)
+    };
+    match (near(a, 1.0), near(b, -1.0)) {
+        (None, None) => None,
+        (Some(x), Some(y)) if x < y => Some((false, a)),
+        (Some(_), None) => Some((false, a)),
+        _ => Some((true, b)),
+    }
 }
 
 /// Percussion has only some places to be, so what is under a finger may not be where it points.

@@ -1137,6 +1137,33 @@ impl Editor {
         self.mark_moved() != Some(old)
     }
 
+    /// The selected line, if it is one that lasts, and when it starts and ends.
+    pub fn line_selected(&self) -> Option<(DirectionId, [(usize, Frac); 2])> {
+        let Selection::Direction(id) = self.selection else { return None };
+        let d = self.score().direction(id)?;
+        let from = (id.measure, d.at);
+        Some((id, [from, self.score().later(from, d.kind.len()?)]))
+    }
+
+    /// Has the selected line start or end at another moment. As for [`Editor::move_mark_to`].
+    pub fn pull_line_to(&mut self, end: bool, to: (usize, Frac), on: bool) -> bool {
+        let Some((id, mut ends)) = self.line_selected() else { return false };
+        let old = self.line_selected();
+        ends[usize::from(end)] = to;
+        let f = |t: &mut Tx| t.set_line(id, ends[0], ends[1]);
+        let now = if ends[0] >= ends[1] || old == Some((id, ends)) {
+            None
+        } else if on {
+            self.doc.edit_on(f)
+        } else {
+            self.doc.edit(f)
+        };
+        if let Some(id) = now {
+            self.selection = Selection::Direction(id);
+        }
+        self.line_selected() != old
+    }
+
     /// How the selected slur was pulled into shape, where it is shown now.
     pub fn slur_bend(&self) -> Option<Bend> {
         let Selection::Slur(id) = self.selection else { return None };
@@ -1766,7 +1793,10 @@ impl Editor {
             && let Some(at) = self.score().direction(id).filter(|d| matches!(d.kind, DirectionKind::Expression(_))).map(|d| d.at)
         {
             let len = self.score().measures[id.measure].len() - at;
-            self.edit(|t| t.set_direction(id, kind(len)));
+            self.edit(|t| {
+                t.remove_direction(id);
+                t.add_direction(id.staff, id.measure, Direction::new(at, kind(len)));
+            });
             self.selection = Selection::None;
             return;
         }
@@ -2387,6 +2417,35 @@ mod tests {
         assert_eq!(directions(&e, 0, 0), [pin(Hairpin::Diminuendo)]);
         e.hairpin(Hairpin::Diminuendo);
         assert!(directions(&e, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn a_line_can_be_pulled_by_its_ends() {
+        let mut e = editor();
+        e.set_base(Base::Quarter);
+        enter(&mut e, 0, &[Step::C; 12]);
+        let pin = |shape, len| DirectionKind::Hairpin { words: None, shape, len };
+        e.edit(|t| {
+            t.add_direction(staff(0), 0, Direction::new(Frac::new(1, 4), pin(Hairpin::Crescendo, Frac::new(1, 2))));
+            t.add_direction(staff(0), 2, Direction::new(Frac::ZERO, pin(Hairpin::Diminuendo, Frac::new(1, 2))));
+        });
+        e.selection = Selection::Direction(DirectionId { staff: staff(0), measure: 0, index: 0 });
+        let first = e.line_selected();
+        assert!(e.pull_line_to(true, (1, Frac::new(1, 2)), false));
+        assert_eq!(e.line_selected().unwrap().1, [(0, Frac::new(1, 4)), (1, Frac::new(1, 2))]);
+        // The next one is in the way, and stays.
+        assert!(e.pull_line_to(true, (2, Frac::new(1, 4)), true));
+        assert_eq!(e.line_selected().unwrap().1[1], (1, Frac::ONE));
+        assert_eq!(directions(&e, 0, 2).len(), 1);
+        // Its start goes into another measure, and it stays selected.
+        assert!(e.pull_line_to(false, (1, Frac::ZERO), true));
+        assert_eq!(e.line_selected().unwrap().1, [(1, Frac::ZERO), (1, Frac::ONE)]);
+        assert!(!e.pull_line_to(false, (1, Frac::ONE), true), "nothing would be left");
+        assert!(directions(&e, 0, 0).is_empty());
+        // All of that is one step.
+        e.undo();
+        e.selection = Selection::Direction(DirectionId { staff: staff(0), measure: 0, index: 0 });
+        assert_eq!(e.line_selected(), first);
     }
 
     #[test]

@@ -847,6 +847,38 @@ impl Tx<'_> {
         }
     }
 
+    /// Has a line start and end at other moments, as far as the next of its kind on either side lets it.
+    /// Returns what it is known by from then on.
+    pub fn set_line(&mut self, id: DirectionId, from: (usize, Frac), to: (usize, Frac)) -> Option<DirectionId> {
+        let old = self.score.direction(id)?.clone();
+        let start = (id.measure, old.at);
+        let (mut from, mut to) = (from, to);
+        let mut reach = old.kind.clone();
+        *reach.len_mut()? = self.score.between(from.min(start), to);
+        for other in self.score.lines_during(id.staff, from.min(start), &reach) {
+            let Some(o) = self.score.direction(other).filter(|o| other != id && o.above == old.above) else { continue };
+            let begins = (other.measure, o.at);
+            if begins >= start {
+                to = to.min(begins);
+            } else {
+                from = from.max(self.score.later(begins, o.kind.len()?));
+            }
+        }
+        if from.1 >= self.score.measures.get(from.0)?.len() {
+            from = (from.0 + 1, Frac::ZERO);
+        }
+        if from.0 >= self.score.measures.len() || from >= to {
+            return None;
+        }
+        let mut new = Direction { at: from.1, ..old };
+        *new.kind.len_mut()? = self.score.between(from, to);
+        let is = new.clone();
+        self.remove_direction(id);
+        self.add_direction(id.staff, from.0, new);
+        let index = self.score.staff_measure(id.staff, from.0).directions.iter().position(|d| d.is_same(&is))?;
+        Some(DirectionId { staff: id.staff, measure: from.0, index })
+    }
+
     /// Puts a mark about loudness over the staff, for the upper voices, or back under it for all.
     /// Another of its kind that is there already goes.
     pub fn set_above(&mut self, id: DirectionId, above: bool) {

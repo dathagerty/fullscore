@@ -771,7 +771,9 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cu
         match &d.kind {
             DirectionKind::Hairpin { len, words, .. } if d.at + *len <= s.measures[m].len() => {
                 let least = words.as_ref().map_or(3.4, |w| text_width(Face::Italic, w, crate::marks::WORDS) + 2.6);
-                room(d.at, d.at + *len, least + half(d.at) + half(d.at + *len));
+                // Words may go on past the end, to where the next note starts.
+                let next = onsets().map(|o| o.0).filter(|t| words.is_some() && *t >= d.at + *len).min();
+                room(d.at, next.unwrap_or(if words.is_some() { s.measures[m].len() } else { d.at + *len }), least + half(d.at) + half(d.at + *len));
             }
             DirectionKind::Dynamic(_) => {
                 if let Some(before) = louds.iter().map(|l| l.0).filter(|t| *t < d.at).max() {
