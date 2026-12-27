@@ -70,7 +70,7 @@ pub(crate) fn filled(events: &[Event], info: &MeasureInfo, late: Frac) -> Vec<Ev
     if events.is_empty() { rests(late, info.len(), info.time, None) } else { events.to_vec() }
 }
 
-fn rests(at: Frac, len: Frac, time: TimeSig, tuplet: Option<Tuplet>) -> Vec<Event> {
+pub(crate) fn rests(at: Frac, len: Frac, time: TimeSig, tuplet: Option<Tuplet>) -> Vec<Event> {
     decompose(at, len, time, tuplet).into_iter().map(Event::rest).collect()
 }
 
@@ -1478,7 +1478,9 @@ impl Tx<'_> {
         let staves: Vec<StaffId> = self.score.staff_ids().collect();
         if staves.iter().any(|s| (from..end).any(|m| self.score.repeats(*s, m).is_some())) {
             // Barlines go through what is repeated as well, if they can.
-            let mut trial = Document::new(self.score.written_out().into_owned());
+            let mut full = self.score.written_out().into_owned();
+            full.parts.iter_mut().flat_map(|p| &mut p.staves).flat_map(|s| &mut s.measures).for_each(|m| m.repeats = None);
+            let mut trial = Document::new(full);
             if !trial.edit(|t| t.set_time(from, time)) {
                 return false;
             }

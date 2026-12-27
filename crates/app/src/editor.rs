@@ -2246,6 +2246,40 @@ impl Editor {
         parts
     }
 
+    /// Writes what is selected again in notes twice as long, or half.
+    pub fn stretch(&mut self, twice: bool) {
+        let s = self.score();
+        let (jobs, whole) = match self.selection {
+            Selection::Note(Elem { loc, grace: None, .. }) => (s.time_of(loc, loc).map(|t| vec![(loc.staff, vec![loc.voice], t)]), false),
+            Selection::Span { from, to } => (s.time_of(from, to).map(|t| vec![(from.staff, vec![from.voice], t)]), false),
+            Selection::Measures { .. } => {
+                let time = |ms: std::ops::Range<usize>| ((ms.start, Frac::ZERO), (ms.end - 1, s.measures[ms.end - 1].len()));
+                (self.block().map(|(staves, ms)| staves.into_iter().map(|id| (id, (0..VOICES).collect(), time(ms.clone()))).collect()), true)
+            }
+            _ => (None, false),
+        };
+        let Some(jobs) = jobs.filter(|_| !self.is_condensed()) else {
+            self.notice = Some("Select notes or measures first.".into());
+            return;
+        };
+        let done = self.doc.attempt(|t| jobs.iter().map(|(id, voices, time)| t.stretch(*id, voices, *time, twice)).collect::<Option<Vec<_>>>());
+        let Some(done) = done else {
+            self.notice = Some("Some of them can't be written so: a tuplet can't go across a barline, and there are no longer or shorter notes than there are.".into());
+            return;
+        };
+        let last = done.iter().flatten().map(|d| d.1.measure).max();
+        match (whole, self.selection, done.iter().flatten().next()) {
+            (true, Selection::Measures { from, to }, _) => {
+                let (a, b) = (from.1.min(to.1), from.1.max(to.1));
+                let b = if twice { last.unwrap_or(b).max(a) } else { b };
+                self.selection = Selection::Measures { from: (from.0, a), to: (to.0, b) };
+            }
+            (_, Selection::Span { .. }, Some((from, to))) if from != to => self.selection = Selection::Span { from: *from, to: *to },
+            _ => {}
+        }
+        self.repair();
+    }
+
     /// Puts them back on one staff there, in chords or voices.
     pub fn unite(&mut self) {
         let Some((_, measures)) = self.block() else { return };
@@ -3316,6 +3350,26 @@ mod tests {
         assert_eq!(sign(&e, 1), None);
         e.selection = Selection::Measures { from: (staff(0), 0), to: (staff(0), 0) };
         e.repeat_before(1);
+        assert!(e.notice.is_some());
+    }
+
+    #[test]
+    fn selected_measures_and_notes_are_stretched() {
+        let mut e = editor();
+        e.set_base(Base::Half);
+        enter(&mut e, 0, &[Step::C, Step::D]);
+        e.selection = Selection::Measures { from: (staff(0), 0), to: (staff(0), 0) };
+        e.stretch(true);
+        assert!(matches!(e.selection, Selection::Measures { from: (_, 0), to: (_, 1) }));
+        let lens = |e: &Editor, m| e.score().voice(staff(0), m, 0).iter().map(|e| e.dur.len()).collect::<Vec<_>>();
+        assert_eq!([lens(&e, 0), lens(&e, 1)], [vec![Frac::new(1, 1)], vec![Frac::new(1, 1)]]);
+        let loc = Loc { staff: staff(0), measure: 1, voice: 0, at: Frac::ZERO };
+        e.selection = Selection::Note(Elem { loc, grace: None, pitch: e.score().event(loc).unwrap().top() });
+        e.stretch(false);
+        assert_eq!(lens(&e, 1), [Frac::new(1, 2), Frac::new(1, 2)]);
+        assert!(matches!(e.selection, Selection::Note(_)));
+        e.selection = Selection::None;
+        e.stretch(false);
         assert!(e.notice.is_some());
     }
 

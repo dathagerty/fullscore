@@ -1895,6 +1895,14 @@ fn signs_repeat_what_is_before_them_whatever_it_becomes() {
     doc.undo();
     assert_eq!(*doc.score(), signs);
 
+    // Silence is repeated as well.
+    doc.edit(|t| assert!(t.repeat_before(&[id], 6..7, 1)));
+    doc.edit(|t| t.clear(&[id], 5..6));
+    assert!(doc.edit(|t| t.set_time(0, TimeSig::new(2, 4))));
+    doc.undo();
+    doc.undo();
+    doc.undo();
+
     // A copy without the first has the notes.
     let clip = doc.score().copy(&[id], 5..6);
     doc.edit(|t| t.paste(&clip, id, 6));
@@ -1905,4 +1913,68 @@ fn signs_repeat_what_is_before_them_whatever_it_becomes() {
     assert_eq!(tops(doc.score(), id), tops(&signs, id));
     while doc.undo() && *doc.score() != before {}
     assert_eq!(*doc.score(), before);
+}
+
+/// What a voice has over some measures: each length, and the pitch if it isn't a rest.
+fn said(s: &Score, staff: StaffId, measures: std::ops::Range<usize>) -> String {
+    let one = |e: &Event| format!("{}{}{}", e.top().map_or("-".into(), |p| p.to_string()), if e.notes.iter().any(|n| n.tie) { "~" } else { "" }, format_args!("={}", e.dur));
+    measures.map(|m| s.voice(staff, m, 0).iter().map(one).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | ")
+}
+
+#[test]
+fn notes_are_written_twice_or_half_as_long() {
+    let id = StaffId { part: 0, staff: 0 };
+    let mut doc = Document::new(Score::new("Long", vec![instrument("violin").unwrap()], 3, TimeSig::new(4, 4), Key::new(0)));
+    let at = |m, n, d| Loc { staff: id, measure: m, voice: 0, at: Frac::new(n, d) };
+    let p = |s: &str| s.parse::<Pitch>().unwrap();
+    let whole = |a: usize, b: usize| ((a, Frac::ZERO), (b, Frac::new(1, 1)));
+    doc.edit(|t| {
+        for (n, s) in ["C5", "D5", "E5"].iter().enumerate() {
+            t.enter(at(0, n as i64, 4), Dur::new(Base::Quarter), &[p(s)]);
+        }
+        t.enter(at(0, 3, 4), Dur::new(Base::Half), &[p("F5")]);
+        t.set_dynamic(at(0, 0, 1), Some(Dynamic::P));
+        t.add_direction(id, 0, Direction::new(Frac::new(1, 4), DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2), words: None, }));
+    });
+    let before = doc.score().clone();
+    assert_eq!(said(&before, id, 0..2), "C5=1/4 D5=1/4 E5=1/4 F5~=1/4 | F5=1/4 -=1/4 -=1/2");
+
+    // A note over a barline is one again where it fits.
+    let done = doc.attempt(|t| t.stretch(id, &[0], whole(0, 1), false)).unwrap();
+    assert_eq!(said(doc.score(), id, 0..3), "C5=1/8 D5=1/8 E5=1/8 F5~=1/8 F5=1/8 -=1/8 -=1/4 |  | ".replace("F5~=1/8 F5=1/8", "F5=1/4"));
+    assert_eq!(done, [(at(0, 0, 1), at(0, 3, 4))]);
+    let line = &doc.score().staff_measure(id, 0).directions[0];
+    assert_eq!((line.at, line.kind.len()), (Frac::new(1, 8), Some(Frac::new(1, 4))));
+    assert_eq!(doc.score().voice(id, 0, 0)[0].dynamic, Some(Dynamic::P));
+    // And back.
+    doc.attempt(|t| t.stretch(id, &[0], whole(0, 0), true)).unwrap();
+    assert_eq!(said(doc.score(), id, 0..2), said(&before, id, 0..2));
+    assert_eq!(doc.score().staff_measure(id, 0).directions, before.staff_measure(id, 0).directions);
+
+    // Only some of them, over what comes after.
+    let time = doc.score().time_of(at(0, 1, 4), at(0, 2, 4)).unwrap();
+    doc.attempt(|t| t.stretch(id, &[0], time, true)).unwrap();
+    assert_eq!(said(doc.score(), id, 0..2), "C5=1/4 D5=1/2 E5~=1/4 | E5=1/4 -=1/4 -=1/2");
+    while doc.undo() && *doc.score() != before {}
+    assert_eq!(*doc.score(), before);
+
+    // A mark at a moment too fine for a file is moved a little.
+    doc.edit(|t| t.add_direction(id, 2, Direction::new(Frac::new(77, 3072), DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(5, 3072), words: None })));
+    doc.attempt(|t| t.stretch(id, &[0], whole(2, 2), false)).unwrap();
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+    doc.undo();
+    doc.undo();
+
+    // Nothing is shorter than the shortest, nor may a tuplet go across a barline.
+    doc.edit(|t| t.enter(at(2, 0, 1), Dur::new(Base::N256), &[p("C5")]));
+    let now = doc.score().clone();
+    assert!(doc.attempt(|t| t.stretch(id, &[0], whole(2, 2), false)).is_none());
+    assert_eq!(*doc.score(), now);
+    doc.edit(|t| {
+        t.enter(at(1, 1, 2), Dur::new(Base::Half), &[p("C5")]);
+        t.set_tuplet(at(1, 1, 2), Some(Tuplet::usual(3)));
+    });
+    let time = doc.score().time_of(at(1, 1, 2), at(1, 1, 2)).unwrap();
+    assert!(doc.attempt(|t| t.stretch(id, &[0], time, true)).is_none());
+    assert!(doc.attempt(|t| t.stretch(id, &[0], time, false)).is_some());
 }

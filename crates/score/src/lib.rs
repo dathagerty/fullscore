@@ -39,6 +39,7 @@ mod range;
 mod rhythm;
 mod route;
 mod signs;
+mod stretch;
 mod take;
 mod tempo;
 mod time;

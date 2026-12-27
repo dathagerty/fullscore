@@ -15,6 +15,11 @@ fn gcd(a: i64, b: i64) -> i64 {
     if b == 0 { a.abs() } else { gcd(b, a % b) }
 }
 
+/// The finest and largest that can be read from a file. Bounded so that arithmetic on values from a
+/// hostile one cannot overflow.
+const FINEST: i64 = 4096;
+const MOST: i64 = 65536;
+
 impl Frac {
     pub const ZERO: Frac = Frac { num: 0, den: 1 };
     pub const ONE: Frac = Frac { num: 1, den: 1 };
@@ -46,6 +51,17 @@ impl Frac {
     /// Whether `self` is a whole multiple of `unit`.
     pub fn is_multiple_of(self, unit: Frac) -> bool {
         (self / unit).den == 1
+    }
+    /// As near before this as can be kept in a file, for marks. Notes have lengths of their own.
+    pub(crate) fn kept(self) -> Frac {
+        let fits = |f: &Frac| f.den <= FINEST && f.num.abs() <= MOST;
+        let near = [1024, 64, 1].map(|n| self.floor_to(Frac::new(1, n)));
+        std::iter::once(self).chain(near).find(fits).unwrap_or(self)
+    }
+    /// The same for a length, which doesn't become nothing.
+    pub(crate) fn kept_len(self) -> Frac {
+        let near = self.kept();
+        if near.is_zero() && self > Frac::ZERO { Frac::new(1, 1024) } else { near }
     }
     /// The largest multiple of `unit` that is not after `self`.
     pub fn floor_to(self, unit: Frac) -> Frac {
@@ -113,12 +129,12 @@ impl FromStr for Frac {
     fn from_str(s: &str) -> Result<Self, String> {
         let bad = || format!("invalid fraction {s:?}");
         let (n, d) = s.split_once('/').ok_or_else(bad)?;
-        // Bounded so that arithmetic on values from a hostile file cannot overflow.
         let (n, d): (i32, i32) = (n.parse().map_err(|_| bad())?, d.parse().map_err(|_| bad())?);
-        if d <= 0 || d > 4096 || n.unsigned_abs() > 65536 {
+        let (n, d) = (i64::from(n), i64::from(d));
+        if d <= 0 || d > FINEST || n.abs() > MOST {
             return Err(bad());
         }
-        Ok(Frac::new(n.into(), d.into()))
+        Ok(Frac::new(n, d))
     }
 }
 impl Serialize for Frac {

@@ -6,9 +6,9 @@ use crate::*;
 /// Notes copied from one voice, with the marks of the staff during them, or a mark by itself.
 #[derive(Clone, Debug)]
 pub struct Excerpt {
-    events: Vec<Event>,
+    pub(crate) events: Vec<Event>,
     /// By how long after the start they are.
-    marks: Vec<(Frac, Direction)>,
+    pub(crate) marks: Vec<(Frac, Direction)>,
 }
 
 impl Excerpt {
@@ -46,6 +46,15 @@ pub(crate) fn enclose(events: &mut [Event]) {
 }
 
 impl Score {
+    /// Where an event starts and ends in its measure, or the whole tuplet it is in.
+    pub(crate) fn around(&self, l: Loc) -> Option<(Frac, Frac)> {
+        let events = self.voice(l.staff, l.measure, l.voice);
+        let onset = |i: usize| events[..i].iter().map(|e| e.dur.len()).sum::<Frac>();
+        let i = with_onsets(events).position(|(at, _)| at == l.at)?;
+        let group = tuplet_groups(events).into_iter().map(|g| g.0).find(|g| g.contains(&i)).unwrap_or(i..i + 1);
+        Some((onset(group.start), onset(group.end)))
+    }
+
     /// Copies from one event to another in the same voice, both included and tuplets whole. Also
     /// gives the place where what was copied ends.
     pub fn excerpt(&self, a: Loc, b: Loc) -> Option<(Excerpt, Loc)> {
@@ -53,14 +62,7 @@ impl Score {
         if (from.staff, from.voice) != (to.staff, to.voice) {
             return None;
         }
-        let around = |l: Loc| {
-            let events = self.voice(l.staff, l.measure, l.voice);
-            let onset = |i: usize| events[..i].iter().map(|e| e.dur.len()).sum::<Frac>();
-            let i = with_onsets(events).position(|(at, _)| at == l.at)?;
-            let group = tuplet_groups(events).into_iter().map(|g| g.0).find(|g| g.contains(&i)).unwrap_or(i..i + 1);
-            Some((onset(group.start), onset(group.end)))
-        };
-        let (start, end) = (around(from)?.0, around(to)?.1);
+        let (start, end) = (self.around(from)?.0, self.around(to)?.1);
         let mut out = Excerpt { events: vec![], marks: vec![] };
         let mut before = Frac::ZERO;
         for m in from.measure..=to.measure {

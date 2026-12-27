@@ -167,6 +167,22 @@ pub struct Tx<'a> {
     inverse: Vec<Op>,
 }
 
+/// Moves marks that are at moments too fine for a file.
+fn keep(marks: &mut [Direction]) {
+    let mut moved = false;
+    for d in marks.iter_mut() {
+        let (at, len) = (d.at, d.kind.len());
+        d.at = at.kept();
+        if let Some(len) = d.kind.len_mut() {
+            *len = len.kept_len();
+        }
+        moved |= (at, len) != (d.at, d.kind.len());
+    }
+    if moved {
+        marks.sort_by_key(Direction::order);
+    }
+}
+
 impl Tx<'_> {
     pub fn score(&self) -> &Score {
         self.score
@@ -216,7 +232,8 @@ impl Tx<'_> {
                 self.touch_around(staff, measure);
                 Op::Voice { staff, measure, voice, events }
             }
-            Op::Clefs { staff, measure, clef, clefs } => {
+            Op::Clefs { staff, measure, clef, mut clefs } => {
+                clefs.iter_mut().for_each(|c| c.at = c.at.kept());
                 let slot = self.staff_measure(staff, measure);
                 if slot.clef == clef && slot.clefs == clefs {
                     return;
@@ -226,7 +243,8 @@ impl Tx<'_> {
                 self.touch(measure..n);
                 Op::Clefs { staff, measure, clef, clefs }
             }
-            Op::Directions { staff, measure, directions } => {
+            Op::Directions { staff, measure, mut directions } => {
+                keep(&mut directions);
                 let slot = &mut self.staff_measure(staff, measure).directions;
                 if *slot == directions {
                     return;
@@ -238,7 +256,13 @@ impl Tx<'_> {
                 self.touch_around(staff, measure);
                 Op::Directions { staff, measure, directions }
             }
-            Op::Info { measure, info } => {
+            Op::Info { measure, mut info } => {
+                for t in &mut info.tempos {
+                    t.at = t.at.kept();
+                    if let crate::Pace::Gradual(g) = &mut t.kind {
+                        g.len = g.len.kept_len();
+                    }
+                }
                 if self.score.measures[measure] == info {
                     return;
                 }
@@ -303,7 +327,8 @@ impl Tx<'_> {
                 }
                 Op::Pages { part, pages: std::mem::replace(slot, pages) }
             }
-            Op::InsertMeasures { at, columns } => {
+            Op::InsertMeasures { at, mut columns } => {
+                columns.iter_mut().flat_map(|c| &mut c.staves).flatten().for_each(|m| keep(&mut m.directions));
                 let count = columns.len();
                 let governs = columns.iter().any(Column::governs);
                 for p in &mut self.score.parts {

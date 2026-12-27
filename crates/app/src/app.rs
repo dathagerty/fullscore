@@ -990,7 +990,14 @@ impl App {
                 self.ed.set_tuplet(Some(t));
                 ui.close();
             }
-        })).0.named("Other tuplets");
+            ui.separator();
+            for (twice, name) in [(true, "Notes twice as long"), (false, "Notes half as long")] {
+                if ui.add_enabled(!self.ed.events().is_empty(), Button::new(name)).on_hover_text("Writes what is selected again from the same place").clicked() {
+                    self.ed.stretch(twice);
+                    ui.close();
+                }
+            }
+        })).0.named("Other tuplets and lengths");
     }
 
     fn panel_button(&mut self, ui: &mut Ui, name: &str, what: &str) {
