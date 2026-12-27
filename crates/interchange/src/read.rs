@@ -10,7 +10,7 @@ use std::fmt;
 use std::io::{Cursor, Read};
 
 /// Largest document accepted, after decompression.
-const LIMIT: u64 = 256 << 20;
+pub const LIMIT: u64 = 256 << 20;
 
 /// A score read from MusicXML.
 #[derive(Debug)]
@@ -26,6 +26,8 @@ pub enum ImportError {
     NotMusicXml(String),
     /// Not a MIDI file with music in it.
     NotMidi(String),
+    /// Not a file of MuseScore's.
+    NotMuseScore(String),
     /// Valid MusicXML of a kind this can't read.
     Unsupported(&'static str),
 }
@@ -35,6 +37,7 @@ impl fmt::Display for ImportError {
         match self {
             ImportError::NotMusicXml(why) => write!(f, "It isn't readable MusicXML: {why}."),
             ImportError::NotMidi(why) => write!(f, "It isn't a readable MIDI file: {why}."),
+            ImportError::NotMuseScore(why) => write!(f, "It isn't a readable MuseScore file: {why}."),
             ImportError::Unsupported(what) => write!(f, "It uses {what}, which can't be read yet."),
         }
     }
@@ -59,7 +62,7 @@ pub fn from_musicxml(bytes: &[u8]) -> Result<Import, ImportError> {
     }
 }
 
-fn decode(bytes: &[u8]) -> String {
+pub fn decode(bytes: &[u8]) -> String {
     let wide = |b: &[u8], f: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| f(*c)).collect();
         String::from_utf16_lossy(&units)
@@ -128,6 +131,8 @@ struct Raw {
     up: Option<bool>,
     /// The beam it is under, by number, and whether that goes on from a note before.
     beam: Option<(usize, bool)>,
+    /// Whether it is beamed to the note before, if the file only says so for some.
+    joined: Option<bool>,
 }
 
 impl Raw {
@@ -402,8 +407,10 @@ impl<'a> Reader<'a> {
                             }
                         }
                         if child(n, "key").is_some() {
-                            let trust = if unpitched { 0 } else if st.transposition.diatonic % 7 == 0 { 2 } else { 1 };
-                            let key = Key::new(st.fifths).transpose(st.transposition).0;
+                            let sounding = child(n, "key").is_some_and(|k| k.attribute("sounding").is_some());
+                            let trust = if unpitched { 0 } else if sounding || st.transposition.diatonic % 7 == 0 { 2 } else { 1 };
+                            let key = Key::new(st.fifths);
+                            let key = if sounding { key } else { key.transpose(st.transposition).0 };
                             let e = keys.entry(m).or_insert((key, trust));
                             if trust > e.1 {
                                 *e = (key, trust);
@@ -537,13 +544,19 @@ impl<'a> Reader<'a> {
         let before = nodes[..from.min(nodes.len())].iter().flat_map(|m| m.children());
         let here = nodes.get(from).into_iter().flat_map(|m| m.children()).take_while(|n| !n.has_tag_name("note"));
         before.chain(here).filter(|n| n.has_tag_name("attributes")).for_each(|n| attributes(n, &mut st));
-        let known = recognise(&name, program, st.transposition, false);
+        let mut known = recognise(&name, program, st.transposition, false);
+        // A part in another language, or for several players, may still say what sound it has.
+        let short = short.unwrap_or_else(|| if known.exact { known.short.clone() } else { name.chars().take(6).collect() });
+        if let Some(sound) = sound("score-instrument").and_then(|i| text(i, "instrument-name")).filter(|_| !known.exact) {
+            let other = recognise(&sound, program, st.transposition, false);
+            known = if other.exact { other } else { known };
+        }
         let clefs = (1..=staves)
             .map(|s| st.clefs.get(&s).copied().filter(|c| from == 0 || *c != Clef::Percussion).unwrap_or(if s == 1 { Clef::Treble } else { Clef::Bass }))
             .collect();
         Instrument {
             id: known.id,
-            short: short.unwrap_or_else(|| if known.exact { known.short } else { name.chars().take(6).collect() }),
+            short,
             name,
             family: known.family,
             clefs,
@@ -790,7 +803,8 @@ impl<'a> Reader<'a> {
                     _ => None,
                 };
                 let up = text(n, "stem").and_then(|s| ["down", "up"].iter().position(|w| *w == s)).map(|i| i == 1);
-                list.push(Raw { at, len, dur, event: Event::rest(Dur::new(Base::Quarter)), pair: None, signs: [None; 2], up, beam });
+                let joined = n.attribute("joined").map(|j| j == "yes");
+                list.push(Raw { at, len, dur, joined, event: Event::rest(Dur::new(Base::Quarter)), pair: None, signs: [None; 2], up, beam });
                 list.len() - 1
             }
         };
@@ -1163,6 +1177,9 @@ impl<'a> Reader<'a> {
         let step = text(p, "step")?.chars().next().and_then(Step::from_letter)?;
         let octave = number(p, "octave").unwrap_or(4.0).clamp(-1.0, 10.0) as i8;
         let written = Pitch::new(step, alter.round().clamp(-2.0, 2.0) as i8, octave);
+        if p.attribute("sounding").is_some() {
+            return Some(written);
+        }
         // Remote keys are respelled for transposing instruments; undo that the same way.
         let (key, to_written) = score.written_key(part, m, false);
         let usual = key.fifths == st.fifths && st.transposition == score.parts[part].at(m).transposition;
@@ -1795,6 +1812,8 @@ impl<'a> Reader<'a> {
                     if self.beamed && !e.is_rest() && e.dur.base.flags() > 0 {
                         let on = r.beam.is_some_and(|(b, on)| on && under == Some(b));
                         e.set.beam = if on { Beaming::Together } else { Beaming::Apart };
+                    } else if let Some(on) = r.joined && !e.is_rest() && e.dur.base.flags() > 0 {
+                        e.set.beam = if on { Beaming::Together } else { Beaming::Apart };
                     }
                 }
                 if !e.is_rest() && r.beam.is_none_or(|b| !self.between.contains(&b.0)) {
@@ -2102,6 +2121,18 @@ pub fn recognise(name: &str, program: Option<u8>, transposition: Interval, kit: 
         ("mezzo", "mezzo-soprano"), ("vocal", "voice"), ("vocals", "voice"), ("recorder", "alto-recorder"), ("cembalo", "harpsichord"),
         ("clavecin", "harpsichord"), ("orgel", "organ"), ("orgue", "organ"), ("organo", "organ"), ("chimes", "tubular-bells"),
         ("tubular bell", "tubular-bells"), ("fluegelhorn", "flugelhorn"), ("cornetto", "cornet"), ("akkordeon", "accordion"),
+        ("oboi", "oboe"), ("hautbois", "oboe"), ("flauti", "flute"), ("flöte", "flute"), ("flöten", "flute"), ("flûte", "flute"),
+        ("flauto piccolo", "piccolo"), ("ottavino", "piccolo"), ("corno inglese", "english-horn"), ("englischhorn", "english-horn"),
+        ("clarinetti", "clarinet-bb"), ("clarinetto", "clarinet-bb"), ("klarinette", "clarinet-bb"), ("klarinetten", "clarinet-bb"),
+        ("clarinette", "clarinet-bb"), ("fagotti", "bassoon"), ("fagott", "bassoon"), ("fagotte", "bassoon"), ("basson", "bassoon"),
+        ("contrafagotto", "contrabassoon"), ("kontrafagott", "contrabassoon"), ("corni", "horn-f"), ("hörner", "horn-f"),
+        ("trombe", "trumpet-c"), ("trompete", "trumpet-bb"), ("trompeten", "trumpet-bb"), ("trompette", "trumpet-c"),
+        ("cornetti", "cornet"), ("tromboni", "trombone"), ("posaune", "trombone"), ("posaunen", "trombone"),
+        ("pauken", "timpani"), ("timbales", "timpani"), ("arpa", "harp"), ("harfe", "harp"), ("harpe", "harp"),
+        ("violini", "violin"), ("violinen", "violin"), ("violon", "violin"), ("violoncelli", "cello"), ("violoncelle", "cello"),
+        ("contrabbasso", "double-bass"), ("contrabassi", "double-bass"), ("contrabbassi", "double-bass"), ("kontrabass", "double-bass"),
+        ("kontrabässe", "double-bass"), ("contrebasse", "double-bass"), ("gran tamburo", "bass-drum"), ("cinelli", "cymbals"),
+        ("campane", "tubular-bells"), ("glocken", "tubular-bells"), ("cloches", "tubular-bells"),
         ("gitarre", "guitar"), ("guitare", "guitar"), ("chitarra", "guitar"), ("corno di bassetto", "basset-horn"),
         ("bassetthorn", "basset-horn"), ("tom", "tom-toms"), ("drumset", "drum-set"), ("drumkit", "drum-set"), ("drum kit", "drum-set"),
         ("drums", "drum-set"), ("schlagzeug", "percussion"), ("batterie", "percussion"), ("batteria", "percussion"),

@@ -1,18 +1,32 @@
-//! MusicXML, for moving scores to and from other notation programs, and MIDI to and from sequencers.
+//! MusicXML, for moving scores to and from other notation programs, MIDI to and from sequencers, and
+//! files of MuseScore's.
 
 mod chords;
 mod cues;
 mod kits;
 mod midi;
 mod midi_in;
+mod musescore;
 mod read;
 mod signs;
 mod write;
 
 pub use midi::to_midi;
 pub use midi_in::{from_midi, is_midi};
+pub use musescore::{from_musescore, is_musescore};
 pub use read::{Import, ImportError, from_musicxml};
 pub use write::to_musicxml;
+
+/// Reads a score of any format there is a reader for, going by what is in it.
+pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
+    if is_midi(bytes) {
+        from_midi(bytes)
+    } else if is_musescore(bytes) {
+        from_musescore(bytes)
+    } else {
+        from_musicxml(bytes)
+    }
+}
 
 /// Packs files into one, as they are.
 pub fn zip(files: Vec<(String, Vec<u8>)>) -> std::io::Result<Vec<u8>> {
