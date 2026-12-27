@@ -98,14 +98,16 @@ final class Touch: XCTestCase {
         XCUIDevice.shared.press(.home)
         let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
         files.launch()
-        func touch(_ names: String, _ wait: TimeInterval, _ must: Bool = true) {
-            let all = files.descendants(matching: .any).matching(NSPredicate(format: names))
+        func named(_ names: String) -> XCUIElementQuery { files.descendants(matching: .any).matching(NSPredicate(format: names)) }
+        func touch(_ names: String, _ wait: TimeInterval, _ must: Bool = true, _ height: CGFloat = 0.3, twice: Bool = false) {
+            let all = named(names)
             let found = all.firstMatch.waitForExistence(timeout: wait)
             XCTAssert(found || !must, "No \(names) in: \(files.debugDescription)")
-            // By its icon, as a folder doesn't open when its name is touched.
+            // By its icon, as its name may be there to be changed.
             let row = files.cells.matching(NSPredicate(format: names)).firstMatch
             if found && row.exists && row.isHittable {
-                row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+                let spot = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: height))
+                if twice { spot.doubleTap() } else { spot.tap() }
                 return
             }
             // The last is the innermost, or the one in front.
@@ -117,10 +119,20 @@ final class Touch: XCTestCase {
             touch("label == 'Browse'", 20)
             touch("label == 'Browse'", 5, false)
         }
-        touch(place, 20)
-        touch("label BEGINSWITH 'Fullscore'", 20)
-        touch("label BEGINSWITH 'Overture for a Winter Morning copy'", 20)
-        XCTAssert(app.wait(for: .runningForeground, timeout: 30), "Fullscore didn't come: \(files.debugDescription)")
+        // Files loses touches while it is still showing a folder, so each is done until it has worked.
+        func touch(_ names: String, until done: () -> Bool) {
+            for (height, twice) in [(0.3, false), (0.3, false), (0.3, true), (0.5, false), (0.7, false)] {
+                Thread.sleep(forTimeInterval: 1)
+                touch(names, 20, true, height, twice: twice)
+                if done() { return }
+            }
+            XCTFail("Touching \(names) did nothing: \(files.debugDescription)")
+        }
+        let ours = "label BEGINSWITH 'Fullscore'"
+        let score = "label BEGINSWITH 'Overture for a Winter Morning copy'"
+        touch(place) { named(ours).firstMatch.waitForExistence(timeout: 8) }
+        touch(ours) { named(score).firstMatch.waitForExistence(timeout: 8) }
+        touch(score) { app.wait(for: .runningForeground, timeout: 12) }
         _ = find("Write")
         Thread.sleep(forTimeInterval: 10)
     }
