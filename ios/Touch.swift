@@ -83,7 +83,7 @@ final class Touch: XCTestCase {
         until("Saving", 90) { !save.exists }
         // The sheet goes before the file is there, and the next test would stop the app at once.
         let said = NSPredicate(format: "label BEGINSWITH 'Saved'")
-        _ = app.descendants(matching: .any).matching(said).firstMatch.waitForExistence(timeout: 10)
+        _ = app.descendants(matching: .any).matching(said).firstMatch.waitForExistence(timeout: 45)
     }
 
     func test5OffersFilesToOpen() {
@@ -102,6 +102,12 @@ final class Touch: XCTestCase {
             let all = files.descendants(matching: .any).matching(NSPredicate(format: names))
             let found = all.firstMatch.waitForExistence(timeout: wait)
             XCTAssert(found || !must, "No \(names) in: \(files.debugDescription)")
+            // By its icon, as a folder doesn't open when its name is touched.
+            let row = files.cells.matching(NSPredicate(format: names)).firstMatch
+            if found && row.exists && row.isHittable {
+                row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+                return
+            }
             // The last is the innermost, or the one in front.
             if found, let it = all.allElementsBoundByIndex.last(where: { $0.isHittable }) { it.tap() }
         }
