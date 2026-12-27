@@ -23,6 +23,9 @@ pub fn is_soundfont(bytes: &[u8]) -> bool {
 /// What came back from a file dialog, possibly much later.
 pub enum Reply {
     Opened { name: String, bytes: Vec<u8> },
+    /// A score that is on the shelf already, by its id there.
+    #[cfg(not(target_arch = "wasm32"))]
+    Kept(String),
     /// Something to tell the user.
     Notice(String),
 }

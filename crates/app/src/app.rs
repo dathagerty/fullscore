@@ -217,6 +217,8 @@ impl App {
         for f in dropped {
             files::dropped(f, self.tx.clone(), ctx.clone());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::given::take(ctx).into_iter().for_each(|r| self.tx.send(r).expect("we have the other end"));
         while let Ok(r) = self.rx.try_recv() {
             match r {
                 Reply::Opened { name, bytes } if files::is_soundfont(&bytes) => {
@@ -234,6 +236,14 @@ impl App {
                     }
                     Err(e) => self.ed.notice = Some(format!("Couldn't open {name}. {e}")),
                 },
+                #[cfg(not(target_arch = "wasm32"))]
+                Reply::Kept(id) => {
+                    // Reading the open one again would lose what was just written.
+                    if self.place.as_ref().is_none_or(|p| p.0 != id) {
+                        self.shelf.get(&id);
+                        self.look_at_shelf();
+                    }
+                }
                 Reply::Notice(n) => self.ed.notice = Some(n),
             }
         }

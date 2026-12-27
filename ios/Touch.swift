@@ -92,4 +92,30 @@ final class Touch: XCTestCase {
         let any = NSPredicate(format: "label IN {'Cancel', 'Browse', 'Recents'}")
         until("Showing the files", 30) { app.descendants(matching: .any).matching(any).count > 0 }
     }
+    /// Our folder is in the Files app, and a score touched there opens here: that one, and not a copy.
+    /// The script looks which one is open.
+    func test6OpensFromTheFilesApp() {
+        XCUIDevice.shared.press(.home)
+        let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
+        files.launch()
+        func touch(_ names: String, _ wait: TimeInterval, _ must: Bool = true) {
+            let all = files.descendants(matching: .any).matching(NSPredicate(format: names))
+            let found = all.firstMatch.waitForExistence(timeout: wait)
+            XCTAssert(found || !must, "No \(names) in: \(files.debugDescription)")
+            // The last is the innermost, or the one in front.
+            if found, let it = all.allElementsBoundByIndex.last(where: { $0.isHittable }) { it.tap() }
+        }
+        let place = "label BEGINSWITH 'On My iP'"
+        if !files.descendants(matching: .any).matching(NSPredicate(format: place)).firstMatch.waitForExistence(timeout: 10) {
+            // A phone goes back to all the places when this is touched again.
+            touch("label == 'Browse'", 20)
+            touch("label == 'Browse'", 5, false)
+        }
+        touch(place, 20)
+        touch("label BEGINSWITH 'Fullscore'", 20)
+        touch("label BEGINSWITH 'Overture for a Winter Morning copy'", 20)
+        XCTAssert(app.wait(for: .runningForeground, timeout: 30), "Fullscore didn't come: \(files.debugDescription)")
+        _ = find("Write")
+        Thread.sleep(forTimeInterval: 10)
+    }
 }

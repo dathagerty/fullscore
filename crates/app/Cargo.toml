@@ -37,13 +37,18 @@ rfd = "0.18"
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSEnumerator", "NSNotification", "NSOperation", "NSString", "NSURL"] }
+
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSError", "NSSet", "NSString", "NSURL"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = [
-    "std", "block2", "objc2-core-foundation", "objc2-uniform-type-identifiers", "UIDocumentPickerViewController", "UIResponder", "UIScene",
-    "UISceneOptions", "UISceneSession", "UIScreen", "UIView", "UIViewController", "UIWindow", "UIWindowScene",
+    "std", "block2", "objc2-core-foundation", "objc2-uniform-type-identifiers", "UIDocumentPickerViewController", "UIOpenURLContext",
+    "UIResponder", "UIScene", "UISceneOptions", "UISceneSession", "UIScreen", "UIView", "UIViewController", "UIWindow", "UIWindowScene",
 ] }
 objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTCoreTypes", "UTType"] }
 raw-window-handle = "0.6"
@@ -80,9 +85,54 @@ resources = [
 
 [package.metadata.packager.macos]
 minimum-system-version = "11.0"
+info-plist-path = "../../packaging/mac.plist"
 # Signed as nobody in particular: Apple's processors run nothing unsigned.
 signing-identity = "-"
 
 [package.metadata.packager.deb]
 depends = ["libasound2t64 | libasound2", "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "libx11-6", "libxcursor1", "libxi6", "libvulkan1", "libegl1"]
 section = "sound"
+desktop-template = "../../packaging/fullscore.desktop"
+files = { "../../packaging/fullscore.xml" = "/usr/share/mime/packages/fullscore.xml" }
+
+# On Windows our own files open with Fullscore. Those of other apps stay with whatever opens them now, and
+# Fullscore is offered under "Open with". SHCTX is the part of the registry for whomever it is installed.
+[package.metadata.packager.nsis]
+preinstall-section = """
+Section "-Kinds of file"
+  WriteRegStr SHCTX "Software\\Classes\\.fullscore" "" "Fullscore.Score"
+  WriteRegStr SHCTX "Software\\Classes\\Fullscore.Score" "" "Fullscore score"
+  WriteRegStr SHCTX "Software\\Classes\\Fullscore.Score\\DefaultIcon" "" "$INSTDIR\\fullscore.exe,0"
+  WriteRegStr SHCTX "Software\\Classes\\Fullscore.Score\\shell\\open\\command" "" '"$INSTDIR\\fullscore.exe" "%1"'
+  WriteRegStr SHCTX "Software\\Classes\\Applications\\fullscore.exe" "FriendlyAppName" "Fullscore"
+  WriteRegStr SHCTX "Software\\Classes\\Applications\\fullscore.exe\\shell\\open\\command" "" '"$INSTDIR\\fullscore.exe" "%1"'
+  !macro OfferFor EXT
+    WriteRegStr SHCTX "Software\\Classes\\Applications\\fullscore.exe\\SupportedTypes" ".${EXT}" ""
+    WriteRegStr SHCTX "Software\\Classes\\.${EXT}\\OpenWithProgids" "Fullscore.Score" ""
+  !macroend
+  !insertmacro OfferFor "fullscore"
+  !insertmacro OfferFor "musicxml"
+  !insertmacro OfferFor "mxl"
+  !insertmacro OfferFor "mscz"
+  !insertmacro OfferFor "mscx"
+  !insertmacro OfferFor "mid"
+  !insertmacro OfferFor "midi"
+  !insertmacro UPDATEFILEASSOC
+SectionEnd
+
+Section "un.Kinds of file"
+  DeleteRegKey SHCTX "Software\\Classes\\.fullscore"
+  DeleteRegKey SHCTX "Software\\Classes\\Fullscore.Score"
+  DeleteRegKey SHCTX "Software\\Classes\\Applications\\fullscore.exe"
+  !macro NoOfferFor EXT
+    DeleteRegValue SHCTX "Software\\Classes\\.${EXT}\\OpenWithProgids" "Fullscore.Score"
+  !macroend
+  !insertmacro NoOfferFor "musicxml"
+  !insertmacro NoOfferFor "mxl"
+  !insertmacro NoOfferFor "mscz"
+  !insertmacro NoOfferFor "mscx"
+  !insertmacro NoOfferFor "mid"
+  !insertmacro NoOfferFor "midi"
+  !insertmacro UPDATEFILEASSOC
+SectionEnd
+"""

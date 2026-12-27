@@ -8,6 +8,8 @@ mod platform;
 mod platform;
 
 pub use platform::Shelf;
+#[cfg(not(target_arch = "wasm32"))]
+pub use platform::id_of;
 #[cfg(target_arch = "wasm32")]
 pub use platform::prepare;
 

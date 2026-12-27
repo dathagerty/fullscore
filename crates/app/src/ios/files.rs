@@ -6,8 +6,8 @@ use eframe::egui::Context;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
-use objc2_foundation::{NSArray, NSString, NSURL};
-use objc2_ui_kit::{UIDocumentPickerDelegate, UIDocumentPickerViewController};
+use objc2_foundation::{NSArray, NSSet, NSString, NSURL};
+use objc2_ui_kit::{UIDocumentPickerDelegate, UIDocumentPickerViewController, UIOpenURLContext};
 use objc2_uniform_type_identifiers::{UTType, UTTypeItem};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -79,7 +79,25 @@ fn name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Files doesn't know our kinds of file, so any may be picked.
+/// Takes the files that other apps have for us: Files, Mail, or whichever shares one.
+pub fn given(files: &NSSet<UIOpenURLContext>) {
+    for file in files {
+        let url = file.URL();
+        let Some(path) = url.path().map(|p| PathBuf::from(p.to_string())) else { continue };
+        // Those that stay where they are may only be read in between.
+        let lent = unsafe { url.startAccessingSecurityScopedResource() };
+        crate::given::give(&path);
+        if lent {
+            unsafe { url.stopAccessingSecurityScopedResource() };
+        }
+        if !file.options().openInPlace() {
+            // It was a copy made for us.
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Files lists kinds by their names, and other apps may have named ours, so any may be picked.
 pub fn open(tx: Sender<Reply>, ctx: Context) {
     let types = NSArray::from_slice(&[unsafe { UTTypeItem }]);
     let picker = UIDocumentPickerViewController::initForOpeningContentTypes_asCopy(

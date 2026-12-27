@@ -10,8 +10,9 @@ use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{ClassType, MainThreadMarker, Message, define_class};
 use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayback};
+use objc2_foundation::NSSet;
 use objc2_ui_kit::{
-    UICoordinateSpace, UIResponder, UIScene, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIWindow, UIWindowScene,
+    UICoordinateSpace, UIOpenURLContext, UIResponder, UIScene, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIWindow, UIWindowScene,
     UIWindowSceneDelegate,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -43,11 +44,17 @@ define_class!(
     // SAFETY: the signature is the one UIKit documents.
     unsafe impl UISceneDelegate for SceneDelegate {
         #[unsafe(method(scene:willConnectToSession:options:))]
-        fn connect(&self, scene: &UIScene, _: &UISceneSession, _: &UISceneConnectionOptions) {
+        fn connect(&self, scene: &UIScene, _: &UISceneSession, options: &UISceneConnectionOptions) {
+            files::given(&options.URLContexts());
             if let Ok(scene) = scene.retain().downcast::<UIWindowScene>() {
                 SCENE.set(Some(scene));
                 join();
             }
+        }
+
+        #[unsafe(method(scene:openURLContexts:))]
+        fn open(&self, _: &UIScene, files: &NSSet<UIOpenURLContext>) {
+            files::given(files);
         }
     }
 

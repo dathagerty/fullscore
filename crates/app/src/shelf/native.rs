@@ -22,6 +22,18 @@ fn folder() -> Option<PathBuf> {
     eframe::storage_dir("fullscore").map(|d| d.join("scores"))
 }
 
+/// The id of the score that a file holds, if it is one of ours: other apps show the folder too.
+pub fn id_of(path: &Path) -> Option<String> {
+    id_in(&folder()?, path)
+}
+
+fn id_in(folder: &Path, path: &Path) -> Option<String> {
+    // The same folder can have several names.
+    let ours = path.parent()?.canonicalize().ok()? == folder.canonicalize().ok()?;
+    let id = path.file_stem()?.to_str()?;
+    (ours && path.extension()? == EXTENSION && path.exists()).then(|| id.into())
+}
+
 impl Shelf {
     pub fn new(ctx: Context) -> Shelf {
         Shelf::at(folder().filter(|d| std::fs::create_dir_all(d).is_ok()), ctx)
@@ -175,6 +187,8 @@ mod tests {
         s.remove(&long);
         s.remove(&blank);
         s.remove("never there");
+        let given = [dir.join("Overture.fullscore"), dir.join("Gone.fullscore"), std::env::temp_dir().join("Overture.fullscore")];
+        assert_eq!(given.map(|p| id_in(&dir.join("."), &p)), [Some(a.clone()), None, None]);
         // What others leave there is no trouble.
         std::fs::write(dir.join("Notes.txt"), "hello").unwrap();
         std::fs::write(dir.join("Broken.fullscore"), "{").unwrap();

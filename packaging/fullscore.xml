@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Kinds of file for Linux: our own, and those that not every system knows. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-fullscore+json">
+    <comment>Fullscore score</comment>
+    <sub-class-of type="application/json"/>
+    <glob pattern="*.fullscore"/>
+  </mime-type>
+  <mime-type type="application/vnd.recordare.musicxml+xml">
+    <comment>MusicXML score</comment>
+    <sub-class-of type="application/xml"/>
+    <glob pattern="*.musicxml"/>
+  </mime-type>
+  <mime-type type="application/vnd.recordare.musicxml">
+    <comment>Compressed MusicXML score</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.mxl"/>
+  </mime-type>
+  <mime-type type="application/x-musescore">
+    <comment>MuseScore score</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.mscz"/>
+  </mime-type>
+  <mime-type type="application/x-musescore+xml">
+    <comment>Uncompressed MuseScore score</comment>
+    <sub-class-of type="application/xml"/>
+    <glob pattern="*.mscx"/>
+  </mime-type>
+</mime-info>

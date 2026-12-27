@@ -1,0 +1,9 @@
+[Desktop Entry]
+Categories={{categories}}
+Comment={{comment}}
+Exec={{exec}} %F
+Icon={{icon}}
+Name={{name}}
+Terminal=false
+Type=Application
+MimeType=application/x-fullscore+json;application/vnd.recordare.musicxml;application/vnd.recordare.musicxml+xml;application/x-musescore;application/x-musescore+xml;audio/midi;

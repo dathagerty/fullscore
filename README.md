@@ -78,6 +78,12 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 [Releases](https://github.com/dathagerty/fullscore/releases) have the desktop app for Mac, Windows and Linux. The builds are not
 signed, so Mac and Windows warn the first time; each release says how to get past that.
 
+## Opening files
+
+*Open a file…* in the ☰ menu takes Fullscore's own files, MusicXML, MuseScore and MIDI files. They also open when you
+double-click them on a computer or touch them in the Files app, or through *Share* or *Open with* where another app comes
+first. Whatever comes from elsewhere is copied to *My scores*, and the file itself stays as it is.
+
 ## Where scores are
 
 Each is one file in the [open format](docs/file-format.md), yours to copy, back up or put under version control:

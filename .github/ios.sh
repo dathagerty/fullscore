@@ -59,5 +59,17 @@ data=$(xcrun simctl get_app_container "$device" $app data)
 ls -l "$data/Documents"
 grep -q '"format":"fullscore"' "$data/Documents/"*.fullscore || fail "It didn't keep the score"
 grep -q '"format":"fullscore"' "$data/Documents/"*" copy.fullscore" || fail "It didn't save a copy"
+grep -o '"open": *"[^"]*"' "$data/Library/Application Support/Fullscore/app.ron" | tee /dev/stderr | grep -q ' copy' || fail "It didn't open the score touched in Files"
+# As if another app had it for us.
+cat > "$PWD/screens/given.musicxml" <<XML
+<score-partwise version="4.0"><work><work-title>Handed over</work-title></work>
+<part-list><score-part id="P1"><part-name>Oboe</part-name></score-part></part-list>
+<part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+<note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note></measure></part></score-partwise>
+XML
+xcrun simctl openurl "$device" "file://$PWD/screens/given.musicxml" || echo "::warning::The simulator hands over no files"
+sleep 15
+xcrun simctl io "$device" screenshot "screens/$kind-given.png"
+ls -l "$data/Documents"
 [ $passed -eq 0 ] || fail "Touching it on the $kind doesn't do what it should"
 xcrun simctl shutdown "$device"

@@ -23,6 +23,12 @@ fn main() -> eframe::Result {
     if log::set_logger(&Trouble).is_ok() {
         log::set_max_level(log::LevelFilter::Warn);
     }
+    #[cfg(not(target_os = "ios"))]
+    for file in std::env::args_os().skip(1).filter(|a| !a.as_encoded_bytes().starts_with(b"-")) {
+        fullscore_app::given::give(file.as_ref());
+    }
+    #[cfg(target_os = "macos")]
+    fullscore_app::mac::begin();
     // On Apple's systems the icon comes with the app bundle, and an empty one here leaves it alone.
     let icon = match cfg!(target_vendor = "apple") {
         true => IconData::default(),

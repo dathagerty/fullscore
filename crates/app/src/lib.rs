@@ -5,10 +5,14 @@ mod audio;
 mod canvas;
 mod editor;
 mod files;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod given;
 #[cfg(target_os = "ios")]
 pub mod ios;
 mod keyboards;
 mod kit;
+#[cfg(target_os = "macos")]
+pub mod mac;
 mod paint;
 mod playback;
 mod players;
