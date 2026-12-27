@@ -345,6 +345,7 @@ impl<'a> Reader<'a> {
             self.lose("where to stop after a D.C. or D.S., as no Fine or coda is marked");
         }
         score.check().map_err(bad)?;
+        score.find_groups();
         // Files say it for every note.
         for part in 0..score.parts.len() {
             for staff in 0..score.parts[part].staves.len() {

@@ -1250,3 +1250,35 @@ fn sides_of_slurs_are_by_hand_only_where_the_rules_differ() {
     d.edit(|t| t.set_slur_way(leap, Some(Way::Down)));
     assert_eq!(back(d.score()).score.slur_shape(leap).way, Some(Way::Down));
 }
+
+#[test]
+fn how_beats_go_together_is_told_from_the_beams() {
+    let staff = StaffId { part: 0, staff: 0 };
+    let there_and_back = |time: TimeSig, groups: &[&str], full: &[bool], edit: &dyn Fn(&mut Tx)| {
+        let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], groups.len(), time, Key::new(0)));
+        doc.edit(|t| {
+            for (m, g) in groups.iter().enumerate() {
+                assert!(t.set_time(m, time.grouped(g.parse().unwrap(), false).unwrap()));
+                for i in 0..if full[m] { time.len().num() * 8 / time.len().den() } else { 0 } {
+                    t.enter(Loc { staff, measure: m, voice: 0, at: Frac::new(i, 8) }, Dur::new(Base::Eighth), &["A4".parse().unwrap()]);
+                }
+            }
+            edit(t);
+        });
+        let i = back(doc.score());
+        assert_eq!(i.lost, Vec::<String>::new());
+        let by_hand = i.score.parts[0].staves[0].measures.iter().flat_map(|m| &m.voices[0]).filter(|e| e.set.beam != Beaming::Usual).count();
+        (i.score.measures.iter().map(|m| m.time.groups.to_string()).collect::<Vec<_>>(), by_hand)
+    };
+    let nothing = |_: &mut Tx| {};
+    // Measures without beams go like their neighbours.
+    let (found, by_hand) = there_and_back(TimeSig::new(7, 8), &["3+2+2", "3+2+2", "3+2+2", "2+3+2", ""], &[false, true, false, true, true], &nothing);
+    assert_eq!((found, by_hand), (["3+2+2", "3+2+2", "3+2+2", "2+3+2", ""].map(String::from).to_vec(), 0));
+    assert_eq!(there_and_back(TimeSig::new(9, 8), &["2+2+2+3", "2+2+2+3"], &[true, false], &nothing).0, ["2+2+2+3", "2+2+2+3"]);
+    assert_eq!(there_and_back(TimeSig::new(5, 4), &["2+3"], &[true], &nothing).0, ["2+3"]);
+    assert_eq!(there_and_back(TimeSig::new(8, 8), &["4+4"], &[true], &nothing).0, ["4+4"]);
+    // One beam parted by hand is just that.
+    let part = |t: &mut Tx| { t.set_beaming(Loc { staff, measure: 0, voice: 0, at: Frac::new(1, 8) }, Beaming::Apart); };
+    let (found, by_hand) = there_and_back(TimeSig::new(9, 8), &[""], &[true], &part);
+    assert_eq!((found, by_hand), (vec![String::new()], 1));
+}

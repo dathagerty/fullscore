@@ -134,6 +134,37 @@ fn beams(events: &[Event], time: TimeSig, late: Frac, by_hand: bool) -> Vec<Rang
     chosen
 }
 
+/// The notes that go on from the one before, by voice and event.
+fn joined(groups: &[Beamed]) -> Vec<(usize, usize)> {
+    groups.iter().flat_map(|g| g.events.clone().skip(1).map(|i| (g.voice, i))).collect()
+}
+
+/// The ways the beats of a time signature may go together without it saying so: first as usual,
+/// and then the likelier the sooner. None where it is always clear.
+fn ways(time: TimeSig) -> Vec<TimeSig> {
+    let threes = time.beats.is_multiple_of(3);
+    if !(5..=16).contains(&time.beats) || time.beats == 6 || time.unit < 4 || time.unit == 4 && !matches!(time.beats, 5 | 7) {
+        return vec![];
+    }
+    fn add(left: u8, so_far: &mut Vec<u8>, out: &mut Vec<Vec<u8>>) {
+        if left == 0 {
+            return out.push(so_far.clone());
+        }
+        for g in [3, 2, 4].into_iter().filter(|g| *g <= left) {
+            so_far.push(g);
+            add(left - g, so_far, out);
+            so_far.pop();
+        }
+    }
+    let mut all = Vec::new();
+    add(time.beats, &mut Vec::new(), &mut all);
+    // Threes throughout are usual there, and twos would be another time.
+    all.retain(|g| g.len() <= 8 && (!threes || g.contains(&3) && g.iter().any(|x| *x != 3)));
+    all.sort_by_key(|g| g.iter().filter(|x| **x == 4).count());
+    let grouped = all.iter().filter_map(|g| time.grouped(Groups::new(g)?, false));
+    std::iter::once(time).chain(grouped).collect()
+}
+
 impl Score {
     /// Which way the stems of a measure of a staff point by the rules, given its beams: whether up
     /// for each beam, and for each note without one.
@@ -220,6 +251,61 @@ impl Score {
         }))
     }
 
+    /// Finds how beats go together from the beams chosen, where time signatures don't say, as in 7/8
+    /// that is 3+2+2. For scores in which every beam is as if chosen by hand.
+    pub fn find_groups(&mut self) {
+        let mut from = 0;
+        while from < self.measures.len() {
+            let time = self.measures[from].time;
+            let len = self.measures[from..].iter().take_while(|m| m.time == time).count();
+            let ways = if time.groups.is_empty() { ways(time) } else { vec![] };
+            if !ways.is_empty() {
+                self.find_groups_in(from..from + len, &ways);
+            }
+            from += len;
+        }
+    }
+
+    fn find_groups_in(&mut self, measures: Range<usize>, ways: &[TimeSig]) {
+        let mut off: Vec<Vec<usize>> = measures.clone().map(|m| ways.iter().map(|t| self.unlike(m, *t)).collect()).collect();
+        // Where beats usually go in threes, now and then another beam is only that.
+        if ways[0].beats.is_multiple_of(3) {
+            let sum = (0..ways.len()).map(|w| off.iter().map(|o| o[w]).sum()).collect();
+            off = vec![sum; off.len()];
+        }
+        // The ways that explain the beams of each measure best.
+        let best: Vec<Vec<usize>> = off.into_iter().map(|off| {
+            let least = off.iter().copied().min().unwrap_or(0);
+            // It takes more than an odd beam to be unusual.
+            let least = if least * 4 > off[0] { off[0] } else { least };
+            (0..ways.len()).filter(|i| off[*i] == least).collect()
+        }).collect();
+        let often = |way: usize| best.iter().filter(|b| b.contains(&way)).count();
+        let likeliest = |best: &Vec<usize>| best.iter().copied().max_by_key(|w| (often(*w), ways.len() - w)).unwrap_or(0);
+        // Measures that tell nothing are like the one before, and the first ones like the next.
+        let mut way = best.iter().find(|b| b.len() < ways.len()).map_or(0, likeliest);
+        for (m, best) in measures.zip(&best) {
+            if !best.contains(&way) {
+                way = likeliest(best);
+            }
+            self.measures[m].time = ways[way];
+        }
+    }
+
+    /// How many notes of a measure are joined to the one before, or not, other than they would be
+    /// in some time.
+    fn unlike(&self, measure: usize, time: TimeSig) -> usize {
+        let late = self.late(measure);
+        self.staff_ids().map(|id| {
+            let content = self.staff_measure(id, measure);
+            if content.voices.iter().flatten().all(|e| e.set.beam == Beaming::Usual) {
+                return 0;
+            }
+            let (rule, chosen) = (joined(&content.beams(time, late, false)), joined(&content.beams(time, late, true)));
+            rule.iter().filter(|n| !chosen.contains(n)).count() + chosen.iter().filter(|n| !rule.contains(n)).count()
+        }).sum()
+    }
+
     /// Drops what was chosen for beams and stems in a measure of a staff where the rules would
     /// decide the same.
     pub fn forget_usual(&mut self, id: StaffId, measure: usize) {
@@ -230,10 +316,6 @@ impl Score {
         }
         let time = self.measures[measure].time;
         let groups = |by_hand| content.beams(time, self.late(measure), by_hand);
-        // The notes that go on from the one before.
-        let joined = |groups: &[Beamed]| -> Vec<(usize, usize)> {
-            groups.iter().flat_map(|g| g.events.clone().skip(1).map(|i| (g.voice, i))).collect()
-        };
         let (usual, chosen) = (groups(false), groups(true));
         let (by_rule, by_hand) = (joined(&usual), joined(&chosen));
 
