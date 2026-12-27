@@ -341,7 +341,7 @@ impl Playback {
     }
 
     /// The sounds, or if they haven't been read yet, sees to that.
-    fn bank(&mut self, ctx: &Context) -> Option<Arc<Bank>> {
+    pub fn bank(&mut self, ctx: &Context) -> Option<Arc<Bank>> {
         match &self.sounds {
             Sounds::Ready(bank) => return Some(bank.clone()),
             Sounds::Coming => {}

@@ -3,11 +3,13 @@
 
 mod bank;
 mod colour;
+mod file;
 mod hall;
 mod player;
 mod stage;
 mod voice;
 
 pub use bank::{Bank, BankError, Patch};
+pub use file::{Encoder, Format};
 pub use player::{Need, Player};
 pub use voice::single;

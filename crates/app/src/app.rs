@@ -1,5 +1,6 @@
 //! The window: bars of controls around the canvas, and dialogs.
 
+use crate::audio::{Outcome, Recording};
 use crate::canvas::{Canvas, beat_name, shortcuts};
 use crate::editor::{Editor, Paper, Selection, Spot};
 use crate::files::{self, Reply};
@@ -107,6 +108,8 @@ enum Dialog {
     Words { expression: bool, text: String },
     /// The chord symbol at a place, as it is read there.
     Chord { at: Spot, text: String },
+    /// Saving the sound as a file.
+    Audio(Recording),
     /// What an imported file held that the score can't.
     Lost(Vec<String>),
 }
@@ -675,6 +678,10 @@ impl App {
         if ui.button("Export MIDI…").on_hover_text("For sequencers such as Logic, Cubase and GarageBand").clicked() {
             let s = self.ed.score();
             files::save(self.tx.clone(), ctx.clone(), files::file_name(&s.header.title, "mid"), interchange::to_midi(s));
+        }
+        if ui.button("Export the sound…").on_hover_text("As a WAV or FLAC file, to send or to practise with").clicked() {
+            self.playback.stop();
+            self.dialog = Dialog::Audio(Recording::new(self.ed.score(), &self.ed.view.parts));
         }
         ui.separator();
         if ui.button("Go to…").on_hover_text("A measure or rehearsal mark (Ctrl or ⌘ and G)").clicked() {
@@ -1743,6 +1750,7 @@ impl App {
             Dialog::Rehearsal { .. } => "Rehearsal mark",
             Dialog::Words { .. } => "Text",
             Dialog::Chord { .. } => "Chord symbol",
+            Dialog::Audio(_) => "Export the sound",
             Dialog::Lost(_) => "Some markings were left out",
         };
         let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
@@ -1784,6 +1792,19 @@ impl App {
                         open = false;
                     }
                 }
+                Dialog::Audio(r) => match r.show(ui, self.ed.score(), || self.playback.bank(ctx)) {
+                    Some(Outcome::Save(file, format)) => {
+                        let mut title = self.ed.score().header.title.clone();
+                        if let Some(part) = r.part() {
+                            let name = &self.ed.score().parts[part].instrument.name;
+                            title = if title.is_empty() { name.clone() } else { format!("{title} - {name}") };
+                        }
+                        files::save(self.tx.clone(), ctx.clone(), files::file_name(&title, format.extension()), file);
+                        open = false;
+                    }
+                    Some(Outcome::Cancel) => open = false,
+                    None => {}
+                },
                 Dialog::Shelf { all, deleting } => open = self.my_scores(ui, all.as_mut(), deleting),
                 Dialog::Takes(t) => {
                     if let Some(chosen) = t.show(ui, self.ed.score()) {

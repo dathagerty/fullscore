@@ -1,6 +1,7 @@
 //! The fullscore editor.
 
 mod app;
+mod audio;
 mod canvas;
 mod editor;
 mod files;

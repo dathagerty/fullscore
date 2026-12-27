@@ -12,5 +12,7 @@ perform.workspace = true
 lewton = "0.10"
 
 [dev-dependencies]
+# Reads the FLAC files made, to check them.
+claxon = "0.4"
 interchange.workspace = true
 score.workspace = true
