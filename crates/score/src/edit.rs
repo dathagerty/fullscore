@@ -168,7 +168,7 @@ impl Tx<'_> {
     }
 
     /// Drops ties that no longer lead to the same pitch.
-    fn clean_ties(&mut self, staff: StaffId, measure: usize, voice: usize) {
+    pub(crate) fn clean_ties(&mut self, staff: StaffId, measure: usize, voice: usize) {
         let mut events = self.score.voice(staff, measure, voice).to_vec();
         for i in 0..events.len() {
             if !events[i].notes.iter().any(|n| n.tie) {

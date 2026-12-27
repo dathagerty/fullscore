@@ -9,6 +9,7 @@ mod output;
 mod output;
 
 use crate::editor::{Editor, Selection};
+use crate::take::{Heard, Take, now};
 use eframe::egui::Context;
 use output::Output;
 use perform::Performance;
@@ -25,6 +26,8 @@ const LEAD: f64 = 2.0;
 const OVERLAP: f32 = 0.25;
 /// Seconds after which a note written is no longer worth hearing, while sounds are being read.
 const STALE: f64 = 1.0;
+/// Longest a key is heard while recording, in seconds.
+const HELD: f64 = 6.0;
 
 /// What an `Output` is doing.
 enum Status {
@@ -101,6 +104,9 @@ struct Now {
     count_in: bool,
     /// What it was last told to play over and over.
     passage: Option<(f64, f64)>,
+    /// From when to when there is to be played along with, if someone is.
+    recording: Option<(f64, f64)>,
+    heard: Option<Heard>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -206,6 +212,16 @@ impl Playback {
 
     fn play(&mut self, ed: &Editor, from: Option<f64>, count_in: bool) {
         let what = Arc::new(Performance::new(ed.score()));
+        self.begin(ed, what, from, count_in, None);
+    }
+
+    /// Counts a measure, and then plays what there is to play along with, with the metronome.
+    pub fn record(&mut self, ed: &Editor, take: &Take) {
+        self.stop();
+        self.begin(ed, take.what.clone(), Some(take.span().0), true, Some(take.span()));
+    }
+
+    fn begin(&mut self, ed: &Editor, what: Arc<Performance>, from: Option<f64>, count_in: bool, recording: Option<(f64, f64)>) {
         let at = from.or_else(|| start_of(ed).and_then(|(m, at)| what.first(m, at))).unwrap_or(0.0);
         self.now = Some(Now {
             what,
@@ -216,8 +232,35 @@ impl Playback {
             state: State::Wanted,
             levels: vec![],
             count_in,
-            passage: None,
+            // This also keeps it going where there is nothing more to hear.
+            passage: recording,
+            recording,
+            heard: None,
         });
+    }
+
+    /// Where it was heard to be at some moment, if it is playing.
+    pub fn heard(&self) -> Option<Heard> {
+        self.now.as_ref().filter(|n| n.state == State::Playing)?.heard
+    }
+
+    /// Whether as much has been recorded as there can be.
+    pub fn is_full(&self) -> bool {
+        self.now.as_ref().is_some_and(|n| n.recording.is_some_and(|r| n.at > r.1 - 1.0))
+    }
+
+    /// Lets a key be heard over what is playing, until it is let go.
+    pub fn press(&mut self, ed: &Editor, loc: Loc, key: u8, pitch: Pitch) {
+        if let (true, Sounds::Ready(bank)) = (self.hears, &self.sounds) {
+            self.out.press(key, bank, Arc::new(Performance::held(ed.score(), loc, &[pitch], HELD)));
+        }
+    }
+    pub fn let_go(&mut self, key: u8) {
+        self.out.let_go(key);
+    }
+
+    pub fn all_let_go(&mut self) {
+        (0..128).for_each(|k| self.out.let_go(k));
     }
 
     pub fn stop(&mut self) {
@@ -334,7 +377,7 @@ impl Playback {
             return None;
         }
         // Touching the score while it plays takes playing there.
-        if n.selection != ed.selection {
+        if n.selection != ed.selection && n.recording.is_none() {
             n.selection = ed.selection;
             if ed.has_selection() {
                 self.out.stop();
@@ -352,7 +395,7 @@ impl Playback {
             }
             n.levels = levels;
         }
-        let passage = passage_of(ed, &n.what).filter(|_| self.loops);
+        let passage = n.recording.or_else(|| passage_of(ed, &n.what).filter(|_| self.loops));
         if n.passage != passage {
             if n.state != State::Wanted {
                 self.out.set_passage(passage);
@@ -364,7 +407,7 @@ impl Playback {
             let n = self.now.as_mut()?;
             let levels = n.levels.clone();
             self.hearing = false;
-            if let Err(e) = self.out.start(Start { bank, what: n.what.clone(), from: n.at, speed: f64::from(self.speed), levels, metronome: self.metronome, count_in: n.count_in, passage: n.passage }) {
+            if let Err(e) = self.out.start(Start { bank, what: n.what.clone(), from: n.at, speed: f64::from(self.speed), levels, metronome: self.metronome || n.recording.is_some(), count_in: n.count_in, passage: n.passage }) {
                 self.stop();
                 return Some(e);
             }
@@ -377,6 +420,7 @@ impl Playback {
             Status::At(s) => {
                 // The end may be passed a little before word comes of going back.
                 n.at = n.passage.filter(|p| s >= p.1).map_or(s, |p| p.0 + (s - p.1).min(p.1 - p.0 - 1e-6));
+                n.heard = Some(Heard { when: now(), at: s, speed: f64::from(self.speed) });
                 n.state = State::Playing;
             }
             Status::Finished => self.stop(),

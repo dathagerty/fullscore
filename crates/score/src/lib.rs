@@ -33,6 +33,7 @@ mod range;
 mod rhythm;
 mod route;
 mod signs;
+mod take;
 mod tempo;
 mod time;
 
@@ -56,6 +57,7 @@ pub use pages::{Pages, PaperSize, Turn};
 pub use pitch::{Interval, Key, Pitch, Step};
 pub use range::Playable;
 pub use signs::{Eyes, ReadNote, Reminder, Side};
+pub use take::Struck;
 pub use tempo::{Gradual, Pace, PaceWords, TempoChange, pace_words};
 pub use rhythm::{Base, Dur, Tuplet, decompose, tuplet_groups};
 pub use time::{Groups, TimeLook, TimeSig};

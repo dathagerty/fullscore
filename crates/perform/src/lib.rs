@@ -207,12 +207,17 @@ impl Performance {
     /// Some notes by themselves for a moment, as whoever plays that staff would there, though
     /// always about as loud.
     pub fn glimpse(score: &Score, at: Loc, pitches: &[Pitch]) -> Performance {
+        Performance::held(score, at, pitches, GLIMPSE)
+    }
+
+    /// The same, held for some seconds.
+    pub fn held(score: &Score, at: Loc, pitches: &[Pitch], seconds: f64) -> Performance {
         let start = score.measures[..at.measure].iter().map(MeasureInfo::len).fold(Frac::ZERO, |a, b| a + b);
         let instrument = score.parts[at.staff.part].at(at.measure);
         let manners = Manners::read(score, at.staff, manner::has_sections(score), |_| None);
         let (then, family) = (start + at.at, instrument.family);
         let (manner, colour) = (manners.at(then, family), manners.colour(then, family));
-        let note = |p: &Pitch| Note { track: 0, key: key(instrument, *p), start: 0.0, end: GLIMPSE, accent: 0.0, manner, colour };
+        let note = |p: &Pitch| Note { track: 0, key: key(instrument, *p), start: 0.0, end: seconds, accent: 0.0, manner, colour };
         Performance {
             tracks: vec![Track::new(score, at.staff, instrument, Curve::steady(Dynamic::Mf))],
             notes: pitches.iter().map(note).collect(),

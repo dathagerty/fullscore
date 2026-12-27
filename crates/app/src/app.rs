@@ -9,6 +9,7 @@ use crate::paint::{Painter, icon};
 use crate::playback::Playback;
 use crate::players::{Change, Players, Takes};
 use crate::shelf::{self, Shelf};
+use crate::take::{self, Take};
 use crate::theme::{self, TOUCH};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{
@@ -25,6 +26,7 @@ const HEARS: &str = "hears";
 const LOOPS: &str = "loops";
 const METRONOME: &str = "metronome";
 const COUNTS_IN: &str = "counts-in";
+const SHORTEST: &str = "shortest-recorded";
 const RANGES: &str = "ranges";
 const ENSEMBLES: &str = "ensembles";
 const KEYBOARDS: &str = "keyboards";
@@ -35,6 +37,12 @@ pub struct App {
     ed: Editor,
     canvas: Canvas,
     playback: Playback,
+    /// What is being recorded.
+    take: Option<Take>,
+    /// The shortest note a recording is written with.
+    shortest: Base,
+    /// The key of the piano on the screen that is down while recording.
+    pressed: Option<u8>,
     keyboards: Keyboards,
     piano: bool,
     octave: i32,
@@ -175,6 +183,9 @@ impl App {
             keyboards,
             piano: false,
             octave: 4,
+            take: None,
+            shortest: if old(SHORTEST).is_some_and(|t| t == "8") { Base::Eighth } else if old(SHORTEST).is_some_and(|t| t == "32") { Base::N32 } else { Base::N16 },
+            pressed: None,
             odd: Tuplet { actual: 5, normal: 6 },
             dialog: Dialog::None,
             ensembles: cc.storage.and_then(|s| s.get_string(ENSEMBLES)).map_or(vec![], |t| ensembles_from_json(&t)),
@@ -282,10 +293,73 @@ impl App {
         self.stored = self.ed.doc.saved();
     }
 
+    /// Starts recording, or ends it and writes down what was played.
+    fn record(&mut self) {
+        if self.take.is_some() {
+            return self.end_recording();
+        }
+        let Some((staff, voice, first)) = self.ed.recording_place() else {
+            self.ed.notice = Some("Select the measure to record from first.".into());
+            return;
+        };
+        let take = Take::new(self.ed.score(), staff, voice, first);
+        self.playback.record(&self.ed, &take);
+        self.take = Some(take);
+        self.canvas.follow = true;
+    }
+
+    fn end_recording(&mut self) {
+        let Some(take) = self.take.take() else { return };
+        self.playback.stop();
+        self.pressed = None;
+        let (staff, voice, first) = (take.staff, take.voice, take.first);
+        let struck = take.finish(take::now());
+        if !self.ed.write_take(staff, voice, first, &struck, self.shortest) {
+            self.ed.notice = Some("Nothing was played, so nothing was written.".into());
+        }
+    }
+
+    /// To be called every frame, once it is known where playing has got to.
+    fn recording(&mut self) {
+        let Some(take) = &mut self.take else { return };
+        if let Some(h) = self.playback.heard() {
+            take.heard(h);
+        }
+        if !self.playback.is_playing() || self.playback.is_full() {
+            self.end_recording();
+        }
+    }
+
+    /// A key of any keyboard while recording.
+    fn play_key(&mut self, when: f64, key: u8, down: bool) {
+        let Some(take) = &mut self.take else { return };
+        take.key(when, key, down);
+        let measure = self.playback.playhead().map_or(take.first, |p| p.measure).min(self.ed.score().measures.len() - 1);
+        if !down {
+            // What is struck rings on.
+            if !self.ed.score().parts[take.staff.part].at(measure).is_kit() {
+                self.playback.let_go(key);
+            }
+            return;
+        }
+        let loc = Loc { staff: take.staff, measure, voice: take.voice, at: Frac::ZERO };
+        if let Some(pitch) = self.ed.key_pitch(take.staff, measure, key) {
+            self.playback.press(&self.ed, loc, key, pitch);
+        }
+    }
+
     /// Writes or plays what is pressed on MIDI keyboards.
     fn keys(&mut self, ctx: &egui::Context) {
-        for e in self.keyboards.events() {
+        for (when, e) in self.keyboards.events() {
             match e {
+                keyboards::Event::Down(k) if self.take.is_some() => self.play_key(when, k, true),
+                keyboards::Event::Up(k) if self.take.is_some() => self.play_key(when, k, false),
+                keyboards::Event::Gone | keyboards::Event::AllUp if self.take.is_some() => {
+                    if let Some(t) = &mut self.take {
+                        t.all_up(when);
+                    }
+                    self.playback.all_let_go();
+                }
                 keyboards::Event::Connected(name) => {
                     let how = if self.ed.writing { "" } else { " Choose Write to write with it." };
                     self.ed.notice = Some(format!("{name} is connected.{how}"));
@@ -401,15 +475,18 @@ impl App {
 
     fn play_button(&mut self, ui: &mut Ui) {
         let on = self.playback.is_playing();
-        let name = if on { "Pause" } else { "Play" };
+        let recording = self.take.is_some();
+        let name = if recording { "Stop recording" } else if on { "Pause" } else { "Play" };
         let (rect, r) = ui.allocate_exact_size(vec2(TOUCH, TOUCH), Sense::click());
         r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
-        let fill = if on { theme::PLAYING } else { ui.style().interact(&r).weak_bg_fill };
+        let fill = if recording { theme::RECORDING } else if on { theme::PLAYING } else { ui.style().interact(&r).weak_bg_fill };
         let ring = if r.has_focus() { (2.0, Color32::WHITE) } else { (0.0, fill) };
         ui.painter().rect(rect, 8.0, fill, ring, egui::StrokeKind::Inside);
         let c = rect.center();
         if self.playback.is_waiting() {
             egui::Spinner::new().color(theme::TEXT).paint_at(ui, egui::Rect::from_center_size(c, vec2(20.0, 20.0)));
+        } else if recording {
+            ui.painter().rect_filled(egui::Rect::from_center_size(c, vec2(15.0, 15.0)), 2.0, theme::TEXT);
         } else if on {
             for x in [-4.5, 4.5] {
                 ui.painter().rect_filled(egui::Rect::from_center_size(c + vec2(x, 0.0), vec2(5.0, 17.0)), 1.0, theme::TEXT);
@@ -424,6 +501,9 @@ impl App {
     }
 
     fn play_or_pause(&mut self) {
+        if self.take.is_some() {
+            return self.end_recording();
+        }
         self.playback.toggle(&self.ed);
         self.canvas.follow = true;
     }
@@ -457,6 +537,21 @@ impl App {
             self.dialog = Dialog::Mixer;
             ui.close();
         }
+        ui.separator();
+        let recording = self.take.is_some();
+        let tip = "Counts a measure, then writes down what you play on a MIDI keyboard or the piano below, from the measure selected on (shift+space)";
+        if ui.button(if recording { "Stop recording" } else { "Record what you play" }).on_hover_text(tip).clicked() {
+            self.record();
+            ui.close();
+        }
+        ui.horizontal(|ui| {
+            ui.label("Shortest note");
+            for (b, name) in [(Base::Eighth, "1/8"), (Base::N16, "1/16"), (Base::N32, "1/32")] {
+                ui.selectable_value(&mut self.shortest, b, name);
+            }
+        })
+        .response
+        .on_hover_text("What you play is written with no shorter notes than this, but for triplets");
         ui.separator();
         ui.checkbox(&mut self.playback.hears, "Hear notes as you write");
         if Keyboards::possible() {
@@ -1532,7 +1627,17 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for d in &instrument.kit {
                     let on = self.ed.last_written() == Some(d.at);
-                    if ui.add(Button::new(&d.name).selected(on).min_size(vec2(TOUCH * 1.6, TOUCH))).clicked() {
+                    let r = ui.add(Button::new(&d.name).selected(on).min_size(vec2(TOUCH * 1.6, TOUCH)));
+                    if self.take.is_some() {
+                        // A stroke counts from when it lands.
+                        if r.contains_pointer() && ui.input(|i| i.pointer.primary_pressed()) {
+                            let now = take::now();
+                            self.play_key(now, d.key, true);
+                            if let Some(t) = &mut self.take {
+                                t.key(now + 0.1, d.key, false);
+                            }
+                        }
+                    } else if r.clicked() {
                         self.ed.writing = true;
                         self.ed.type_drum(d.at);
                         self.canvas.reveal = true;
@@ -1590,7 +1695,16 @@ impl App {
                     d.insert_temp(egui::Id::unique("held key"), m);
                 }
             });
-            if let Some(m) = hit {
+            if self.take.is_some() {
+                let up = ui.input(|i| !i.pointer.primary_down());
+                if let Some(k) = self.pressed.take_if(|_| hit.is_some() || up) {
+                    self.play_key(take::now(), k, false);
+                }
+                if let Some(k) = hit.and_then(|m| u8::try_from(m).ok()).filter(|k| *k < 128) {
+                    self.play_key(take::now(), k, true);
+                    self.pressed = Some(k);
+                }
+            } else if let Some(m) = hit {
                 self.ed.writing = true;
                 self.ed.type_key(m);
                 self.canvas.reveal = true;
@@ -2181,6 +2295,14 @@ impl eframe::App for App {
         });
         let idle = matches!(self.dialog, Dialog::None);
         if idle && !ctx.egui_wants_keyboard_input() && !self.canvas.busy() {
+            if self.take.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.take = None;
+                self.pressed = None;
+                self.playback.stop();
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Space)) {
+                self.record();
+            }
             shortcuts(ui, &mut self.ed, &mut self.canvas);
             // With a button in focus, the space bar presses that instead.
             if ctx.memory(|m| m.focused()).is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
@@ -2206,6 +2328,7 @@ impl eframe::App for App {
         if let Some(trouble) = self.playback.frame(&self.ed, &ctx) {
             self.ed.notice = Some(trouble);
         }
+        self.recording();
         let sides = egui::Margin { left: edge[0], right: edge[1], ..Default::default() };
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PAPER).inner_margin(sides)).show(ui, |ui| {
             if !self.fitted {
@@ -2247,6 +2370,7 @@ impl eframe::App for App {
         for (key, on) in [(METRONOME, self.playback.metronome()), (COUNTS_IN, self.playback.counts_in), (LOOPS, self.playback.loops)] {
             storage.set_string(key, if on { "yes" } else { "no" }.into());
         }
+        storage.set_string(SHORTEST, self.shortest.len().den().to_string());
         storage.set_string(RANGES, if self.canvas.ranges { "yes" } else { "no" }.into());
         storage.set_string(HEARS, if self.playback.hears { "yes" } else { "no" }.into());
     }

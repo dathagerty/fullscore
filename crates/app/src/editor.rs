@@ -590,16 +590,45 @@ impl Editor {
         self.held.clear();
     }
 
+    /// What a key plays in a measure of a staff. Percussion has no sound on some.
+    pub fn key_pitch(&self, staff: StaffId, measure: usize, key: u8) -> Option<Pitch> {
+        key_pitch(self.score(), staff, measure, key, self.view.concert)
+    }
+
+    /// Where recording would start: the voice and measure of the cursor or of what is selected.
+    pub fn recording_place(&self) -> Option<(StaffId, usize, usize)> {
+        if self.writing {
+            return Some((self.cursor.staff, self.cursor.voice, self.cursor.measure));
+        }
+        if let Some((staves, measures)) = self.block() {
+            let voice = if let Selection::Note(Elem { loc, .. }) | Selection::Span { from: loc, .. } = self.selection { loc.voice } else { 0 };
+            return Some((*staves.first()?, voice, measures.start));
+        }
+        // With one staff shown there is nothing to choose.
+        match self.view.staves(self.score())[..] {
+            [only] => Some((only, 0, 0)),
+            _ => None,
+        }
+    }
+
+    /// Writes down what was recorded, and selects it.
+    pub fn write_take(&mut self, staff: StaffId, voice: usize, first: usize, struck: &[Struck], shortest: Base) -> bool {
+        if self.score().parts.get(staff.part).is_none_or(|p| staff.staff >= p.staves.len()) || first >= self.score().measures.len() {
+            return false;
+        }
+        let concert = self.view.concert;
+        let pitch = |s: &Score, m: usize, key: u8| key_pitch(s, staff, m, key, concert);
+        let Some(last) = self.edit(|t| t.write_take(staff, voice, first, struck, shortest, &pitch)) else { return false };
+        self.stop_writing();
+        self.selection = Selection::Measures { from: (staff, first), to: (staff, last) };
+        self.cursor = Loc { staff, measure: first, voice, at: Frac::ZERO };
+        true
+    }
+
     /// Lets the held keys be heard on the instrument under the cursor.
     fn sound_held(&mut self) {
         let loc = self.cursor;
-        let (key, _) = self.score().written_key(loc.staff.part, loc.measure, self.view.concert);
-        let kit = &self.instrument(loc).kit;
-        let sounding = |k: &u8| match kit.is_empty() {
-            true => Some(self.to_sounding(loc, Pitch::from_midi((*k).into(), key))),
-            false => kit.iter().find(|d| d.key == *k).map(|d| d.at),
-        };
-        let pitches: Vec<Pitch> = self.held.iter().filter_map(sounding).collect();
+        let pitches: Vec<Pitch> = self.held.iter().filter_map(|k| self.key_pitch(loc.staff, loc.measure, *k)).collect();
         if !pitches.is_empty() {
             self.sounded = Some((loc, pitches));
         }
@@ -2043,6 +2072,15 @@ fn sheets(engraver: &mut Engraver, doc: &Document, view: &View) -> Sheets {
     Sheets { name, layout, space_mm }
 }
 
+fn key_pitch(s: &Score, staff: StaffId, measure: usize, key: u8, concert: bool) -> Option<Pitch> {
+    let instrument = s.parts[staff.part].at(measure);
+    if instrument.is_kit() {
+        return instrument.kit.iter().find(|d| d.key == key).map(|d| d.at);
+    }
+    let (signature, to_written) = s.written_key(staff.part, measure, concert);
+    Some(Pitch::from_midi(key.into(), signature).transpose(to_written.inverse()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2791,5 +2829,23 @@ mod tests {
         assert_eq!(e.fingered().unwrap().finger, Finger::new(3));
         e.set_finger(Finger::new(3));
         assert_eq!(e.fingered().unwrap().finger, None);
+    }
+
+    #[test]
+    fn a_recording_is_written_as_the_player_reads_it_and_selected() {
+        let mut e = Editor::new(Score::new("", vec![instrument("clarinet-bb").unwrap(), instrument("flute").unwrap()], 3, TimeSig::new(4, 4), Key::new(0)));
+        e.view.concert = false;
+        assert_eq!(e.recording_place(), None, "there are two staves to choose from");
+        let staff = StaffId { part: 0, staff: 0 };
+        e.selection = Selection::Measures { from: (staff, 1), to: (staff, 2) };
+        assert_eq!(e.recording_place(), Some((staff, 0, 1)));
+        let struck = [Struck { key: 60, down: 0.0, up: 0.48 }, Struck { key: 64, down: 0.51, up: 1.0 }];
+        assert!(e.write_take(staff, 0, 1, &struck, Base::N16));
+        let sounding: Vec<String> = e.score().voice(staff, 1, 0).iter().map(|e| e.notes[0].pitch.to_string()).collect();
+        assert_eq!(sounding, ["Bb3", "D4"], "a clarinet in B flat");
+        assert_eq!(e.selection, Selection::Measures { from: (staff, 1), to: (staff, 1) });
+        assert!(!e.write_take(staff, 0, 1, &[], Base::N16));
+        e.undo();
+        assert!(e.score().staff_measure(staff, 1).is_silent());
     }
 }

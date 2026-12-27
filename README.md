@@ -51,6 +51,8 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - A mixer to turn parts up or down, mute them or hear them alone, even while playing. It is saved with the score.
 - Notes from a MIDI keyboard, with keys held together making a chord, and drum pads writing percussion. Browsers ask first, and
   Safari has no MIDI.
+- Recording: after a measure is counted, what you play along with the metronome is written down in rhythm, triplets, ties and all, to the
+  shortest note you choose. On a MIDI keyboard, or the piano on the screen. One voice at a time.
 - Notes heard as they are written, moved or selected, with the instrument's own sound. This can be turned off.
 - PDF export of the score or any part, or of every part at once: in a zip file, or in one PDF to print.
 - MusicXML import and export, including players who change instrument. Import lists whatever it had to leave out.
@@ -63,7 +65,6 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 
 ## What doesn't, yet
 
-- Recording from a MIDI keyboard in time: notes from one are written one after another
 - A real tam-tam: a slowed cymbal stands in for it
 - Groups of beats in MusicXML, unless the time signature shows them
 - Reading where things were moved by hand from other programs. Here staves, marks and slurs can be moved, but MusicXML leaves that out, as every program has its own usual places
@@ -125,6 +126,7 @@ starts, and makes the release with them attached.
 | Key | Does |
 | --- | --- |
 | Space | Play, pause |
+| Shift Space | Record what is played on a keyboard, and stop. Esc throws it away |
 | `N` / `Esc` | Start / stop writing |
 | `1`–`7` | 64th note to whole note |
 | `A`–`G` | Write a note; with Shift, add it to the chord. For percussion, the sound at that place in the treble clef |

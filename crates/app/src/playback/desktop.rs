@@ -2,6 +2,7 @@ use super::{LEAD, OVERLAP, Start, Status};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use eframe::egui::Context;
+use perform::Performance;
 use sound::{Bank, Player};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -9,6 +10,8 @@ use std::time::{Duration, Instant};
 
 /// How long the sound device is kept after stopping, as the next note written needs it at once.
 const KEEP: Duration = Duration::from_secs(10);
+/// Seconds in which a key let go falls silent.
+const LETTING_GO: f32 = 0.15;
 
 pub fn read_sounds(tx: Sender<Result<Bank, String>>, _: Context) {
     static OURS: &[u8] = include_bytes!("../../../../sounds/orchestra.sf3");
@@ -35,6 +38,8 @@ struct Desk {
     frame: f32,
     /// What played before, still fading out.
     fading: Vec<Fading>,
+    /// Keys being held, and what is heard of them.
+    held: Vec<(u8, Fading)>,
     finished: bool,
     failed: Option<String>,
     /// When the last buffer began to be heard, and its place in the performance.
@@ -52,6 +57,14 @@ impl Desk {
     fn fade(&mut self, seconds: f32) {
         if let Some(player) = self.player.take() {
             self.fading.push(Fading { player, gain: 1.0, loss: self.frame / seconds });
+        }
+    }
+
+    /// Lets one key fade, or all.
+    fn let_go(&mut self, key: Option<u8>) {
+        for (_, mut f) in self.held.extract_if(.., |h| key.is_none_or(|k| k == h.0)) {
+            f.loss = self.frame / LETTING_GO;
+            self.fading.push(f);
         }
     }
 }
@@ -122,8 +135,23 @@ impl Output {
         let mut d = lock(&self.desk);
         d.turn += 1;
         d.fade(0.03);
+        d.let_go(None);
         (d.finished, d.heard) = (false, None);
         self.idle = Some(Instant::now());
+    }
+
+    /// Lets a note be heard over what is playing.
+    pub fn press(&mut self, key: u8, bank: &Arc<Bank>, what: Arc<Performance>) {
+        let Some((_, rate)) = &self.device else { return };
+        let mut player = Player::new(bank.clone(), what, *rate);
+        player.needs(0.0).iter().for_each(|n| bank.unpack(n.sample));
+        player.seek(0.0);
+        let mut d = lock(&self.desk);
+        d.let_go(Some(key));
+        d.held.push((key, Fading { player, gain: 1.0, loss: 0.0 }));
+    }
+    pub fn let_go(&mut self, key: u8) {
+        lock(&self.desk).let_go(Some(key));
     }
 
     pub fn set_speed(&mut self, speed: f64) {
@@ -247,11 +275,15 @@ fn stream<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: Strea
 
 fn fill(d: &mut Desk, frames: &mut [[f32; 2]], delay: Duration) {
     if let Some(player) = &mut d.player {
-        d.heard = Some((Instant::now() + delay, player.now()));
+        let (when, at, counting) = (Instant::now() + delay, player.now(), player.is_counting());
         player.render(frames);
+        // The music may start within this buffer, once everything has been counted.
+        let whole = f64::from(d.frame) * frames.len() as f64;
+        let still = if counting { (whole - (player.now() - at) / d.speed.max(0.1)).max(0.0) } else { 0.0 };
+        d.heard = Some((when + Duration::from_secs_f64(still), at));
         d.finished |= player.is_finished();
     }
-    for f in &mut d.fading {
+    for f in d.fading.iter_mut().chain(d.held.iter_mut().map(|h| &mut h.1)) {
         for out in frames.chunks_mut(64) {
             let mut own = [[0.0f32; 2]; 64];
             f.player.render(&mut own[..out.len()]);
@@ -262,12 +294,12 @@ fn fill(d: &mut Desk, frames: &mut [[f32; 2]], delay: Duration) {
         }
     }
     d.fading.retain(|f| f.gain > 0.0);
+    d.held.retain(|h| !h.1.player.is_finished());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use perform::Performance;
     use score::*;
 
     #[test]
@@ -301,5 +333,46 @@ mod tests {
         assert!(d.finished);
         d.fade(0.03);
         assert!(loud(&hear(&mut d, 0.1)[2000..]) == 0.0 && d.fading.is_empty());
+    }
+
+    #[test]
+    fn it_is_known_when_the_music_starts_after_counting() {
+        let bank = Arc::new(Bank::new(include_bytes!("../../../../sounds/orchestra.sf3")).unwrap());
+        let score = Score::new("", vec![instrument("oboe").unwrap()], 2, TimeSig::new(4, 4), Key::new(0));
+        let mut player = Player::new(bank, Arc::new(Performance::new(&score)), 48000.0);
+        player.count_in(0.0);
+        let mut d = Desk { frame: 1.0 / 48000.0, speed: 1.0, player: Some(player), ..Default::default() };
+        // Four beats take two seconds, which end within the last of these buffers.
+        let mut rendered = 0.0;
+        while d.player.as_ref().unwrap().is_counting() {
+            fill(&mut d, &mut vec![[0.0; 2]; 7000], Duration::from_secs(100));
+            rendered += 7000.0 / 48000.0;
+        }
+        let (when, at) = d.heard.unwrap();
+        let after = when.duration_since(Instant::now()).as_secs_f64() - 100.0;
+        assert_eq!(at, 0.0);
+        assert!((rendered - 7000.0 / 48000.0 + after - 2.0).abs() < 0.02, "{rendered} {after}");
+    }
+
+    #[test]
+    fn a_key_is_heard_until_it_is_let_go() {
+        let bank = Arc::new(Bank::new(include_bytes!("../../../../sounds/orchestra.sf3")).unwrap());
+        let score = Score::new("", vec![instrument("oboe").unwrap()], 1, TimeSig::new(4, 4), Key::new(0));
+        let at = Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::ZERO };
+        let mut player = Player::new(bank.clone(), Arc::new(Performance::held(&score, at, &["A4".parse().unwrap()], 6.0)), 48000.0);
+        player.needs(0.0).iter().for_each(|n| bank.unpack(n.sample));
+        player.seek(0.0);
+        let mut d = Desk { frame: 1.0 / 48000.0, held: vec![(69, Fading { player, gain: 1.0, loss: 0.0 })], ..Default::default() };
+        let loud = |d: &mut Desk| {
+            let mut out = vec![[0.0f32; 2]; 48000];
+            out.chunks_mut(500).for_each(|b| fill(d, b, Duration::ZERO));
+            out[24000..].iter().fold(0.0f32, |m, f| m.max(f[0].abs()))
+        };
+        assert!(loud(&mut d) > 0.02);
+        d.let_go(Some(70));
+        assert!(loud(&mut d) > 0.02, "that was another key");
+        d.let_go(Some(69));
+        assert_eq!(loud(&mut d), 0.0);
+        assert!(d.held.is_empty() && d.fading.is_empty());
     }
 }

@@ -35,11 +35,16 @@ fn key(message: &[u8]) -> Option<Event> {
     }
 }
 
+/// The time in seconds, by the clock that says when keys are pressed.
+pub fn now() -> f64 {
+    platform::now()
+}
+
 pub struct Keyboards {
     /// Listening, while they are in use.
     open: Option<platform::Open>,
-    tx: Sender<Event>,
-    rx: Receiver<Event>,
+    tx: Sender<(f64, Event)>,
+    rx: Receiver<(f64, Event)>,
 }
 
 impl Keyboards {
@@ -68,8 +73,8 @@ impl Keyboards {
         }
     }
 
-    /// What has happened since last asked.
-    pub fn events(&mut self) -> Vec<Event> {
+    /// What has happened since last asked, and when.
+    pub fn events(&mut self) -> Vec<(f64, Event)> {
         self.rx.try_iter().collect()
     }
 }

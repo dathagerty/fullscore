@@ -15,6 +15,7 @@ mod players;
 mod reach;
 mod shelf;
 mod sing;
+mod take;
 mod theme;
 
 pub use app::App;

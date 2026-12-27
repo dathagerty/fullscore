@@ -4,6 +4,7 @@
 
 use super::{LEAD, OVERLAP, Start, Status};
 use eframe::egui::Context;
+use perform::Performance;
 use sound::{Bank, Need, Player};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -12,10 +13,12 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{AddEventListenerOptions, AudioContext, AudioContextState, GainNode};
+use web_sys::{AddEventListenerOptions, AudioBufferSourceNode, AudioContext, AudioContextState, GainNode};
 
 /// Seconds rendered ahead of what is heard: enough to ride out a slow frame.
 const AHEAD: f64 = 0.4;
+/// Seconds of a key pressed that are heard at most.
+const PRESSED: f32 = 2.5;
 /// Frames in each piece handed to the browser.
 const PIECE: usize = 4096;
 /// Seconds the browser's sound is kept running after stopping, as the next note written needs it at once.
@@ -53,6 +56,8 @@ struct Desk {
     /// Called when a piece ends.
     next: Option<Closure<dyn FnMut()>>,
     idle: Option<f64>,
+    /// Keys being held, and how loud they are.
+    held: Vec<(u8, GainNode)>,
 }
 
 struct Playing {
@@ -127,8 +132,32 @@ impl Output {
         let mut d = self.0.borrow_mut();
         if d.playing.is_some() {
             d.fade(0.03);
+            d.let_go(None);
             d.idle = Some(seconds());
         }
+    }
+
+    /// Lets a note be heard over what is playing.
+    pub fn press(&mut self, key: u8, bank: &Arc<Bank>, what: Arc<Performance>) {
+        let mut d = self.0.borrow_mut();
+        d.let_go(Some(key));
+        let Some(audio) = d.audio.clone() else { return };
+        let mut player = Player::new(bank.clone(), what, audio.sample_rate());
+        player.needs(0.0).iter().for_each(|n| bank.unpack(n.sample));
+        player.seek(0.0);
+        // All of it at once, so that it can start at once.
+        let mut frames = vec![[0.0f32; 2]; (audio.sample_rate() * PRESSED) as usize];
+        player.render(&mut frames);
+        let begin = || {
+            let volume = audio.create_gain().ok()?;
+            volume.connect_with_audio_node(&audio.destination()).ok()?;
+            piece(&audio, &frames, &volume)?.start().ok()?;
+            Some(volume)
+        };
+        d.held.extend(begin().map(|volume| (key, volume)));
+    }
+    pub fn let_go(&mut self, key: u8) {
+        self.0.borrow_mut().let_go(Some(key));
     }
 
     pub fn set_speed(&mut self, speed: f64) {
@@ -207,6 +236,16 @@ fn session(kind: &str) {
 }
 
 impl Desk {
+    /// Lets one key fall silent, or all.
+    fn let_go(&mut self, key: Option<u8>) {
+        let Some(a) = &self.audio else { return };
+        for (_, volume) in self.held.extract_if(.., |h| key.is_none_or(|k| k == h.0)) {
+            let (gain, t) = (volume.gain(), a.current_time());
+            let _ = gain.set_value_at_time(1.0, t);
+            let _ = gain.linear_ramp_to_value_at_time(0.0, t + 0.15);
+        }
+    }
+
     /// Lets the pieces already handed over go quiet, without a click.
     fn fade(&mut self, over: f64) {
         let Some(p) = self.playing.take() else { return };
@@ -257,11 +296,17 @@ impl Desk {
         while p.until - audio.current_time() < AHEAD && !p.player.is_finished() {
             // After falling behind, go on from now.
             p.until = p.until.max(audio.current_time() + 0.01);
-            let at = p.player.now();
+            let (at, counting) = (p.player.now(), p.player.is_counting());
             let Some(length) = p.hand_over(audio, next) else { return };
-            // While counting, it stands still.
-            let speed = if p.player.now() == at { 0.0 } else { self.speed };
-            p.marks.push_back((p.until, at, speed));
+            // While counting, it stands still, and may start within a piece.
+            let moved = (p.player.now() - at) / self.speed;
+            let still = if counting { length - moved } else { 0.0 };
+            if still > 0.0 {
+                p.marks.push_back((p.until, at, 0.0));
+            }
+            if moved != 0.0 {
+                p.marks.push_back((p.until + still, at, self.speed));
+            }
             p.until += length;
         }
         while spent() < spare && !p.needs.is_empty() {
@@ -281,16 +326,22 @@ impl Playing {
     fn hand_over(&mut self, audio: &AudioContext, next: &Closure<dyn FnMut()>) -> Option<f64> {
         let mut frames = [[0.0f32; 2]; PIECE];
         self.player.render(&mut frames);
-        let buffer = audio.create_buffer(2, PIECE as u32, audio.sample_rate()).ok()?;
-        for side in 0..2 {
-            let one: Vec<f32> = frames.iter().map(|f| f[side]).collect();
-            buffer.copy_to_channel(&one, side as i32).ok()?;
-        }
-        let source = audio.create_buffer_source().ok()?;
-        source.set_buffer(Some(&buffer));
-        source.connect_with_audio_node(&self.volume).ok()?;
+        let source = piece(audio, &frames, &self.volume)?;
         source.add_event_listener_with_callback("ended", next.as_ref().unchecked_ref()).ok()?;
         source.start_with_when(self.until).ok()?;
-        Some(buffer.duration())
+        Some(PIECE as f64 / f64::from(audio.sample_rate()))
     }
+}
+
+/// Gets some sound ready to start.
+fn piece(audio: &AudioContext, frames: &[[f32; 2]], volume: &GainNode) -> Option<AudioBufferSourceNode> {
+    let buffer = audio.create_buffer(2, frames.len() as u32, audio.sample_rate()).ok()?;
+    for side in 0..2 {
+        let one: Vec<f32> = frames.iter().map(|f| f[side]).collect();
+        buffer.copy_to_channel(&one, side as i32).ok()?;
+    }
+    let source = audio.create_buffer_source().ok()?;
+    source.set_buffer(Some(&buffer));
+    source.connect_with_audio_node(volume).ok()?;
+    Some(source)
 }

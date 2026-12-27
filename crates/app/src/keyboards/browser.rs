@@ -9,6 +9,10 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{MidiAccess, MidiConnectionEvent, MidiInput, MidiMessageEvent, MidiPortDeviceState, MidiPortType};
 
+pub fn now() -> f64 {
+    web_sys::window().and_then(|w| w.performance()).map_or(0.0, |p| p.now() / 1000.0)
+}
+
 pub fn possible() -> bool {
     web_sys::window().is_some_and(|w| js_sys::Reflect::has(&w.navigator(), &"requestMIDIAccess".into()).unwrap_or(false))
 }
@@ -24,12 +28,14 @@ struct Desk {
 }
 
 impl Open {
-    pub fn new(tx: Sender<Event>, ctx: Context) -> Open {
+    pub fn new(tx: Sender<(f64, Event)>, ctx: Context) -> Open {
         let desk = Rc::new(RefCell::new(Desk::default()));
-        let tell = move |e: Event| {
-            let _ = tx.send(e);
+        let tell_at = move |when: f64, e: Event| {
+            let _ = tx.send((when, e));
             ctx.request_repaint();
         };
+        let say = tell_at.clone();
+        let tell = move |e: Event| tell_at(now(), e);
         let open = Open(desk.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let Some(access) = ask().await else {
@@ -39,10 +45,10 @@ impl Open {
             if d.closed {
                 return;
             }
-            let say = tell.clone();
             let pressed = Closure::new(move |m: MidiMessageEvent| {
                 if let Some(e) = m.data().ok().and_then(|bytes| key(&bytes)) {
-                    say(e);
+                    // This may come late, after a long frame.
+                    say(m.time_stamp() / 1000.0, e);
                 }
             });
             let hear = pressed.as_ref().unchecked_ref::<js_sys::Function>().clone();

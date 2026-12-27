@@ -12,6 +12,7 @@ pub const SECOND: Color32 = Color32::from_rgb(0x1B, 0x8A, 0x5A);
 const THIRD: Color32 = Color32::from_rgb(0x7B, 0x3F, 0xC4);
 const FOURTH: Color32 = Color32::from_rgb(0x96, 0x66, 0x00);
 /// The playing position.
+pub const RECORDING: Color32 = Color32::from_rgb(0xD0, 0x20, 0x30);
 pub const PLAYING: Color32 = Color32::from_rgb(0xE0, 0x5A, 0x1C);
 /// For what can't be undone.
 /// Notes that can't be played, and those that not everyone can.

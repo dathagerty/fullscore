@@ -5,10 +5,16 @@ use super::{Event, key};
 use eframe::egui::Context;
 use midir::{Ignore, MidiInput, MidiInputConnection};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 const NAME: &str = "Fullscore";
 const LOOK_AGAIN: Duration = Duration::from_millis(1500);
+
+pub fn now() -> f64 {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed().as_secs_f64()
+}
 
 pub fn possible() -> bool {
     true
@@ -23,7 +29,7 @@ pub struct Open {
 }
 
 impl Open {
-    pub fn new(tx: Sender<Event>, ctx: Context) -> Open {
+    pub fn new(tx: Sender<(f64, Event)>, ctx: Context) -> Open {
         let first = MidiInput::new(NAME).ok();
         let (stop, stopped) = channel();
         // Without MIDI on this computer there is nothing to wait for.
@@ -43,11 +49,11 @@ impl Open {
 }
 
 /// Lets go of keyboards that have gone, and listens to those that have come.
-fn look(found: &mut Vec<(String, MidiInputConnection<()>)>, tx: &Sender<Event>, ctx: &Context) {
+fn look(found: &mut Vec<(String, MidiInputConnection<()>)>, tx: &Sender<(f64, Event)>, ctx: &Context) {
     let Ok(input) = MidiInput::new(NAME) else { return };
     let ports = input.ports();
     let tell = |e: Event| {
-        let _ = tx.send(e);
+        let _ = tx.send((now(), e));
         ctx.request_repaint();
     };
     let before = found.len();
@@ -67,7 +73,7 @@ fn look(found: &mut Vec<(String, MidiInputConnection<()>)>, tx: &Sender<Event>, 
         let (tx, ctx) = (tx.clone(), ctx.clone());
         let hear = move |_, message: &[u8], _: &mut ()| {
             if let Some(e) = key(message) {
-                let _ = tx.send(e);
+                let _ = tx.send((now(), e));
                 ctx.request_repaint();
             }
         };
@@ -96,7 +102,7 @@ mod tests {
         let mut wait = |wanted: &dyn Fn(&Event) -> bool| {
             let end = Instant::now() + Duration::from_secs(10);
             while Instant::now() < end {
-                if k.events().iter().any(wanted) {
+                if k.events().iter().any(|e| wanted(&e.1)) {
                     return true;
                 }
                 std::thread::sleep(Duration::from_millis(20));
