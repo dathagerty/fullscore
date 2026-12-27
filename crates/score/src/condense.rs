@@ -4,11 +4,23 @@
 
 use crate::*;
 
+/// Whom a player shares a staff with in the condensed score.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sharing {
+    /// The next of the same instrument, for winds and brass.
+    Usual,
+    Alone,
+    /// This part.
+    With(usize),
+}
+
 /// Two players who may share a staff. In a [`Condensed`] score the shared staff is the part `at`, and
 /// the two follow, each with a staff to have alone.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Shared {
     pub at: usize,
+    /// Who they are in the score itself.
+    pub players: [usize; 2],
     /// Per measure, whether the two have staves of their own there. A system must not mix them.
     pub apart: Vec<bool>,
 }
@@ -301,22 +313,46 @@ impl Pair<'_> {
 }
 
 impl Score {
-    /// Neighbours who can share a staff in a condensed score: wind and brass players of the same
-    /// instrument, two by two, each with a staff to themselves.
+    /// Whether two players can be told to share a staff: they have the same instrument, and one staff
+    /// each.
+    pub fn can_share(&self, a: usize, b: usize) -> bool {
+        let fits = |p: &Part| p.staves.len() == 1 && !p.instrument.is_kit() && !p.instrument.id.is_empty();
+        let (p, q) = (&self.parts[a], &self.parts[b]);
+        a != b && fits(p) && fits(q) && p.instrument.id == q.instrument.id
+    }
+
+    /// Those who share a staff in a condensed score wherever they can: whoever was told to, and of the
+    /// rest neighbours among wind and brass players of the same instrument, two by two. Each is a
+    /// first and a second player, in order of the first.
     pub fn pairs(&self) -> Vec<(usize, usize)> {
-        let one = |p: &Part| {
-            let i = &p.instrument;
-            matches!(i.family, Family::Woodwind | Family::Brass) && p.staves.len() == 1 && !i.is_kit() && numbered(&i.name).is_some()
-        };
         let mut out: Vec<(usize, usize)> = Vec::new();
-        for b in 1..self.parts.len() {
-            let (p, q) = (&self.parts[b - 1], &self.parts[b]);
-            let taken = out.last().is_some_and(|l| l.1 == b - 1);
-            if !taken && one(p) && one(q) && !p.instrument.id.is_empty() && p.instrument.id == q.instrument.id {
-                out.push((b - 1, b));
+        for (a, p) in self.parts.iter().enumerate().filter(|(_, p)| p.shares.is_some()) {
+            let mate = (a + 1..self.parts.len()).find(|b| self.parts[*b].shares == p.shares && self.can_share(a, *b));
+            if let Some(b) = mate.filter(|_| out.iter().all(|o| o.1 != a)) {
+                out.push((a, b));
             }
         }
+        let single = |p: &Part| matches!(p.instrument.family, Family::Woodwind | Family::Brass) && numbered(&p.instrument.name).is_some();
+        let free: Vec<usize> = (0..self.parts.len()).filter(|i| self.parts[*i].shares.is_none()).collect();
+        let mut last = None;
+        for w in free.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if last != Some(a) && single(&self.parts[a]) && single(&self.parts[b]) && self.can_share(a, b) {
+                out.push((a, b));
+                last = Some(b);
+            }
+        }
+        out.sort();
         out
+    }
+
+    /// What was chosen for a player in the condensed score.
+    pub fn sharing(&self, part: usize) -> Sharing {
+        if self.parts[part].shares.is_none() {
+            return Sharing::Usual;
+        }
+        let mate = self.pairs().into_iter().find_map(|(a, b)| if a == part { Some(b) } else { (b == part).then_some(a) });
+        mate.map_or(Sharing::Alone, Sharing::With)
     }
 
     /// The score with every pair on one staff wherever they can share it. For each pair `apart` says
@@ -335,14 +371,15 @@ impl Score {
                 score.parts.push(part);
                 continue;
             };
-            let pair = Pair { score: self, players: [i, i + 1].map(|part| StaffId { part, staff: 0 }) };
+            let players = [i, pairs[n].1];
+            let pair = Pair { score: self, players: players.map(|part| StaffId { part, staff: 0 }) };
             let ways = pair.ways(|m| apart.get(n).is_some_and(|a| a[m]));
-            let [a, b] = [i, i + 1].map(|p| &self.parts[p]);
+            let [a, b] = players.map(|p| &self.parts[p]);
             let staff = |measures| vec![Staff { room: Room::default(), measures }];
             let mut both = Part { staves: staff(pair.staff(&ways, starts)), ..a.without_staves() };
             both.instrument.name = together(&a.instrument.name, &b.instrument.name);
             both.instrument.short = together(&a.instrument.short, &b.instrument.short);
-            shared.push(Shared { at: score.parts.len(), apart: ways.iter().map(|w| *w == Way::Apart).collect() });
+            shared.push(Shared { at: score.parts.len(), players, apart: ways.iter().map(|w| *w == Way::Apart).collect() });
             score.parts.push(both);
             for (player, part) in [a, b].into_iter().enumerate() {
                 score.parts.push(Part { staves: staff(pair.alone(player, &ways)), ..part.without_staves() });
@@ -352,9 +389,29 @@ impl Score {
     }
 }
 
+impl Tx<'_> {
+    /// Chooses whom a player shares a staff with in the condensed score. Whoever did before goes back to
+    /// what is usual. Returns whether those two can.
+    pub fn set_sharing(&mut self, part: usize, with: Sharing) -> bool {
+        let score = self.score();
+        if let Sharing::With(b) = with && !score.can_share(part, b) {
+            return false;
+        }
+        let new = score.parts.iter().filter_map(|p| p.shares).max().map_or(1, |n| n.saturating_add(1));
+        let two: Vec<usize> = std::iter::once(part).chain(if let Sharing::With(b) = with { Some(b) } else { None }).collect();
+        let old: Vec<u32> = two.iter().filter_map(|p| score.parts[*p].shares).collect();
+        let left: Vec<usize> = (0..score.parts.len()).filter(|p| score.parts[*p].shares.is_some_and(|n| old.contains(&n))).collect();
+        left.into_iter().for_each(|part| self.apply(Op::Shares { part, shares: None }));
+        if with != Sharing::Usual {
+            two.into_iter().for_each(|part| self.apply(Op::Shares { part, shares: Some(new) }));
+        }
+        true
+    }
+}
+
 impl Part {
     fn without_staves(&self) -> Part {
-        Part { instrument: self.instrument.clone(), changes: self.changes.clone(), mix: self.mix, pages: self.pages, staves: vec![] }
+        Part { instrument: self.instrument.clone(), changes: self.changes.clone(), mix: self.mix, pages: self.pages, shares: None, staves: vec![] }
     }
 }
 

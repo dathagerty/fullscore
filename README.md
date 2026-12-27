@@ -11,7 +11,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 
 - Full orchestral scores with linked parts: a part is a view of the score, never a copy, so it cannot go stale.
 - A condensed score to conduct from: pairs of winds and brass on one staff, with *a 2*, *1.* and *2.*, chords or two voices as reads best,
-  and staves of their own on the lines where they can't share. It is made from the parts whenever it is shown, so there is nothing to keep up to date.
+  and staves of their own on the lines where they can't share. Who shares with whom can be chosen, such as horns 1.3 and 2.4. It is made from the parts whenever it is shown, so there is nothing to keep up to date.
 - Transposing instruments, stored at sounding pitch and shown as each player reads them, or all at concert pitch.
 - Touch entry: press the staff, slide to the pitch under a magnifier, lift to write. A second finger cancels and pans or
   pinches instead.

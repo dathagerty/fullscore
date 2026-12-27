@@ -56,7 +56,7 @@ fn two_players_share_a_staff_in_whatever_way_reads_best() {
     );
     let c = doc.score().condensed(&[], &[]);
     assert_eq!(c.score.parts[0].instrument.name, "Flute 1.2");
-    assert_eq!(c.shared, [Shared { at: 0, apart: vec![false; 6] }]);
+    assert_eq!(c.shared, [Shared { at: 0, players: [0, 1], apart: vec![false; 6] }]);
     let shown: Vec<String> = (0..6).map(|m| show(&c.score, 0, m)).collect();
     assert_eq!(
         shown,
@@ -103,6 +103,36 @@ fn only_neighbours_of_one_instrument_share() {
     assert_eq!(pairs(&["horn-f"; 5]), [(0, 1), (2, 3)]);
     assert_eq!(pairs(&["flute", "oboe", "oboe"]), [(1, 2)]);
     assert_eq!(pairs(&["violin", "violin", "harp", "harp"]), []);
+}
+
+#[test]
+fn players_share_with_whom_they_are_told_to() {
+    let mut players: Vec<Instrument> = ["flute", "horn-f", "horn-f", "horn-f", "horn-f", "oboe", "harp"].iter().map(|i| instrument(i).unwrap()).collect();
+    number(players.iter_mut());
+    let mut doc = Document::new(Score::new("", players, 1, TimeSig::new(4, 4), Key::new(0)));
+    let start = doc.score().clone();
+    assert_eq!(start.pairs(), [(1, 2), (3, 4)]);
+    // Those who are left find each other.
+    doc.edit(|t| assert!(t.set_sharing(1, Sharing::With(3))));
+    assert_eq!(doc.score().pairs(), [(1, 3), (2, 4)]);
+    assert_eq!([1, 2, 3].map(|p| doc.score().sharing(p)), [Sharing::With(3), Sharing::Usual, Sharing::With(1)]);
+    let c = doc.score().condensed(&[], &[]);
+    let names: Vec<&str> = c.score.parts.iter().map(|p| &p.instrument.name[..]).collect();
+    assert_eq!(names[1..7], ["Horn in F 1.3", "Horn in F 1", "Horn in F 3", "Horn in F 2.4", "Horn in F 2", "Horn in F 4"]);
+    assert_eq!(c.shared.iter().map(|s| s.players).collect::<Vec<_>>(), [[1, 3], [2, 4]]);
+    // It moves with them, and is kept in the file.
+    doc.edit(|t| t.move_part(1, 0));
+    assert_eq!(doc.score().pairs(), [(0, 3), (2, 4)]);
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+    doc.undo();
+    // One who is alone leaves nobody waiting for them.
+    doc.edit(|t| assert!(t.set_sharing(3, Sharing::Alone)));
+    assert_eq!((doc.score().pairs(), doc.score().sharing(3)), (vec![(1, 2)], Sharing::Alone));
+    doc.edit(|t| assert!(t.set_sharing(3, Sharing::Usual)));
+    assert_eq!(doc.score().pairs(), [(1, 2), (3, 4)]);
+    doc.edit(|t| assert!(!t.set_sharing(0, Sharing::With(5)) && !t.set_sharing(6, Sharing::With(6))));
+    (0..3).for_each(|_| { doc.undo(); });
+    assert_eq!(*doc.score(), start);
 }
 
 #[test]

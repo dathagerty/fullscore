@@ -38,7 +38,7 @@ impl Unfolded {
                 instrument: first.clone(),
                 changes: (0..order.len()).filter(changed).map(change).collect(),
                 mix: p.mix,
-                pages: p.pages,
+                pages: p.pages, shares: None,
                 staves: p.staves.iter().map(staff).collect(),
             }
         };

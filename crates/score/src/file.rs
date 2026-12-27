@@ -8,8 +8,8 @@ const FORMAT: &str = "fullscore";
 /// 2 added directions and tremolos; 3 added repeats, endings and jumps; 4 added grace
 /// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing;
 /// 7 added clef changes inside a measure; 8 added lyrics, and notes
-/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`, `pages`, `turn` and octave lines; 14 added pedals and cues; 15 added marks for the upper voices alone; 16 added marks moved by hand, and how times are written and divided; 17 added reminder accidentals and slurs between voices; 18 added stems, beams and slurs set by hand; 19 added slurs pulled into shape, marks above the staves moved by hand, and room between staves; 20 added fingerings and strings; 21 added notes written on another staff, and marks on grace notes; 22 added fermatas over barlines; 23 added fermatas over the rests of silent measures.
-const VERSION: u32 = 23;
+/// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`, `pages`, `turn` and octave lines; 14 added pedals and cues; 15 added marks for the upper voices alone; 16 added marks moved by hand, and how times are written and divided; 17 added reminder accidentals and slurs between voices; 18 added stems, beams and slurs set by hand; 19 added slurs pulled into shape, marks above the staves moved by hand, and room between staves; 20 added fingerings and strings; 21 added notes written on another staff, and marks on grace notes; 22 added fermatas over barlines; 23 added fermatas over the rests of silent measures; 24 added whom parts share a staff with.
+const VERSION: u32 = 24;
 
 #[derive(Serialize)]
 struct Out<'a> {

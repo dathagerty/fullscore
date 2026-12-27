@@ -1734,3 +1734,16 @@ fn a_silent_measure_can_have_a_fermata_and_is_not_lost_in_a_long_rest() {
     assert_eq!(sign(&doc, vec![0]), 0);
     assert!(!{ let mut fits = true; doc.edit(|t| fits = t.set_fermata(staff(0), 2, None)); fits });
 }
+
+#[test]
+fn a_shared_staff_leads_back_to_the_players_on_it() {
+    let mut players: Vec<Instrument> = ["flute", "horn-f", "horn-f", "horn-f", "horn-f", "tuba", "violin"].iter().map(|i| instrument(i).unwrap()).collect();
+    number(players.iter_mut());
+    let mut doc = Document::new(Score::new("", players, 2, TimeSig::new(4, 4), Key::new(0)));
+    doc.edit(|t| t.set_sharing(1, Sharing::With(3)));
+    let (made, l) = Engraver::default().condensed(doc.score(), false, Flow::Pages { width: 200.0, height: 200.0, margin: 10.0 });
+    let name = |s: &Score, p: usize| s.parts[p].instrument.name.clone();
+    // Each staff is of whom it says, but for the two that are shared, which are of the first there.
+    let wrong: Vec<(String, String)> = (0..made.score().parts.len()).map(|p| (name(made.score(), p), name(doc.score(), l.source(p)))).filter(|(a, b)| a != b).collect();
+    assert_eq!(wrong, [("Horn in F 1.3", "Horn in F 1"), ("Horn in F 2.4", "Horn in F 2")].map(|(a, b)| (a.to_string(), b.to_string())));
+}

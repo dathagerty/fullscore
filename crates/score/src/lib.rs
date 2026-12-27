@@ -41,7 +41,7 @@ mod time;
 
 pub use beams::{BeamRun, Beamed, beam_runs, goes_up, stem_goes_up};
 pub use chord::{Harmony, Tone};
-pub use condense::{Condensed, Shared};
+pub use condense::{Condensed, Shared, Sharing};
 pub use cross::{shared_rests, FARTHEST, Shown, Sides};
 pub use cue::Cue;
 pub use demo::demo;

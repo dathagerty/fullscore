@@ -82,6 +82,8 @@ enum Dialog {
     None,
     New(NewScore),
     Instruments(Players),
+    /// Who shares a staff in the condensed score.
+    Sharing,
     /// What a player takes up in the middle of the score.
     Takes(Takes),
     /// What the percussionist of a part has to play.
@@ -623,6 +625,8 @@ impl App {
         let names: Vec<(Family, String)> =
             s.parts.iter().map(|p| (p.instrument.family, p.instrument.name.clone())).collect();
         let (whole, condensed, pairs) = (self.ed.view.parts.len() != 1, self.ed.is_condensed(), !s.pairs().is_empty());
+        // Even when nobody is left who does.
+        let chosen = s.parts.iter().any(|p| p.shares.is_some());
         ui.menu_button(format!("{label} ⏷"), |ui| {
             ui.set_min_width(220.0);
             if ui.selectable_label(whole && !condensed, "Full score").clicked() {
@@ -636,6 +640,10 @@ impl App {
                 }
                 self.ed.show_condensed();
                 self.fitted = false;
+                ui.close();
+            }
+            if (pairs || chosen) && ui.button("Who shares a staff…").on_hover_text("In the condensed score").clicked() {
+                self.dialog = Dialog::Sharing;
                 ui.close();
             }
             ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.6).show(ui, |ui| {
@@ -1790,6 +1798,7 @@ impl App {
             Dialog::New(_) => "New score",
             Dialog::Shelf { .. } => "My scores",
             Dialog::Takes(_) => "Change instrument",
+            Dialog::Sharing => "Staves in the condensed score",
             Dialog::Sounds { kit, .. } => kit.title(),
             Dialog::Mixer => "Mixer",
             Dialog::Header(_) => "Title and composer",
@@ -1892,6 +1901,13 @@ impl App {
                         self.keep_ensemble(name, now);
                     }
                     open = !out.done;
+                }
+                Dialog::Sharing => {
+                    let (change, done) = crate::players::sharing(ui, self.ed.score());
+                    if let Some((part, with)) = change {
+                        self.ed.edit(|t| t.set_sharing(part, with));
+                    }
+                    open = !done;
                 }
                 Dialog::Header(h) => {
                     field(ui, "Title", &mut h.title);

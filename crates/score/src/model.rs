@@ -214,6 +214,10 @@ pub struct Part {
     pub mix: Mix,
     #[serde(default, skip_serializing_if = "is_default")]
     pub pages: Pages,
+    /// Two parts with the same number share a staff in the condensed score, and one with a number of
+    /// its own has one to itself. The rest find each other by themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shares: Option<u32>,
     pub staves: Vec<Staff>,
 }
 
@@ -257,7 +261,7 @@ impl Part {
             .iter()
             .map(|_| Staff { room: Room::default(), measures: vec![StaffMeasure::default(); measures] })
             .collect();
-        Part { instrument, changes: vec![], mix: Mix::default(), pages: Pages::default(), staves }
+        Part { instrument, changes: vec![], mix: Mix::default(), pages: Pages::default(), shares: None, staves }
     }
     fn change_before(&self, measure: usize) -> Option<&InstrumentChange> {
         self.changes[..self.changes.partition_point(|c| c.measure <= measure)].last()

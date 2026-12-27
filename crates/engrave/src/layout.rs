@@ -311,7 +311,12 @@ impl Layout {
 
     /// Which part of the score itself one in a condensed score stands for: of two, the first.
     pub fn source(&self, part: usize) -> usize {
-        part - self.shared.iter().map(|s| part.saturating_sub(s.at).min(1)).sum::<usize>()
+        if let Some(s) = self.shared.iter().find(|s| (s.at..s.at + 3).contains(&part)) {
+            return s.players[usize::from(part == s.at + 2)];
+        }
+        // The others are in order.
+        let before = part - 3 * self.shared.iter().filter(|s| s.at < part).count();
+        (0..).filter(|p| self.shared.iter().all(|s| !s.players.contains(p))).nth(before).unwrap_or(part)
     }
 
     /// Width taken by instrument names, brackets included.

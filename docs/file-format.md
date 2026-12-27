@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 23,
+  "version": 24,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -50,7 +50,7 @@ notes, `leaps` to events, the last seven `artics`, and `remind` to `style`.
 Version 18 added `set` to events and `way` to `leaps`. Version 19 added `slur_bend` and `phrase_bend` to `set`, `bend` to `leaps`, `moved` to `measures`,
 and `room` to staves and their measures. Version 20 added `finger` and `string` to notes. Version 21 added `cross` to `set`, and
 `artics` and whole notes to grace notes. Version 22 added `fermata` to measures.
-Version 23 added `fermata` to a staff's measures. Older files are valid version 23 files.
+Version 23 added `fermata` to a staff's measures. Version 24 added `shares` to a part. Older files are valid version 24 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -90,6 +90,9 @@ A silent measure of a staff can have a `fermata` over its rest, of the same kind
 
 A measure of a staff can have a `cue`, such as `{"part": 1, "staff": 0}`: the staff whose notes the part shows, small, while its
 own player rests. Both count from 0. It is always another part. Cues are not shown in the full score and are never played.
+
+A part can have `shares`, a number from 0. In the condensed score two parts with the same number share a staff, if they have the
+same instrument and one staff each, and a part whose number no other has gets one to itself. Those without it are paired by the app.
 
 ## Rules
 

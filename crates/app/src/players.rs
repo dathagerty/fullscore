@@ -199,6 +199,46 @@ impl Takes {
     }
 }
 
+/// Who shares a staff with whom in the condensed score. Returns what was chosen for a player, and
+/// whether that is all.
+pub fn sharing(ui: &mut Ui, score: &Score) -> (Option<(usize, Sharing)>, bool) {
+    let mut out = None;
+    let pairs = score.pairs();
+    let name = |p: usize| &score.parts[p].instrument.name;
+    let mates = |p: usize| (0..score.parts.len()).filter(move |q| score.can_share(p, *q));
+    let height = ui.ctx().content_rect().height() * 0.5;
+    ScrollArea::vertical().id_salt("sharing").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+        for p in (0..score.parts.len()).filter(|p| mates(*p).next().is_some()) {
+            let mate = pairs.iter().find_map(|(a, b)| if *a == p { Some(*b) } else { (*b == p).then_some(*a) });
+            let now = score.sharing(p);
+            ui.horizontal(|ui| {
+                ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                    // Clear of the scroll bar.
+                    ui.add_space(6.0);
+                    let shown = mate.map_or("alone".into(), |m| format!("with {}", name(m)));
+                    ui.menu_button(format!("{shown} ⏷"), |ui| {
+                        let mut option = |ui: &mut Ui, s: Sharing, text: String| {
+                            if ui.selectable_label(now == s, text).clicked() {
+                                out = Some((p, s));
+                                ui.close();
+                            }
+                        };
+                        option(ui, Sharing::Usual, "As usual".into());
+                        option(ui, Sharing::Alone, "Alone".into());
+                        mates(p).for_each(|q| option(ui, Sharing::With(q), format!("With {}", name(q))));
+                    })
+                    .response
+                    .named(&format!("{}, {shown}", name(p)));
+                    ui.with_layout(Flow::left_to_right(Align::Center), |ui| ui.add(eframe::egui::Label::new(name(p)).truncate()));
+                });
+            });
+        }
+    });
+    ui.label(RichText::new("They still have staves of their own where two parts can't be read on one.").small().color(theme::FAINT));
+    ui.add_space(8.0);
+    (out, ui.button("Done").clicked())
+}
+
 /// Whether a name has every word looked for. One or two letters have to start a word, so that
 /// `clarinet in a` isn't found in the middle of others.
 fn is_like(name: &str, wanted: &str) -> bool {
