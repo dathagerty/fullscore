@@ -376,7 +376,7 @@ fn jumps_are_understood_from_words_alone() {
     let i = signs(["", &says("Fine"), "", &says("D.C.\n al Fine")]);
     assert_eq!((order(&i), i.lost.len()), (vec![0, 1, 2, 3, 0, 1], 0));
     let i = signs(["", &says("Fine"), "", &says("Menuetto da Capo")]);
-    assert_eq!((order(&i), i.lost.len()), (vec![0, 1, 2, 3, 0, 1], 1), "the wording is lost");
+    assert_eq!((order(&i), i.lost.len()), (vec![0, 1, 2, 3, 0, 1], 0));
     // Written early, to fit in before the last repeat sign.
     let end = "@<barline location=\"right\"><repeat direction=\"backward\"/></barline>";
     let i = signs([&says("Fine"), "", &says("D.C. al Fine"), end]);
@@ -385,6 +385,25 @@ fn jumps_are_understood_from_words_alone() {
     assert_eq!(order(&i), [0, 1, 2, 3]);
     let kept: usize = i.score.parts[0].staves[0].measures.iter().map(|m| m.directions.len()).sum();
     assert_eq!(kept, 1, "words about something else are kept");
+}
+
+#[test]
+fn a_minuet_is_played_again_after_its_trio() {
+    let order = |i: &Import| i.score.playing_order();
+    let words = |w: &str| says(w).trim_start_matches('@').to_string();
+    let bar = "<barline location=\"right\"><repeat direction=\"backward\"/></barline>";
+    // At its heading, or where the key changes after a repeat.
+    let i = signs(["", "", &words("Trio."), &says("Men. D.C.")]);
+    assert_eq!((order(&i), &i.lost[..]), (vec![0, 1, 2, 3, 0, 1], &[][..]));
+    let key = "<attributes><key><fifths>-2</fifths></key></attributes>";
+    let i = signs(["", &format!("@{bar}"), key, &says("M.D.C.")]);
+    assert_eq!((order(&i), &i.lost[..]), (vec![0, 1, 0, 1, 2, 3, 0, 1], &[][..]));
+    // On to a coda.
+    let i = signs(["", &words("Trio"), &says("Menuetto da capo senza replica"), &words("Coda")]);
+    assert_eq!((order(&i), i.score.measures[2].jump.map(|j| j.until)), (vec![0, 1, 2, 0, 3], Some(Until::Coda)));
+    // Nobody can tell.
+    let i = signs(["", key, "", &says("Menuetto D.C.")]);
+    assert!(i.lost.len() == 2 && i.score.measures.iter().all(|m| !m.fine), "{:?}", i.lost);
 }
 
 #[test]

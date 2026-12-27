@@ -355,7 +355,9 @@ impl<'a> Reader<'a> {
         self.end_paces(&mut score);
         let cues = std::mem::take(&mut self.cues);
         (0..cues::settle(&mut score, cues)).for_each(|_| self.lose("cue notes that no other part has"));
-        if self.signs.settle(&mut score) {
+        let unsettled = self.signs.settle(&mut score);
+        (0..unsettled.wordings).for_each(|_| self.lose("wording of D.C. and D.S. instructions"));
+        if unsettled.nowhere {
             self.lose("where to stop after a D.C. or D.S., as no Fine or coda is marked");
         }
         score.check().map_err(bad)?;

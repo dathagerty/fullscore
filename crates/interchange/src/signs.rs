@@ -17,6 +17,17 @@ pub struct Signs {
     vague: BTreeSet<usize>,
     /// Jumps known from words, which may have been written early to make them fit.
     worded: BTreeSet<usize>,
+    /// How many of those name what to go back to, such as "Menuetto D.C."
+    named: usize,
+}
+
+/// What [`Signs::settle`] could not make out.
+#[derive(Default)]
+pub struct Unsettled {
+    /// A jump back is left without anywhere to stop.
+    pub nowhere: bool,
+    /// Instructions that say more than their jumps do.
+    pub wordings: usize,
 }
 
 impl Signs {
@@ -134,12 +145,17 @@ impl Signs {
             self.worded.insert(m);
         }
         self.jump(to, until, m, score);
-        Some(!named && words[0] != "mdc" && matches!(rest, [] | ["al" | "a", _] | ["al", "segno", ..]))
+        let named = named || words[0] == "mdc";
+        // Repeats aren't made after a jump, whether that is said or not.
+        let fully = matches!(rest, [] | ["al" | "a", _] | ["al", "segno", ..] | ["senza", _] | ["ma", "senza", _]);
+        if named && fully {
+            self.named += 1;
+        }
+        Some(fully)
     }
 
-    /// Decides what could not be known before everything was read. Returns whether a jump back is
-    /// left without anywhere to stop.
-    pub fn settle(&mut self, score: &mut Score) -> bool {
+    /// Decides what could not be known before everything was read.
+    pub fn settle(&mut self, score: &mut Score) -> Unsettled {
         let leaves = score.measures.iter().any(|m| m.to_coda);
         let mut codas: Vec<(usize, bool)> = std::mem::take(&mut self.codas).into_iter().collect();
         // Of two signs, the first is the place to leave from.
@@ -167,13 +183,87 @@ impl Signs {
                 score.measures[m + ahead].jump = jump;
             }
         }
-        let (fine, leaves) = (score.measures.iter().any(|m| m.fine), score.measures.iter().any(|m| m.to_coda));
-        score.measures.iter().filter_map(|m| m.jump).any(|j| match j.until {
-            Until::End => true,
-            Until::Fine => !fine,
-            Until::Coda => !leaves,
-        })
+        if nowhere(score) && !back_to_the_minuet(score) {
+            return Unsettled { nowhere: true, wordings: self.named };
+        }
+        Unsettled::default()
     }
+}
+
+/// Whether a jump back doesn't say where to stop.
+fn nowhere(score: &Score) -> bool {
+    let (fine, leaves) = (score.measures.iter().any(|m| m.fine), score.measures.iter().any(|m| m.to_coda));
+    score.measures.iter().filter_map(|m| m.jump).any(|j| match j.until {
+        Until::End => true,
+        Until::Fine => !fine,
+        Until::Coda => !leaves,
+    })
+}
+
+/// After a trio everybody knows that a D.C. ends where the minuet does, so few write a Fine there.
+/// Marks it if that place is plain, and a coda if one follows. Returns whether it did.
+fn back_to_the_minuet(score: &mut Score) -> bool {
+    let jumps: Vec<usize> = (0..score.measures.len()).filter(|m| score.measures[*m].jump.is_some()).collect();
+    let [m] = jumps[..] else { return false };
+    let last = score.measures.len() - 1;
+    let Some(jump) = score.measures[m].jump.filter(|j| j.to == Target::Start) else { return false };
+    let Some(trio) = trio(score, m) else { return false };
+    // It may be written a little before the end.
+    let coda = (m + 1..=last.min(m + 3)).find(|c| score.measures[*c].coda || headed(score, *c, &["coda"]));
+    // Its heading may be late, too, but not a barline.
+    let coda = coda.map(|c| (m + 1..=c).find(|n| closed(score, n - 1)).unwrap_or(c));
+    let coda = coda.or((jump.until == Until::Coda && m < last).then_some(m + 1));
+    let (end, until) = match coda {
+        Some(c) => (c - 1, Until::Coda),
+        None if m + 2 >= last => (last, Until::Fine),
+        None => return false,
+    };
+    score.measures[m].jump = None;
+    score.measures[end].jump = Some(Jump { to: Target::Start, until });
+    match coda {
+        Some(c) => (score.measures[trio - 1].to_coda, score.measures[c].coda) = (true, true),
+        None => score.measures[trio - 1].fine = true,
+    }
+    true
+}
+
+fn closed(score: &Score, m: usize) -> bool {
+    score.measures[m].repeat_end.is_some() || score.measures[m].barline != Barline::Single
+}
+
+/// Where the trio begins that ends with a D.C. in this measure: at its heading or else its key, or
+/// halfway through what is in four parts, each repeated.
+fn trio(score: &Score, end: usize) -> Option<usize> {
+    let info = &score.measures;
+    if let Some(m) = (1..=end).find(|m| headed(score, *m, &["trio", "maggiore", "minore", "alternativo"])) {
+        return Some(m);
+    }
+    let keys: Vec<usize> = (1..=end).filter(|m| info[*m].key != info[m - 1].key).collect();
+    if let [m] = keys[..]
+        && closed(score, m - 1)
+    {
+        return Some(m);
+    }
+    let ends: Vec<usize> = (0..=end).filter(|m| info[*m].repeat_end.is_some()).collect();
+    let four = ends.len() == 4 || ends.len() == 3 && ends[2] < end;
+    let m = ends.get(1).filter(|_| four && keys.is_empty())? + 1;
+    // After a second ending, or a measure to end with.
+    Some((m..m + 3).find(|n| info.get(*n).is_some_and(|i| i.repeat_start)).unwrap_or(m))
+}
+
+/// Whether a measure begins with one of these words above any staff.
+fn headed(score: &Score, m: usize, names: &[&str]) -> bool {
+    let is = |t: &str| {
+        let t = t.trim().trim_end_matches(['.', ':']).to_lowercase();
+        names.iter().any(|n| t == *n)
+    };
+    let said = |d: &Direction| match &d.kind {
+        DirectionKind::Technique(t) | DirectionKind::Expression(t) => d.at.is_zero() && is(t),
+        _ => false,
+    };
+    let info = &score.measures[m];
+    info.tempo.as_ref().is_some_and(|t| is(&t.text)) || info.rehearsal.as_ref().is_some_and(|t| is(t))
+        || score.staff_ids().any(|s| score.staff_measure(s, m).directions.iter().any(said))
 }
 
 /// The measure that starts at or after a moment.
