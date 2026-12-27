@@ -1747,3 +1747,21 @@ fn a_shared_staff_leads_back_to_the_players_on_it() {
     let wrong: Vec<(String, String)> = (0..made.score().parts.len()).map(|p| (name(made.score(), p), name(doc.score(), l.source(p)))).filter(|(a, b)| a != b).collect();
     assert_eq!(wrong, [("Horn in F 1.3", "Horn in F 1"), ("Horn in F 2.4", "Horn in F 2")].map(|(a, b)| (a.to_string(), b.to_string())));
 }
+
+#[test]
+fn a_harmonic_has_a_hollow_diamond_over_its_note() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let at = |measure| Loc { staff: StaffId { part: 0, staff: 0 }, measure, voice: 0, at: Frac::ZERO };
+    doc.edit(|t| {
+        for (m, base) in [(0, Base::Whole), (1, Base::Quarter)] {
+            t.enter(at(m), Dur::new(base), &["C5".parse().unwrap()]);
+            t.set_harmonic(at(m), true);
+        }
+    });
+    let layout = Engraver::default().layout(&doc, &View::full(doc.score(), false), Flow::Continuous);
+    let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+    let find = |ch: char| scene.items.iter().find_map(|i| if let Shape::Glyph { ch: c, at, .. } = i.shape && c == ch { Some(at) } else { None });
+    let (note, diamond) = (find('\u{E0A2}').unwrap(), find('\u{E0D8}').unwrap());
+    assert!(diamond.x > note.x + 0.1 && diamond.y < note.y, "{note:?} {diamond:?}");
+    assert!(find('\u{E0D9}').is_some(), "hollow, though a quarter");
+}

@@ -710,14 +710,7 @@ impl<'a> Reader<'a> {
                     let place = Pitch::from_diatonic(Pitch::new(Step::F, 0, 5).diatonic() - line, 0);
                     let _ = write!(x, "<unpitched><display-step>{}</display-step><display-octave>{}</display-octave></unpitched>", place.step.letter(), place.octave);
                     let _ = write!(x, "<instrument id=\"P{p}-I{which}-{key}\"/>");
-                    let head = match own(note, "head").unwrap_or(&drum.head) {
-                        "cross" => "x",
-                        "xcircle" => "circle-x",
-                        h if h.starts_with("triangle") => "triangle",
-                        h if h.starts_with("diamond") => "diamond",
-                        "normal" => "normal",
-                        _ => "slash",
-                    };
+                    let head = head(own(note, "head").unwrap_or(&drum.head));
                     let _ = write!(x, "<notehead>{head}</notehead>");
                 }
                 None => {
@@ -727,7 +720,7 @@ impl<'a> Reader<'a> {
                     let _ = write!(x, "<pitch sounding=\"yes\"><step>{}</step><alter>{}</alter><octave>{}</octave></pitch>", pitch.step.letter(), pitch.alter, pitch.octave);
                     let _ = write!(x, "<instrument id=\"P{p}-I{which}\"/>");
                     if let Some(h) = own(note, "head").filter(|h| *h != "normal") {
-                        let _ = write!(x, "<notehead>{}</notehead>", esc(h));
+                        let _ = write!(x, "<notehead>{}</notehead>", head(h));
                     }
                 }
             }
@@ -1329,4 +1322,17 @@ fn jump(n: Node) -> Option<String> {
         (words(&usual), if back { "dalsegno=\"segno\"".into() } else { "dacapo=\"yes\"".into() })
     };
     Some(format!("<direction placement=\"above\"><direction-type>{what}</direction-type><sound {sound}/></direction>"))
+}
+
+/// What MusicXML calls the head of a note.
+fn head(name: &str) -> &str {
+    match name {
+        "cross" => "x",
+        "xcircle" => "circle-x",
+        "normal" => "normal",
+        h if h.starts_with("triangle") => "triangle",
+        h if h.starts_with("diamond") => "diamond",
+        h if h.starts_with("slash") => "slash",
+        _ => "other",
+    }
 }

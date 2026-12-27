@@ -1035,10 +1035,10 @@ fn chord(
     }
 
     // Highest first.
-    let mut notes: Vec<(i32, Pitch, bool)> = e
+    let mut notes: Vec<(i32, Pitch, bool, score::Head)> = e
         .notes
         .iter()
-        .map(|n| (top_line - down(n.pitch.transpose(r.to_written), r.octaves).diatonic(), n.pitch, n.tie))
+        .map(|n| (top_line - down(n.pitch.transpose(r.to_written), r.octaves).diatonic(), n.pitch, n.tie, n.head))
         .collect();
     notes.sort_by_key(|n| n.0);
     let (hi, lo) = (notes[0].0, notes[notes.len() - 1].0);
@@ -1047,8 +1047,14 @@ fn chord(
     } else if up.is_none() {
         c.up = stem_goes_up(r.of.lines, hi, lo);
     }
-    let shape = |p: Pitch| r.of.drum(p).map_or(score::Head::Normal, |d| d.head);
-    let glyphs: Vec<char> = notes.iter().map(|n| smufl::head(shape(n.1), e.dur.base)).collect();
+    let kit = |p: Pitch| r.of.drum(p).map_or(score::Head::Normal, |d| d.head);
+    let shape = |n: &(i32, Pitch, bool, score::Head)| match n.3 {
+        _ if r.of.is_kit() => smufl::head(kit(n.1), e.dur.base),
+        // Where a string is touched is hollow whatever the value.
+        score::Head::Diamond => smufl::head(n.3, e.dur.base.min(Base::Half)),
+        head => smufl::head(head, e.dur.base),
+    };
+    let glyphs: Vec<char> = notes.iter().map(shape).collect();
     let head_width = glyphs.iter().map(|g| music_bounds(*g).max.x).fold(0.0, f32::max);
 
     // Seconds: every other head moves to the far side of the stem.
@@ -1059,7 +1065,10 @@ fn chord(
     }
     let shift = if c.up { head_width - smufl::STEM } else { -(head_width - smufl::STEM) };
     for ((n, d), &glyph) in notes.iter().zip(&displaced).zip(&glyphs) {
-        let dx = beside_stem(glyph, head_width, c.up) + if *d { shift } else { 0.0 };
+        // Without a stem to be beside, they are over each other.
+        let stemless = e.dur.base <= Base::Whole;
+        let own = if stemless { (head_width - music_bounds(glyph).max.x) / 2.0 } else { beside_stem(glyph, head_width, c.up) };
+        let dx = own + if *d { shift } else { 0.0 };
         c.heads.push(Head { pos: n.0, dx, glyph, pitch: n.1, tie: n.2 });
     }
     let any = displaced.contains(&true);

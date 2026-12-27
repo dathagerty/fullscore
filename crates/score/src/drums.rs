@@ -13,10 +13,12 @@ pub enum Head {
     CircleX,
     Diamond,
     Triangle,
+    /// A thick stroke, for rhythms whose notes are left to the player.
+    Slash,
 }
 
 impl Head {
-    fn is_normal(&self) -> bool {
+    pub(crate) fn is_normal(&self) -> bool {
         *self == Head::Normal
     }
 }

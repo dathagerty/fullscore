@@ -701,3 +701,41 @@ fn a_silent_measure_is_held_as_a_whole() {
     let p = Performance::new(doc.score());
     assert!(starts(&p).iter().zip([0.0, 4.0, 12.0]).all(|(a, b)| close(*a, b)), "{:?}", starts(&p));
 }
+
+#[test]
+fn an_artificial_harmonic_sounds_two_octaves_up() {
+    let mut doc = blank(&["violin", "flute"], 2);
+    write(&mut doc, 0, &[("C4", "1/4"), ("D4", "1/2"), ("G4", "1/4")]);
+    write(&mut doc, 1, &[("C5", "1/4")]);
+    let at = |n: i64| loc(0, 0, f(n, 4));
+    assert!(doc.edit(|t| t.set_harmonic(at(0), true) && t.set_harmonic(at(1), true) && !t.set_harmonic(at(0), true)));
+    let notes = |doc: &Document, at: Loc| doc.score().event(at).unwrap().notes.iter().map(|n| (n.pitch.to_string(), n.head)).collect::<Vec<_>>();
+    assert_eq!(notes(&doc, at(0)), [("C4".to_string(), Head::Normal), ("F4".to_string(), Head::Diamond)]);
+    let keys = |doc: &Document| Performance::new(doc.score()).notes.iter().filter(|n| n.track == 0).map(|n| n.key).collect::<Vec<_>>();
+    assert_eq!(keys(&doc), [84, 86, 67]);
+    // Touched a fifth above, it is an octave and a fifth; at no node, both are heard.
+    doc.edit(|t| t.repitch(at(0), "F4".parse().unwrap(), "G4".parse().unwrap()));
+    doc.edit(|t| t.repitch(at(1), "G4".parse().unwrap(), "Ab4".parse().unwrap()));
+    assert_eq!(keys(&doc), [79, 62, 68, 67]);
+    // Heard by itself, whichever note is meant.
+    let one = |p: &str| Performance::glimpse(doc.score(), at(0), &[p.parse().unwrap()]).notes.iter().map(|n| n.key).collect::<Vec<_>>();
+    assert_eq!((one("C4"), one("G4")), (vec![79], vec![79]));
+    // A wind player has no string to touch.
+    doc.edit(|t| t.set_harmonic(loc(1, 0, Frac::ZERO), true));
+    assert_eq!(Performance::new(doc.score()).notes.iter().filter(|n| n.track == 1).count(), 2);
+    assert!(doc.edit(|t| t.set_harmonic(at(0), false)));
+    assert_eq!(notes(&doc, at(0)), [("C4".to_string(), Head::Normal)]);
+}
+
+#[test]
+fn a_harmonic_is_held_through_its_ties() {
+    let mut doc = blank(&["cello"], 2);
+    write(&mut doc, 0, &[("C3", "1/1"), ("C3", "1/2")]);
+    doc.edit(|t| t.toggle_tie(loc(0, 0, Frac::ZERO), "C3".parse().unwrap()));
+    doc.edit(|t| t.set_harmonic(loc(0, 0, Frac::ZERO), true));
+    let next = doc.score().event(loc(0, 1, Frac::ZERO)).unwrap();
+    assert_eq!(next.notes.len(), 2);
+    let p = Performance::new(doc.score());
+    assert_eq!(p.notes.iter().map(|n| n.key).collect::<Vec<_>>(), [72]);
+    assert!(p.notes[0].end > 5.0);
+}

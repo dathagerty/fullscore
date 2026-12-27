@@ -26,6 +26,7 @@ mod excerpt;
 mod file;
 mod finger;
 mod frac;
+mod harmonics;
 mod heading;
 mod instrument;
 mod model;

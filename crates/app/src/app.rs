@@ -1522,6 +1522,25 @@ impl App {
                 }
             });
         }
+        if let Some(now) = self.ed.harmonic() {
+            let tip = "A diamond a fourth above shows where to touch the string. It sounds two octaves higher.";
+            if ui.selectable_label(now, "Artificial harmonic").on_hover_text(tip).clicked() {
+                self.ed.toggle_harmonic();
+                ui.close();
+            }
+        }
+        if let Some(now) = self.ed.fingered() {
+            ui.separator();
+            ui.weak("Heads");
+            ui.horizontal_wrapped(|ui| {
+                for (head, name) in [(Head::Diamond, "Diamond"), (Head::X, "Cross"), (Head::CircleX, "Cross in a circle"), (Head::Triangle, "Triangle"), (Head::Slash, "Slash")] {
+                    if self.glyph(ui, engrave::head_glyph(head, Base::Quarter), 40.0, now.head == head, true, name).clicked() {
+                        self.ed.set_head(head);
+                        ui.close();
+                    }
+                }
+            });
+        }
         ui.separator();
         for (a, name) in [(Arpeggio::Up, "Spread the chord upwards"), (Arpeggio::Down, "Spread the chord downwards")] {
             if ui.button(name).clicked() {

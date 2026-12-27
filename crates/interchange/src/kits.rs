@@ -35,6 +35,7 @@ pub fn head(n: Node) -> Option<Head> {
         Some("circle-x") => Head::CircleX,
         Some("diamond") => Head::Diamond,
         Some("triangle" | "inverted triangle") => Head::Triangle,
+        Some("slash") => Head::Slash,
         _ => return None,
     })
 }

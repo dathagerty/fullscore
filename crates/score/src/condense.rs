@@ -114,6 +114,8 @@ fn chord(a: &Event, b: &Event) -> Option<Event> {
     }
     let one_note = a.alternate.is_empty() && a.before.notes.is_empty() && a.after.notes.is_empty();
     let easy = one_note && a.ornament.is_none() && a.arpeggio.is_none() && !a.gliss && a.lyrics.is_empty();
+    // A diamond belongs to the note under it.
+    let easy = easy && a.notes.iter().chain(&b.notes).all(|n| n.head != Head::Diamond);
     let low = a.notes.iter().map(|n| (n.pitch.diatonic(), n.pitch.midi())).min()?;
     let high = b.notes.iter().map(|n| (n.pitch.diatonic(), n.pitch.midi())).max()?;
     let notes = a.notes.iter().chain(&b.notes).copied().collect();

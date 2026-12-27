@@ -77,6 +77,7 @@ pub fn head(shape: Head, b: Base) -> char {
         Head::CircleX => ['\u{E0B0}', '\u{E0B1}', '\u{E0B2}', '\u{E0B3}'],
         Head::Diamond => ['\u{E0D7}', '\u{E0D8}', '\u{E0D9}', '\u{E0DB}'],
         Head::Triangle => ['\u{E0BA}', '\u{E0BB}', '\u{E0BC}', '\u{E0BE}'],
+        Head::Slash => ['\u{E102}', '\u{E102}', '\u{E103}', '\u{E100}'],
     };
     row[(b as usize).min(3)]
 }

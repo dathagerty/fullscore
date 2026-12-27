@@ -148,3 +148,10 @@ fn silence_can_be_shared_too() {
     let s = quartet(&[&[&["r:w"]], &[&["r:w"]]]);
     assert_eq!(flat(arranged(&s, 3)), ["", "", ""]);
 }
+
+#[test]
+fn a_harmonic_goes_to_one_player_whole() {
+    let mut s = quartet(&[&[&["C4+F4+A4:w"]]]);
+    s.parts[0].staves[0].measures[0].voices[0][0].notes[1].head = Head::Diamond;
+    assert_eq!(flat(arranged(&s, 2)), ["A4:w", "C4+F4:w"]);
+}

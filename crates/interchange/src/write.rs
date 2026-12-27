@@ -723,7 +723,7 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         if let Some(way) = e.set.stem.filter(|_| n.is_some()) {
             x.text("stem", if way == Way::Up { "up" } else { "down" });
         }
-        n.iter().for_each(|n| pen.head(n.pitch, x));
+        n.iter().for_each(|n| pen.head(n, x));
         staff.iter().for_each(|n| x.text("staff", n));
 
         let first = i == 0;
@@ -949,13 +949,16 @@ impl<'a> Pen<'a> {
             x.line(&format!("<instrument id=\"{}\"/>", sound(self.part, which, 0)));
         }
     }
-    fn head(&self, p: Pitch, x: &mut Xml) {
-        let name = match self.instrument.drum(p).map(|d| d.head) {
-            None | Some(Head::Normal) => return,
-            Some(Head::X) => "x",
-            Some(Head::CircleX) => "circle-x",
-            Some(Head::Diamond) => "diamond",
-            Some(Head::Triangle) => "triangle",
+    fn head(&self, n: &Note, x: &mut Xml) {
+        let kit = self.instrument.is_kit();
+        let name = match if kit { self.instrument.drum(n.pitch).map_or(Head::Normal, |d| d.head) } else { n.head } {
+            Head::Normal => return,
+            Head::X => "x",
+            Head::CircleX => "circle-x",
+            Head::Diamond if !kit => return x.line("<notehead filled=\"no\">diamond</notehead>"),
+            Head::Diamond => "diamond",
+            Head::Triangle => "triangle",
+            Head::Slash => "slash",
         };
         x.text("notehead", name);
     }
@@ -985,7 +988,7 @@ fn graces(e: &Event, after: bool, pen: &Pen, voice: usize, staff: Option<usize>,
             x.text("type", kind(g.dur.base));
             (0..g.dur.dots).for_each(|_| x.line("<dot/>"));
             pen.reminder(note, x);
-            pen.head(*p, x);
+            pen.head(note, x);
             staff.iter().for_each(|n| x.text("staff", n));
             // The slur runs between the note and the grace farthest from it.
             let far = if after { i + 1 == all.notes.len() } else { i == 0 };

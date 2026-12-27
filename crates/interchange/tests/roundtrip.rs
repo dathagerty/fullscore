@@ -1371,3 +1371,28 @@ fn fermatas_over_rests_survive() {
     assert!(i.score == *doc.score());
     assert!(score::from_json(&score::to_json(doc.score())).unwrap() == *doc.score());
 }
+
+#[test]
+fn heads_of_notes_go_both_ways() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let at = |n: i64| Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::new(n, 4) };
+    let p: Pitch = "D4".parse().unwrap();
+    doc.edit(|t| (0..4).for_each(|n| assert!(t.enter(at(n), Dur::new(Base::Quarter), &[p]).is_some())));
+    doc.edit(|t| {
+        t.set_harmonic(at(0), true);
+        t.set_head(at(1), None, p, Head::X);
+        t.set_head(at(2), None, p, Head::Slash);
+        t.set_head(at(3), None, p, Head::Triangle);
+    });
+    let xml = to_musicxml(doc.score());
+    let back = from_musicxml(xml.as_bytes()).unwrap();
+    assert_eq!(back.lost, Vec::<String>::new());
+    let heads = |s: &Score| s.voice(at(0).staff, 0, 0).iter().flat_map(|e| e.notes.iter().map(|n| n.head)).collect::<Vec<_>>();
+    assert_eq!(heads(&back.score), [Head::Normal, Head::Diamond, Head::X, Head::Slash, Head::Triangle]);
+    // Others may say only how it is played.
+    let said = xml.replace("<notehead filled=\"no\">diamond</notehead>", "<notations><technical><harmonic><artificial/><touching-pitch/></harmonic></technical></notations>");
+    assert_ne!(said, xml);
+    let back = from_musicxml(said.as_bytes()).unwrap();
+    assert_eq!(heads(&back.score)[..2], [Head::Normal, Head::Diamond]);
+    assert!(back.score.voice(at(0).staff, 0, 0)[0].artics.is_empty());
+}

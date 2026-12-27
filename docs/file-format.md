@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 24,
+  "version": 25,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -50,12 +50,15 @@ notes, `leaps` to events, the last seven `artics`, and `remind` to `style`.
 Version 18 added `set` to events and `way` to `leaps`. Version 19 added `slur_bend` and `phrase_bend` to `set`, `bend` to `leaps`, `moved` to `measures`,
 and `room` to staves and their measures. Version 20 added `finger` and `string` to notes. Version 21 added `cross` to `set`, and
 `artics` and whole notes to grace notes. Version 22 added `fermata` to measures.
-Version 23 added `fermata` to a staff's measures. Version 24 added `shares` to a part. Older files are valid version 24 files.
+Version 23 added `fermata` to a staff's measures. Version 24 added `shares` to a part. Version 25 added `head` to notes, and the head `slash`. Older files are valid version 25 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
 these optional fields: `paper`, one of `a4`, `a3`, `b4`, `letter`, `tabloid`, `nine-by-twelve` and `ten-by-thirteen` (inches);
 `landscape`; and `staff`, the height of a staff in millimetres, from 2 to 12. What isn't given is up to the program.
+
+A note can have a `head`: `x`, `circle-x`, `diamond`, `triangle` or `slash`. For strings, a `diamond` right above another note in a
+chord is where the string is touched while that note is stopped, and an artificial harmonic is heard.
 
 A note can have a `reminder`: `shown` when its accidental is written even if it isn't needed, or `bracketed` when that is in
 parentheses. Accidentals that are needed are never stored. When `remind` in `style` is true, notes that were altered another way

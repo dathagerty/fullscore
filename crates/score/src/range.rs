@@ -96,10 +96,11 @@ impl Instrument {
         }
     }
 
-    /// How a note of an event lies. Harmonics go higher than anything else.
+    /// How a note of an event lies. Harmonics go higher than anything else, and a string can be touched
+    /// anywhere.
     pub fn reaches(&self, e: &Event, p: Pitch) -> Playable {
         let high = || RANGES.iter().any(|r| r.0 == self.id && p.midi() > r.1[1]);
-        if e.artics.contains(&Articulation::Harmonic) && high() { Playable::Usual } else { self.reach(p) }
+        if e.artics.contains(&Articulation::Harmonic) && high() || self.harmonic(&e.notes, p).is_none() { Playable::Usual } else { self.reach(p) }
     }
 }
 

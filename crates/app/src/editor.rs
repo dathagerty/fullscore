@@ -1313,6 +1313,43 @@ impl Editor {
         }
     }
 
+    /// Gives the selected notes this head, or a usual one if the first has it already.
+    pub fn set_head(&mut self, head: Head) {
+        let head = if self.fingered().is_some_and(|n| n.head == head) { Head::Normal } else { head };
+        let notes = self.pitched();
+        self.edit(|t| {
+            for (l, g, p) in notes {
+                t.set_head(l, g, p, head);
+            }
+        });
+    }
+
+    /// The selected notes of string players.
+    fn stringed(&self) -> Vec<Loc> {
+        let mut locs = self.sounding();
+        locs.retain(|l| self.instrument(*l).has_harmonics());
+        locs
+    }
+
+    /// Whether the selected notes are artificial harmonics, if they can be.
+    pub fn harmonic(&self) -> Option<bool> {
+        let locs = self.stringed();
+        let is = |l: &Loc| self.score().event(*l).is_some_and(|e| e.notes.iter().any(|n| self.instrument(*l).harmonic(&e.notes, n.pitch).is_none()));
+        (!locs.is_empty()).then(|| locs.iter().all(is))
+    }
+
+    /// Makes the selected notes artificial harmonics, touched a fourth above, or ordinary again.
+    pub fn toggle_harmonic(&mut self) {
+        let Some(is) = self.harmonic() else { return };
+        let locs = self.stringed();
+        let mut any = false;
+        self.edit(|t| locs.into_iter().for_each(|l| any |= t.set_harmonic(l, !is)));
+        if !any {
+            self.notice = Some("An artificial harmonic is made of one note, not of a chord.".into());
+        }
+        self.repair();
+    }
+
     /// Gives the selected notes a string, or takes it away if the first has it.
     pub fn set_string(&mut self, string: u8) {
         let string = Some(string).filter(|s| self.fingered().is_some_and(|n| n.string != Some(*s)));

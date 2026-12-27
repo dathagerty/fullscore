@@ -22,7 +22,7 @@ impl Line {
     }
     /// The most notes it has at once.
     fn thickness(&self) -> usize {
-        self.bars.iter().flatten().map(|e| e.notes.len()).max().unwrap_or(0)
+        self.bars.iter().flatten().map(|e| e.notes.iter().filter(|n| n.head != Head::Diamond).count()).max().unwrap_or(0)
     }
 }
 
@@ -40,11 +40,12 @@ fn share(count: usize, player: usize, players: usize) -> std::ops::Range<usize> 
 /// What one of so many players has of an event.
 fn one_share(e: &Event, player: usize, players: usize) -> Event {
     let of = |all: &[Note]| -> Vec<Note> {
-        // Stored from the lowest, and counted from the highest.
-        let s = share(all.len(), player, players);
-        all[all.len() - s.end..all.len() - s.start].iter().map(|n| Note { finger: None, string: None, ..*n }).collect()
+        // Stored from the lowest, and counted from the highest. Diamonds stay with the note under them.
+        let units: Vec<&[Note]> = all.chunk_by(|a, b| a.head != Head::Diamond && b.head == Head::Diamond).collect();
+        let s = share(units.len(), player, players);
+        units[units.len() - s.end..units.len() - s.start].iter().copied().flatten().map(|n| Note { finger: None, string: None, ..*n }).collect()
     };
-    let highest = share(e.notes.len(), player, players).start == 0;
+    let highest = of(&e.notes).last().map(|n| n.pitch) == e.notes.last().map(|n| n.pitch);
     let mut out = Event { notes: of(&e.notes), alternate: of(&e.alternate), arpeggio: None, dynamic_moved: Moved::default(), ..e.clone() };
     out.set.stem = None;
     if !highest {

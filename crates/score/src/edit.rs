@@ -95,7 +95,7 @@ pub(crate) fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
                 (p.dynamic, p.dynamic_moved) = (None, Moved::default());
                 p.before = Graces::default();
                 p.lyrics.clear();
-                p.notes.iter_mut().for_each(|n| *n = Note { tie: n.tie, ..Note::new(n.pitch) });
+                p.notes.iter_mut().for_each(|n| *n = Note { tie: n.tie, head: n.head, ..Note::new(n.pitch) });
             }
             if !last {
                 p.after = Graces::default();
@@ -789,7 +789,7 @@ impl Tx<'_> {
         }
         let mut e = Event { dur, tremolo: strokes.clamp(1, MAX_STROKES), slur_end: a.slur_end || b.slur_end, phrase_end: a.phrase_end || b.phrase_end, after: b.after, gliss: b.gliss, ..a };
         e.notes.iter_mut().for_each(|n| n.tie = false);
-        e.alternate = b.notes.iter().map(|n| Note::new(n.pitch)).collect();
+        e.alternate = b.notes.iter().map(|n| Note { head: n.head, ..Note::new(n.pitch) }).collect();
         self.splice(loc, whole, vec![e])
     }
 

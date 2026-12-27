@@ -123,6 +123,10 @@ fn key(instrument: &Instrument, p: Pitch) -> u8 {
     instrument.drum(p).map_or(p.midi().clamp(0, 127) as u8, |d| d.key)
 }
 
+fn higher(key: u8, by: i32) -> u8 {
+    (i32::from(key) + by).clamp(0, 127) as u8
+}
+
 /// When the pedal of a part is down, in seconds, in order.
 fn pedals(score: &Score, clock: &Clock, part: usize) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
@@ -217,10 +221,14 @@ impl Performance {
         let manners = Manners::read(score, at.staff, manner::has_sections(score), |_| None);
         let (then, family) = (start + at.at, instrument.family);
         let (manner, colour) = (manners.at(then, family), manners.colour(then, family));
-        let note = |p: &Pitch| Note { track: 0, key: key(instrument, *p), start: 0.0, end: seconds, accent: 0.0, manner, colour };
+        // Where a string is touched and stopped there is one sound, whichever of the two is meant.
+        let chord = score.event(at).map(|e| if pitches.iter().any(|p| e.notes.iter().any(|n| n.pitch == *p)) { &e.notes[..] } else { &e.alternate[..] });
+        let mut keys: Vec<u8> = pitches.iter().map(|p| instrument.heard(chord.unwrap_or_default(), *p)).map(|(p, by)| higher(key(instrument, p), by)).collect();
+        keys.dedup();
+        let note = |key: u8| Note { track: 0, key, start: 0.0, end: seconds, accent: 0.0, manner, colour };
         Performance {
             tracks: vec![Track::new(score, at.staff, instrument, Curve::steady(Dynamic::Mf))],
-            notes: pitches.iter().map(note).collect(),
+            notes: keys.into_iter().map(note).collect(),
             clock: Clock::new(score),
             order: (0..score.measures.len()).collect(),
             beats: vec![],
@@ -381,6 +389,7 @@ fn play<'a>(
             continue;
         }
         let (track, instrument) = who(p.place.measure);
+        let up = |notes: &[score::Note], p: Pitch| instrument.harmonic(notes, p);
         let key = |p: Pitch| key(instrument, p);
         let (manner, colour) = manners.of(e, p.at, instrument.family);
         let accent = accent(e);
@@ -393,7 +402,10 @@ fn play<'a>(
                 let side = if n % 2 == 1 && !e.alternate.is_empty() { &e.alternate } else { &e.notes };
                 let at = t0 + each * n as f64;
                 let accent = if n == 0 { accent } else { 0.0 };
-                out.extend(side.iter().map(|x| Note { track, key: key(x.pitch), start: at, end: at + each, accent, manner, colour }));
+                out.extend(side.iter().filter_map(|x| {
+                    let key = higher(key(x.pitch), up(side, x.pitch)?);
+                    Some(Note { track, key, start: at, end: at + each, accent, manner, colour })
+                }));
             }
             continue;
         }
@@ -402,6 +414,7 @@ fn play<'a>(
             if i > 0 && tied_from(&line[i - 1], p, n) {
                 continue;
             }
+            let Some(up) = up(&e.notes, n.pitch) else { continue };
             // Hold through ties to the last note of the chain.
             let mut last = i;
             let mut held = n;
@@ -417,7 +430,7 @@ fn play<'a>(
             let len = held_for(full, line[last].e, slurred[last], manners.short(p.at));
             let mut note = |key: u8, from: f64, to: f64| {
                 let accent = if from == t0 { accent } else { 0.0 };
-                out.push(Note { track, key, start: from, end: to, accent, manner, colour });
+                out.push(Note { track, key: higher(key, up), start: from, end: to, accent, manner, colour });
             };
             if let Some(o) = e.ornament.filter(|_| anew(e, n.pitch)) {
                 let main = key(n.pitch);

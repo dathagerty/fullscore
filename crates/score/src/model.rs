@@ -728,11 +728,14 @@ pub struct Note {
     /// The string to play it on, from 1, the highest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub string: Option<u8>,
+    /// Of unpitched percussion the kit says it instead.
+    #[serde(default, skip_serializing_if = "crate::Head::is_normal")]
+    pub head: crate::Head,
 }
 
 impl Note {
     pub fn new(pitch: Pitch) -> Self {
-        Note { pitch, tie: false, reminder: Reminder::None, finger: None, string: None }
+        Note { pitch, tie: false, reminder: Reminder::None, finger: None, string: None, head: crate::Head::Normal }
     }
 }
 

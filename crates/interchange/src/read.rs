@@ -765,7 +765,8 @@ impl<'a> Reader<'a> {
             }
             return;
         }
-        if kits::head(n).is_none_or(|h| h != Head::Normal && self.kits[part][m].is_none()) {
+        let head = if self.kits[part][m].is_some() { Head::Normal } else { note_head(n) };
+        if kits::head(n).is_none() {
             self.lose("unusual noteheads, shown as ordinary ones");
         }
         let staff = number(n, "staff").map_or(0, |s| (s as usize).clamp(1, staves) - 1);
@@ -778,8 +779,8 @@ impl<'a> Reader<'a> {
         let staff = home.unwrap_or(on);
         if let Some(g) = child(n, "grace") {
             all(n, "lyric").for_each(|_| self.lose("syllables under grace notes"));
-            let pitch = self.pitch(n, st, part, m, score);
-            return self.grace(n, g, pitch, (m, at, staff, voice), slurs);
+            let note = self.pitch(n, st, part, m, score).map(|p| Note { reminder: reminder(n), head, ..Note::new(p) });
+            return self.grace(n, g, note, (m, at, staff, voice), slurs);
         }
         let counted = length(n, st);
         if counted <= Frac::ZERO {
@@ -825,7 +826,7 @@ impl<'a> Reader<'a> {
         if let Some(p) = pitch
             && !list[i].event.notes.iter().any(|n| n.pitch == p)
         {
-            list[i].event.notes.push(Note { tie, reminder: reminder(n), ..Note::new(p) });
+            list[i].event.notes.push(Note { tie, reminder: reminder(n), head, ..Note::new(p) });
         }
 
         for l in all(n, "lyric") {
@@ -909,6 +910,8 @@ impl<'a> Reader<'a> {
             match t.tag_name().name() {
                 "up-bow" => add_mark(artics, Articulation::UpBow),
                 "down-bow" => add_mark(artics, Articulation::DownBow),
+                // The two notes of an artificial one say it.
+                "harmonic" if child(t, "artificial").is_some() => {}
                 "harmonic" => add_mark(artics, Articulation::Harmonic),
                 "stopped" => add_mark(artics, Articulation::Stopped),
                 "open" | "open-string" => add_mark(artics, Articulation::Open),
@@ -1070,12 +1073,11 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads a grace note, or adds to the chord the last one started.
-    fn grace(&mut self, n: Node, g: Node, pitch: Option<Pitch>, spot: Spot, slurs: &mut Slurs) {
-        let Some(pitch) = pitch else { return self.lose("rests among grace notes") };
+    fn grace(&mut self, n: Node, g: Node, note: Option<Note>, spot: Spot, slurs: &mut Slurs) {
+        let Some(note) = note else { return self.lose("rests among grace notes") };
         if all(n, "tie").next().is_some() {
             self.lose("ties on grace notes");
         }
-        let note = Note { reminder: reminder(n), ..Note::new(pitch) };
         match slurs.graces.last_mut().filter(|l| child(n, "chord").is_some() && l.spot == spot) {
             Some(l) => l.notes.push(note),
             None => {
@@ -1091,7 +1093,7 @@ impl<'a> Reader<'a> {
                 "tied" | "tuplet" => {}
                 "articulations" | "technical" => {
                     let g = &mut slurs.graces[last];
-                    self.playing(mark, Some(pitch), &mut g.artics, &mut g.notes);
+                    self.playing(mark, Some(note.pitch), &mut g.artics, &mut g.notes);
                     let had = g.artics.len();
                     g.artics.retain(|a| a.fits_graces());
                     (g.artics.len()..had).for_each(|_| self.lose("marks on grace notes"));
@@ -2072,6 +2074,12 @@ fn plain_clef(c: Node) -> bool {
 }
 
 /// How a note's accidental is written. Whether it is needed is only known once all notes are read.
+/// The head of a note with a pitch. Where a string is touched it is a diamond, said or not.
+fn note_head(n: Node) -> Head {
+    let touched = |t: Node| child(t, "harmonic").is_some_and(|h| child(h, "touching-pitch").is_some());
+    if all(n, "notations").flat_map(|x| all(x, "technical")).any(touched) { Head::Diamond } else { kits::head(n).unwrap_or_default() }
+}
+
 fn reminder(n: Node) -> Reminder {
     let Some(a) = child(n, "accidental") else { return Reminder::None };
     let is = |name| a.attribute(name) == Some("yes");
