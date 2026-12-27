@@ -64,8 +64,14 @@ grep -q '"format":"fullscore"' "$data/Documents/"*" copy.fullscore" || fail "It 
 copy=$(ls "$data/Documents/"*" copy.fullscore" | head -1)
 before=$(ls "$data/Documents" | wc -l)
 xcrun simctl openurl "$device" "file://${copy// /%20}" || fail "The simulator doesn't ask to open it"
-sleep 20
-opened=$(grep -o '"open": *"[^"]*"' "$data/Library/Application Support/Fullscore/app.ron")
+# It notes down which score is open some seconds after starting, and simulators can be slow to start it.
+asked=$SECONDS
+while
+  sleep 5
+  opened=$(grep -o '"open": *"[^"]*"' "$data/Library/Application Support/Fullscore/app.ron")
+  [[ $opened != *" copy"* ]] && [ $((SECONDS - asked)) -lt 120 ]
+do :; done
+echo "Waited $((SECONDS - asked)) s for it to open"
 after=$(ls "$data/Documents" | wc -l)
 xcrun simctl io "$device" screenshot "screens/$kind-own.png"
 # As if another app had it for us.
