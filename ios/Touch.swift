@@ -1,4 +1,3 @@
-import UIKit
 import XCTest
 
 /// Uses the app as fingers do, on a simulated device. The app draws itself, so everything is found
@@ -92,76 +91,5 @@ final class Touch: XCTestCase {
         find("Open a file…").tap()
         let any = NSPredicate(format: "label IN {'Cancel', 'Browse', 'Recents'}")
         until("Showing the files", 30) { app.descendants(matching: .any).matching(any).count > 0 }
-    }
-    /// Our folder is in the Files app, and a score touched there opens here: that one, and not a copy.
-    /// The script looks which one is open.
-    func test6OpensFromTheFilesApp() {
-        XCUIDevice.shared.press(.home)
-        let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
-        files.launch()
-        func named(_ names: String) -> XCUIElement { files.descendants(matching: .any).matching(NSPredicate(format: names)).firstMatch }
-        /// The icon of a row, as its name may be there to be changed, or whatever else has the name.
-        func icon(_ names: String) -> XCUICoordinate {
-            let row = files.cells.matching(NSPredicate(format: names)).firstMatch
-            if row.exists { return row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)) }
-            return named(names).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        }
-        let place = "label BEGINSWITH 'On My iP'"
-        // A phone goes back to all the places when this is touched again.
-        for _ in 0..<2 where !named(place).waitForExistence(timeout: 10) {
-            named("label == 'Browse'").tap()
-        }
-        let ours = "label BEGINSWITH 'Fullscore'"
-        let score = "label BEGINSWITH 'Overture for a Winter Morning copy'"
-
-        /// Tries one way after another until something has come of it.
-        func by(_ ways: [(String, () -> Void)], to done: () -> Bool) {
-            for (name, way) in ways {
-                way()
-                if done() { return print("It worked by \(name)") }
-                print("Nothing came of \(name)")
-            }
-            // Small, for the log to show it.
-            let shot = XCUIScreen.main.screenshot().image
-            let size = CGSize(width: 360, height: 360 * shot.size.height / shot.size.width)
-            let small = UIGraphicsImageRenderer(size: size).image { _ in shot.draw(in: CGRect(origin: .zero, size: size)) }
-            print("SCREEN \(small.jpegData(compressionQuality: 0.4)?.base64EncodedString() ?? "")")
-            XCTFail("Files doesn't go on: \(files.debugDescription)")
-        }
-        by([
-            ("a touch", { icon(place).tap() }),
-            ("a touch of the name", { named(place).tap() }),
-        ]) { named(ours).waitForExistence(timeout: 10) }
-        // Files does nothing at some touches of a folder that belongs to an app.
-        by([
-            ("a touch", { icon(ours).tap() }),
-            ("a short press", { icon(ours).press(forDuration: 0.12) }),
-            ("the menu", {
-                icon(ours).press(forDuration: 1.2)
-                let open = files.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Open'")).firstMatch
-                if open.waitForExistence(timeout: 5) { open.tap() } else {
-                    print("MENU \(files.buttons.allElementsBoundByIndex.map { $0.label })")
-                    files.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
-                }
-            }),
-            ("a list", {
-                if files.buttons["More"].firstMatch.exists { files.buttons["More"].firstMatch.tap() }
-                let list = files.buttons["List"].firstMatch
-                if list.waitForExistence(timeout: 5) { list.tap() }
-                Thread.sleep(forTimeInterval: 2)
-                named(ours).tap()
-            }),
-            ("a search", {
-                guard files.searchFields.firstMatch.exists else { return }
-                files.searchFields.firstMatch.tap()
-                files.searchFields.firstMatch.typeText("Overture\n")
-            }),
-        ]) { named(score).waitForExistence(timeout: 10) }
-        by([
-            ("a touch", { icon(score).tap() }),
-            ("a touch of the name", { named(score).tap() }),
-        ]) { app.wait(for: .runningForeground, timeout: 15) }
-        _ = find("Write")
-        Thread.sleep(forTimeInterval: 10)
     }
 }

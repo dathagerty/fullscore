@@ -55,13 +55,18 @@ perl -e 'alarm shift; exec @ARGV' 1000 xcodebuild test-without-building -project
   tee "screens/$kind-touch.log" | grep -v 'Checking\|\[MT\]\|Capturing' | cut -c1-300 | head -3000
 passed=${PIPESTATUS[0]}
 grep "error: -\[" "screens/$kind-touch.log" | sed "s/^/::warning::/"
-# What was on the screen, in a small picture anyone can take from the log.
-[ $passed -eq 0 ] || grep -a "^SCREEN" "screens/$kind-touch.log" | tail -1
 data=$(xcrun simctl get_app_container "$device" $app data)
 ls -l "$data/Documents"
 grep -q '"format":"fullscore"' "$data/Documents/"*.fullscore || fail "It didn't keep the score"
 grep -q '"format":"fullscore"' "$data/Documents/"*" copy.fullscore" || fail "It didn't save a copy"
-grep -o '"open": *"[^"]*"' "$data/Library/Application Support/Fullscore/app.ron" | tee /dev/stderr | grep -q ' copy' || fail "It didn't open the score touched in Files"
+# A score touched in Files opens here: that one, and not a copy of it. Files itself is left out, as on
+# simulators it often doesn't open folders of apps, but this is how it asks.
+copy=$(ls "$data/Documents/"*" copy.fullscore" | head -1)
+before=$(ls "$data/Documents" | wc -l)
+xcrun simctl openurl "$device" "file://${copy// /%20}" || fail "The simulator doesn't ask to open it"
+sleep 20
+grep -o '"open": *"[^"]*"' "$data/Library/Application Support/Fullscore/app.ron" | tee /dev/stderr | grep -q ' copy' || fail "It didn't open its own score when asked"
+[ "$(ls "$data/Documents" | wc -l)" -eq "$before" ] || fail "It opened a copy of its own score"
 # As if another app had it for us.
 cat > "$PWD/screens/given.musicxml" <<XML
 <score-partwise version="4.0"><work><work-title>Handed over</work-title></work>
