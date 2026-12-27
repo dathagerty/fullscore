@@ -62,6 +62,8 @@ pub struct App {
     place: Option<(String, String)>,
     /// Version last written there, or `UNSAVED`.
     stored: u64,
+    /// Which score is to be opened next time.
+    next: Option<String>,
     /// The score was also in the old place, which is cleared once the shelf has it.
     moving: bool,
     /// What last went wrong with storing, so as to say it once.
@@ -72,6 +74,9 @@ pub struct App {
     /// The next fit should show everything, however small.
     fit_whole: bool,
 }
+
+/// How often the score is saved, if it has changed.
+const SAVES: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A version that no score has.
 const UNSAVED: u64 = u64::MAX;
@@ -179,6 +184,7 @@ impl App {
         ed.notice = trouble;
         App {
             stored: if moving { UNSAVED } else { ed.doc.saved() },
+            next: None,
             beat: None,
             shelf,
             place,
@@ -2452,6 +2458,11 @@ impl eframe::App for App {
         if let Some((loc, pitches)) = self.ed.sounded.take() {
             self.playback.hear(&self.ed, loc, &pitches, &ctx);
         }
+        // Saving is done after a frame, and nobody may touch anything after the last change.
+        let open = self.place.as_ref().map(|p| &p.0);
+        if self.stored != self.ed.doc.saved() || self.next.as_ref() != open {
+            ctx.request_repaint_after(SAVES + std::time::Duration::from_millis(100));
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -2459,6 +2470,7 @@ impl eframe::App for App {
             self.keep();
             if let Some((id, _)) = &self.place {
                 storage.set_string(shelf::OPEN, id.clone());
+                self.next = Some(id.clone());
                 if !self.moving && self.trouble.is_none() && storage.get_string(SAVED).is_some_and(|t| from_json(&t).is_ok()) {
                     storage.remove_string(SAVED);
                 }
@@ -2478,7 +2490,7 @@ impl eframe::App for App {
     }
 
     fn auto_save_interval(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(5)
+        SAVES
     }
 
     fn persist_egui_memory(&self) -> bool {

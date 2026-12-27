@@ -65,8 +65,9 @@ copy=$(ls "$data/Documents/"*" copy.fullscore" | head -1)
 before=$(ls "$data/Documents" | wc -l)
 xcrun simctl openurl "$device" "file://${copy// /%20}" || fail "The simulator doesn't ask to open it"
 sleep 20
-grep -o '"open": *"[^"]*"' "$data/Library/Application Support/Fullscore/app.ron" | tee /dev/stderr | grep -q ' copy' || fail "It didn't open its own score when asked"
-[ "$(ls "$data/Documents" | wc -l)" -eq "$before" ] || fail "It opened a copy of its own score"
+opened=$(grep -o '"open": *"[^"]*"' "$data/Library/Application Support/Fullscore/app.ron")
+after=$(ls "$data/Documents" | wc -l)
+xcrun simctl io "$device" screenshot "screens/$kind-own.png"
 # As if another app had it for us.
 cat > "$PWD/screens/given.musicxml" <<XML
 <score-partwise version="4.0"><work><work-title>Handed over</work-title></work>
@@ -78,5 +79,8 @@ xcrun simctl openurl "$device" "file://$PWD/screens/given.musicxml" || echo "::w
 sleep 15
 xcrun simctl io "$device" screenshot "screens/$kind-given.png"
 ls -l "$data/Documents"
+echo "Its own score: $before files before and $after after, $opened"
+[[ $opened == *" copy"* ]] || fail "It didn't open its own score when asked"
+[ "$after" -eq "$before" ] || fail "It opened a copy of its own score"
 [ $passed -eq 0 ] || fail "Touching it on the $kind doesn't do what it should"
 xcrun simctl shutdown "$device"

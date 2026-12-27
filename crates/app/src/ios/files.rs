@@ -90,8 +90,8 @@ pub fn given(files: &NSSet<UIOpenURLContext>) {
         if lent {
             unsafe { url.stopAccessingSecurityScopedResource() };
         }
-        if !file.options().openInPlace() {
-            // It was a copy made for us.
+        if !file.options().openInPlace() && crate::shelf::id_of(&path).is_none() {
+            // It was a copy made for us, and no score of ours.
             let _ = std::fs::remove_file(&path);
         }
     }
