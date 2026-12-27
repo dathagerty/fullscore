@@ -61,7 +61,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - What is heard saved as a WAV or FLAC file, of everyone or one part, at any speed, with a metronome to practise with if wanted.
 - MusicXML import and export, including players who change instrument. How beats go together, as in 7/8 that is 3+2+2, is told from the beams. Import lists whatever it had to leave out.
 - MuseScore files, of versions 3 and 4, opened as they are, without exporting them first.
-- MIDI import: a part for each instrument, with voices, hands, triplets and tempo found again, also when it was played by a person and not written. How loud it was played, and lyrics, are left out.
+- MIDI import: a part for each instrument, with voices, hands, triplets and tempo found again, also when it was played by a person and not written. How hard notes are struck becomes dynamics and hairpins, and lyrics and karaoke words go to the notes they are sung to.
 - MIDI export, with the score's barlines kept and its tempo marks, fermatas and dynamics as played.
 - Players who change instrument, as from flute to piccolo, with key, clef, sound and the words that tell them.
 - Cues in parts: small notes that show a resting player what another plays. They follow the score, so they cannot go stale either. In MusicXML they are hidden notes in the score, and find their way back.

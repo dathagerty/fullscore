@@ -235,6 +235,18 @@ fn each_time_through_a_repeat_has_its_own_verse() {
 }
 
 #[test]
+fn words_that_begin_at_a_later_verse_are_sung_all_the_same() {
+    let at = |measure| Loc { staff: StaffId { part: 0, staff: 0 }, measure, voice: 0, at: Frac::ZERO };
+    let mut doc = Document::new(Score::new("", vec![instrument("bass").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    doc.edit(|t| for (m, verse) in [(0, 1), (1, 2)] {
+        t.enter(at(m), Dur::new(Base::Whole), &[Pitch::new(Step::C, 0, 3)]);
+        t.set_syllable(at(m), verse, Some((["Sing", "on"][m], Follow::Space)));
+    });
+    let words = metas(&read(&to_midi(doc.score()))[1], 0x05);
+    assert_eq!(words, [(0, b"Sing ".to_vec()), (3840, b"on ".to_vec())]);
+}
+
+#[test]
 fn a_change_of_instrument_changes_the_program() {
     let mut doc = blank(&["flute"], 4);
     for m in 0..4 {
@@ -360,4 +372,39 @@ fn broken_midi_files_are_refused_or_read_as_far_as_they_go() {
     }
     assert!(interchange::from_midi(&file(&[])).is_err());
     assert!(interchange::from_midi(b"MThd").is_err());
+}
+
+#[test]
+fn words_and_loudness_come_back_from_midi() {
+    let mut doc = Document::new(Score::new("", vec![instrument("voice").unwrap(), instrument("violin").unwrap()], 6, TimeSig::new(4, 4), Key::new(0)));
+    let at = |part: usize, measure: usize, beat: i64| Loc { staff: StaffId { part, staff: 0 }, measure, voice: 0, at: Frac::new(beat, 4) };
+    let sung = [("Ky", Follow::Hyphen), ("ri", Follow::Hyphen), ("e", Follow::Space), ("e", Follow::Hyphen), ("le", Follow::Hyphen), ("i", Follow::Hyphen), ("son", Follow::Space)];
+    doc.edit(|t| {
+        for m in 0..6 {
+            for beat in 0..4 {
+                for part in 0..2 {
+                    t.enter(at(part, m, beat), "1/4".parse().unwrap(), &["C5".parse().unwrap()]);
+                }
+            }
+        }
+        for (i, (text, follow)) in sung.iter().enumerate() {
+            t.set_syllable(at(0, i / 4, (i % 4) as i64), 0, Some((text, *follow)));
+        }
+        t.set_dynamic(at(1, 0, 0), Some(Dynamic::P));
+        t.set_dynamic(at(1, 2, 0), Some(Dynamic::Ff));
+        t.toggle_articulation(at(1, 1, 2), Articulation::Accent);
+        // Down again bit by bit.
+        t.add_direction(at(1, 0, 0).staff, 3, Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape: Hairpin::Diminuendo, len: Frac::new(1, 1) }));
+        t.set_dynamic(at(1, 4, 0), Some(Dynamic::P));
+    });
+    let i = interchange::from_midi(&to_midi(doc.score())).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let events = |p: usize| (0..6).flat_map(|m| i.score.voice(at(p, 0, 0).staff, m, 0).iter().map(move |e| (m, e))).collect::<Vec<_>>();
+    let words: Vec<(&str, Follow)> = events(0).iter().flat_map(|e| &e.1.lyrics).map(|s| (&s.text[..], s.follow)).collect();
+    assert_eq!(words, sung);
+    assert!(events(1).iter().all(|e| e.1.lyrics.is_empty()));
+    let loud: Vec<(usize, Dynamic)> = events(1).iter().filter_map(|(m, e)| Some((*m, e.dynamic?))).collect();
+    assert_eq!((&loud[..2], loud[loud.len() - 1].1), (&[(0, Dynamic::P), (2, Dynamic::Ff)][..], Dynamic::P));
+    let pins = (0..6).flat_map(|m| &i.score.staff_measure(at(1, 0, 0).staff, m).directions).collect::<Vec<_>>();
+    assert!(matches!(pins[..], [Direction { kind: DirectionKind::Hairpin { shape: Hairpin::Diminuendo, .. }, .. }]), "{pins:?} {loud:?}");
 }

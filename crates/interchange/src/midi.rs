@@ -58,11 +58,16 @@ pub fn to_midi(score: &Score) -> Vec<u8> {
 
 /// Writes what a part sings: each time through a repeat the next verse, if there is one.
 fn words(unfolded: &Unfolded, part: usize, tick: impl Fn(usize, Frac) -> u32, lane: &mut Lane) {
+    let events = unfolded.score.parts[part].staves.iter().flat_map(|s| &s.measures).flat_map(|m| m.voices.iter().flatten());
+    let first = events.flat_map(|e| &e.lyrics).map(|s| usize::from(s.verse)).min().unwrap_or(0);
     for (m, original) in unfolded.order.iter().enumerate() {
         let before = unfolded.order[..m].iter().filter(|o| *o == original).count();
+        let once = unfolded.order.iter().filter(|o| *o == original).count() == 1;
         for staff in &unfolded.score.parts[part].staves {
             for (at, e) in staff.measures[m].voices.iter().flat_map(|v| with_onsets(v)) {
-                let Some(s) = e.lyrics.iter().rfind(|s| usize::from(s.verse) <= before) else { continue };
+                // Without a repeat it is the first there is, whichever verse that is said to be.
+                let verse = e.lyrics.iter().rfind(|s| usize::from(s.verse) <= before + first);
+                let Some(s) = verse.or(e.lyrics.first().filter(|_| once)) else { continue };
                 let end = if s.follow == Follow::Hyphen { "-" } else { " " };
                 lane.meta(tick(m, at), 0x05, format!("{}{end}", s.text.replace(ELISION, " ")).as_bytes());
             }

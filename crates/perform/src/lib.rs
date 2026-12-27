@@ -8,7 +8,7 @@ mod manner;
 mod unfold;
 
 pub use clock::{Clock, FASTER, SLOWER};
-pub use level::Curve;
+pub use level::{Curve, loudness};
 pub use beats::{Beat, Weight};
 pub use manner::{Colour, Manner};
 pub use unfold::Unfolded;

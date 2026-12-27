@@ -7,6 +7,7 @@ mod homes;
 mod kits;
 mod midi;
 mod midi_in;
+mod midi_said;
 mod musescore;
 mod read;
 mod signs;

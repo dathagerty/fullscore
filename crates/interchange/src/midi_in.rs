@@ -1,6 +1,7 @@
 //! Reading MIDI files. They say when keys go down and up, so rhythm, voices and hands have to be
 //! found again, as for what is recorded in the app.
 
+use crate::midi_said::{Sung, dynamics, fit, syllables, varies};
 use crate::read::{Import, ImportError, recognise};
 use score::*;
 use std::collections::BTreeMap;
@@ -20,12 +21,17 @@ struct Heard {
 }
 
 enum What {
-    Down(u8, u8),
+    /// Channel, key and how hard.
+    Down(u8, u8, u8),
     Up(u8, u8),
     Program(u8, u8),
+    /// How far a channel is turned up while it plays.
+    Swell(u8, u8),
     Name(String),
     Marker(String),
-    Lyric,
+    /// Words, with the spaces around them.
+    Lyric(String),
+    Text(String),
     /// Seconds a quarter note takes.
     Tempo(f64),
     Time(u8, u8),
@@ -34,10 +40,20 @@ enum What {
 
 /// One player: a channel of a track.
 struct Line {
+    track: usize,
     channel: u8,
     name: Option<String>,
     program: Option<u8>,
     struck: Vec<Struck>,
+    /// When notes are struck, and how loud that is.
+    loud: Vec<(f64, f32)>,
+}
+
+struct Player {
+    instrument: Instrument,
+    hands: Vec<Vec<Struck>>,
+    tracks: Vec<usize>,
+    loud: Vec<(f64, f32)>,
 }
 
 fn bad(why: &str) -> ImportError {
@@ -62,16 +78,15 @@ pub fn from_midi(bytes: &[u8]) -> Result<Import, ImportError> {
 
     let mut lines: Vec<Line> = Vec::new();
     let mut lost: BTreeMap<&str, usize> = BTreeMap::new();
-    for t in &tracks {
-        lines.extend(players(t));
-        *lost.entry("syllables of lyrics").or_default() += t.iter().filter(|h| matches!(h.what, What::Lyric)).count();
+    for (i, t) in tracks.iter().enumerate() {
+        lines.extend(players(t, i));
     }
     if lines.is_empty() {
         return Err(bad("there are no notes in it"));
     }
     let (finest, exact) = finest(&lines);
 
-    let mut parts: Vec<(Instrument, Vec<Vec<Struck>>)> = Vec::new();
+    let mut parts: Vec<Player> = Vec::new();
     // Two tracks for the same instrument, when they are all there is or are called hands.
     let pair = lines.len() == 2 && lines[0].name == lines[1].name;
     for l in lines {
@@ -83,25 +98,27 @@ pub fn from_midi(bytes: &[u8]) -> Result<Import, ImportError> {
         let staves = instrument.clefs.len();
         // A piece for piano often has a track for each hand.
         if staves > 1
-            && let Some((before, hands)) = parts.last_mut()
-            && before.id == instrument.id
-            && (pair || hand || before.name == instrument.name && l.program.is_some())
-            && hands.len() == 1
-            && middle(&hands[0]) > middle(&l.struck)
+            && let Some(p) = parts.last_mut()
+            && p.instrument.id == instrument.id
+            && (pair || hand || p.instrument.name == instrument.name && l.program.is_some())
+            && p.hands.len() == 1
+            && middle(&p.hands[0]) > middle(&l.struck)
         {
-            hands.push(l.struck);
+            p.hands.push(l.struck);
+            p.tracks.push(l.track);
+            p.loud.extend(l.loud);
             continue;
         }
-        parts.push((instrument, vec![l.struck]));
+        parts.push(Player { instrument, hands: vec![l.struck], tracks: vec![l.track], loud: l.loud });
     }
-    for (instrument, hands) in &mut parts {
+    for Player { instrument, hands, .. } in &mut parts {
         if instrument.clefs.len() > 1 && hands.len() == 1 {
             let (right, left) = hands[0].iter().partition(|n| n.key >= MIDDLE);
             *hands = vec![right, left];
         }
     }
 
-    let mut score = Score::new("", parts.iter().map(|p| p.0.clone()).collect(), measures.len(), TimeSig::new(4, 4), Key::new(0));
+    let mut score = Score::new("", parts.iter().map(|p| p.instrument.clone()).collect(), measures.len(), TimeSig::new(4, 4), Key::new(0));
     score.measures = measures;
     if let Some(last) = score.measures.last_mut() {
         last.barline = Barline::Final;
@@ -122,7 +139,7 @@ pub fn from_midi(bytes: &[u8]) -> Result<Import, ImportError> {
 
     let mut doc = Document::new(score);
     let mut unknown = 0;
-    doc.edit(|t| for (part, (instrument, hands)) in parts.iter().enumerate() {
+    doc.edit(|t| for (part, Player { instrument, hands, .. }) in parts.iter().enumerate() {
         let sounds = |k: u8| instrument.kit.iter().find(|d| d.key == k).map(|d| d.at);
         for (staff, struck) in hands.iter().enumerate() {
             if instrument.is_kit() {
@@ -138,6 +155,18 @@ pub fn from_midi(bytes: &[u8]) -> Result<Import, ImportError> {
             }
         }
     });
+    for (i, t) in tracks.iter().enumerate() {
+        let sung = syllables(&said(t));
+        let missed = if sung.is_empty() { 0 } else { sing(&mut doc, &parts, i, &sung) };
+        *lost.entry("syllables of lyrics").or_default() += missed;
+    }
+    // Where everybody plays as loud throughout, nobody thought about it.
+    let meant = |p: &Player| p.instrument.id != "drum-set";
+    if parts.iter().any(|p| meant(p) && varies(&p.loud)) {
+        for (part, p) in parts.iter().enumerate().filter(|p| meant(p.1)) {
+            shade(&mut doc, part, &p.loud);
+        }
+    }
     lost.insert("percussion sounds this instrument lacks", unknown);
     if !exact {
         lost.insert("the rhythm of notes played freely, which is only a guess", 1);
@@ -146,6 +175,104 @@ pub fn from_midi(bytes: &[u8]) -> Result<Import, ImportError> {
     score.check().map_err(|e| bad(&e.to_string()))?;
     let lost = lost.into_iter().filter(|l| l.1 > 0).map(|(what, n)| if n == 1 { what.into() } else { format!("{what} ({n})") }).collect();
     Ok(Import { score, lost })
+}
+
+/// The words of a track. Karaoke files have them as plain text, new lines beginning with a slash.
+fn said(track: &[Heard]) -> Vec<(f64, String)> {
+    let lyrics: Vec<(f64, String)> = track.iter().filter_map(|h| if let What::Lyric(t) = &h.what { Some((h.at, t.clone())) } else { None }).collect();
+    if !lyrics.is_empty() {
+        return lyrics;
+    }
+    let texts = track.iter().filter_map(|h| if let What::Text(t) = &h.what { Some((h.at, t.clone())) } else { None });
+    let texts: Vec<(f64, String)> = texts.filter(|t| !t.1.starts_with('@')).collect();
+    let lines = texts.iter().filter(|t| t.1.starts_with(['/', '\\'])).count();
+    if lines > 1 { texts } else { vec![] }
+}
+
+/// Every chord of a part that isn't tied to the one before, from the top staff down, with its place
+/// in whole notes from the start.
+fn onsets(s: &Score, part: usize) -> Vec<(f64, Loc)> {
+    let mut out = Vec::new();
+    for staff in 0..s.parts[part].staves.len() {
+        for voice in 0..VOICES {
+            let (mut start, mut held) = (Frac::ZERO, false);
+            for (measure, info) in s.measures.iter().enumerate() {
+                for (at, e) in with_onsets(s.voice(StaffId { part, staff }, measure, voice)) {
+                    if !e.is_rest() && !held {
+                        out.push(((start + at).to_f64(), Loc { staff: StaffId { part, staff }, measure, voice, at }));
+                    }
+                    held = e.notes.iter().any(|n| n.tie);
+                }
+                start += info.len();
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// The nearest to a moment of what is in order, if it is near at all. Of several, the first.
+fn nearest(all: &[(f64, Loc)], at: f64) -> Option<(f64, Loc)> {
+    let i = all.partition_point(|o| o.0 < at);
+    let after = all.get(i);
+    let before = i.checked_sub(1).map(|b| &all[all.partition_point(|o| o.0 < all[b].0)]);
+    let best = before.into_iter().chain(after).min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs()))?;
+    ((best.0 - at).abs() < 0.07).then_some(*best)
+}
+
+/// Puts a track's words to the notes they go with best, those of the track if it has any. Says how
+/// many syllables had none.
+fn sing(doc: &mut Document, parts: &[Player], track: usize, sung: &[Sung]) -> usize {
+    let own = parts.iter().any(|p| p.tracks.contains(&track));
+    let fits = |p: &Player| {
+        let mut downs: Vec<f64> = p.hands.iter().flatten().map(|n| n.down).collect();
+        downs.sort_by(f64::total_cmp);
+        fit(sung, &downs)
+    };
+    let may = parts.iter().enumerate().filter(|(_, p)| !p.instrument.is_kit() && (!own || p.tracks.contains(&track)));
+    let mut best = (0.1, None);
+    for (i, p) in may {
+        let f = fits(p);
+        if f > best.0 {
+            best = (f, Some(i));
+        }
+    }
+    let Some(part) = best.1 else { return sung.len() };
+    let mut free = onsets(doc.score(), part);
+    let mut missed = 0;
+    doc.edit(|t| for s in sung {
+        match nearest(&free, s.at) {
+            Some((at, loc)) if t.set_syllable(loc, 0, Some((&s.text, s.follow))) => free.retain(|o| o.0 != at),
+            _ => missed += 1,
+        }
+    });
+    missed
+}
+
+/// Marks how loud a part is.
+fn shade(doc: &mut Document, part: usize, loud: &[(f64, f32)]) {
+    let all = onsets(doc.score(), part);
+    let top = StaffId { part, staff: 0 };
+    let places = |at: f64| nearest(&all, at);
+    let turns: Vec<_> = dynamics(loud).into_iter().filter_map(|t| Some((places(t.at)?.1, t))).collect();
+    doc.edit(|x| {
+        for (loc, t) in turns {
+            if let Some((at, shape)) = t.from
+                && let Some((_, from)) = places(at)
+            {
+                let len = x.score().between((from.measure, from.at), (loc.measure, loc.at));
+                if len > Frac::ZERO {
+                    x.add_direction(top, from.measure, Direction::new(from.at, DirectionKind::Hairpin { shape, len }));
+                }
+            }
+            // Between the staves, whichever hand plays.
+            if loc.staff == top {
+                x.set_dynamic(loc, Some(t.to));
+            } else {
+                x.add_direction(top, loc.measure, Direction::new(loc.at, DirectionKind::Dynamic(t.to)));
+            }
+        }
+    });
 }
 
 /// What happens in each track, in order.
@@ -195,11 +322,13 @@ fn track(body: &[u8], whole: f64) -> Vec<Heard> {
                 let kind = bytes.next()?;
                 let len = number(&mut bytes)? as usize;
                 let body: Vec<u8> = bytes.by_ref().take(len).collect();
-                let text = || String::from_utf8(body.clone()).unwrap_or_else(|_| body.iter().map(|b| char::from(*b)).collect()).trim().to_string();
+                let words = || String::from_utf8(body.clone()).unwrap_or_else(|_| body.iter().map(|b| char::from(*b)).collect());
+                let text = || words().trim().to_string();
                 match (kind, &body[..]) {
                     (0x2F, _) => return None,
                     (0x03, _) => Some(What::Name(text())),
-                    (0x05, _) => Some(What::Lyric),
+                    (0x01, _) => Some(What::Text(words())),
+                    (0x05, _) => Some(What::Lyric(words())),
                     (0x06, _) => (1..=40).contains(&text().chars().count()).then(|| What::Marker(text())),
                     (0x51, [a, b, c]) => ([*a, *b, *c] != [0; 3]).then(|| What::Tempo(f64::from(u32::from_be_bytes([0, *a, *b, *c])) / 1e6)),
                     (0x58, [beats, power, ..]) => Some(What::Time(*beats, *power)),
@@ -217,7 +346,8 @@ fn track(body: &[u8], whole: f64) -> Vec<Heard> {
             0x80..=0xEF => {
                 let second = bytes.next()?;
                 match status >> 4 {
-                    9 if second > 0 => Some(What::Down(channel, first & 0x7F)),
+                    9 if second > 0 => Some(What::Down(channel, first & 0x7F, second & 0x7F)),
+                    11 if first == 11 => Some(What::Swell(channel, second & 0x7F)),
                     8 | 9 => Some(What::Up(channel, first & 0x7F)),
                     _ => None,
                 }
@@ -244,23 +374,27 @@ fn number(bytes: &mut impl Iterator<Item = u8>) -> Option<u32> {
 }
 
 /// The channels of a track that play anything.
-fn players(track: &[Heard]) -> Vec<Line> {
+fn players(track: &[Heard], index: usize) -> Vec<Line> {
     let name = track.iter().find_map(|h| if let What::Name(n) = &h.what { Some(n.clone()) } else { None }).filter(|n| !n.is_empty());
     // They have no flats, so instruments are "in Bb".
     let name = name.map(|n| ["Ab", "Bb", "Db", "Eb"].iter().fold(n, |n, f| n.replace(&format!("in {f}"), &format!("in {}♭", &f[..1]))));
     let mut out: BTreeMap<u8, Line> = BTreeMap::new();
     let mut programs: BTreeMap<u8, u8> = BTreeMap::new();
     let mut down: BTreeMap<(u8, u8), f64> = BTreeMap::new();
+    let mut swells: BTreeMap<u8, u8> = BTreeMap::new();
+    let mut loud: BTreeMap<u8, Vec<(f64, f32, u8)>> = BTreeMap::new();
     let mut end = 0.0;
     let mut strike = |channel: u8, key: u8, down: f64, up: f64, programs: &BTreeMap<u8, u8>| {
-        let line = || Line { channel, name: None, program: programs.get(&channel).copied(), struck: vec![] };
+        let line = || Line { track: index, channel, name: None, program: programs.get(&channel).copied(), struck: vec![], loud: vec![] };
         out.entry(channel).or_insert_with(line).struck.push(Struck { key, down, up: up.max(down + 1e-3) });
     };
     for h in track {
         end = h.at;
         match h.what {
             What::Program(channel, program) => drop(programs.insert(channel, program)),
-            What::Down(channel, key) => {
+            What::Swell(channel, to) => drop(swells.insert(channel, to)),
+            What::Down(channel, key, hard) => {
+                loud.entry(channel).or_default().push((h.at, f32::from(hard), swells.get(&channel).copied().unwrap_or(127)));
                 // Pressed again without having been let go.
                 if let Some(before) = down.insert((channel, key), h.at) {
                     strike(channel, key, before, h.at, &programs);
@@ -278,7 +412,13 @@ fn players(track: &[Heard]) -> Vec<Line> {
         strike(channel, key, before, end, &programs);
     }
     let alone = out.len() == 1;
-    out.into_values().map(|l| Line { name: name.clone().filter(|_| alone), ..l }).collect()
+    let loud = |channel: u8| {
+        let all = loud.get(&channel).map(Vec::as_slice).unwrap_or_default();
+        // Some are turned down throughout, to be in balance.
+        let most = all.iter().map(|l| l.2).max().unwrap_or(127).max(1);
+        all.iter().map(|(at, hard, swell)| (*at, hard * f32::from(*swell) / f32::from(most))).collect()
+    };
+    out.into_values().map(|l| Line { name: name.clone().filter(|_| alone), loud: loud(l.channel), ..l }).collect()
 }
 
 fn middle(struck: &[Struck]) -> f64 {
