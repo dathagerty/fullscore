@@ -2195,6 +2195,46 @@ impl Editor {
         self.repair();
     }
 
+    /// The staves and measures that are selected, or those of the note that is.
+    fn here(&self) -> (Vec<StaffId>, std::ops::Range<usize>) {
+        self.block().unwrap_or_else(|| {
+            let (staff, measures) = self.cue_place();
+            (vec![staff], measures)
+        })
+    }
+
+    /// Whether the selected measures could repeat so many before them.
+    pub fn can_repeat(&self, n: usize) -> bool {
+        let (_, measures) = self.here();
+        !self.is_condensed() && measures.len().is_multiple_of(n) && measures.start >= n
+    }
+
+    /// Whether any of the selected measures repeat what was before.
+    pub fn has_repeats(&self) -> bool {
+        let (staves, measures) = self.here();
+        staves.iter().any(|s| measures.clone().any(|m| self.score().repeats(*s, m).is_some()))
+    }
+
+    /// Puts signs in the selected measures to play again those before them.
+    pub fn repeat_before(&mut self, n: u8) {
+        let (staves, measures) = self.here();
+        if self.is_condensed() || !self.edit(|t| t.repeat_before(&staves, measures.clone(), n)) {
+            self.notice = Some("There has to be a measure of the same length before it.".into());
+            return;
+        }
+        if let (Some(first), Some(last)) = (staves.first(), staves.last()) {
+            self.selection = Selection::Measures { from: (*first, measures.start), to: (*last, measures.end - 1) };
+        }
+        self.repair();
+    }
+
+    /// Writes the notes in place of such signs.
+    pub fn write_out(&mut self) {
+        let (staves, measures) = self.here();
+        self.edit(|t| t.write_out(&staves, measures));
+        self.repair();
+    }
+
     /// The parts that are divided in the selected measures.
     pub fn can_unite(&self) -> Vec<usize> {
         let Some((staves, measures)) = self.block().filter(|_| !self.is_condensed()) else { return vec![] };
@@ -3252,6 +3292,31 @@ mod tests {
         assert_eq!(pitches(&e, 1, 0), ["C4+E4+G4"]);
         e.doc.undo();
         assert_ne!(pitches(&e, 1, 0), ["C4+E4+G4"]);
+    }
+
+    #[test]
+    fn selected_measures_repeat_what_was_before_them() {
+        let mut e = editor();
+        e.edit(|t| t.append_measures(1));
+        e.set_base(Base::Whole);
+        enter(&mut e, 0, &[Step::C]);
+        assert!(!e.can_repeat(1) && !e.has_repeats());
+        e.selection = Selection::Measures { from: (staff(0), 1), to: (staff(0), 2) };
+        assert!(e.can_repeat(1) && !e.can_repeat(2));
+        e.repeat_before(1);
+        assert!(e.has_repeats());
+        let sign = |e: &Editor, m| e.score().repeats(staff(0), m);
+        assert_eq!([sign(&e, 1), sign(&e, 2)], [Some(1), Some(1)]);
+        // Notes written there take the place of the sign.
+        e.write_out();
+        assert_eq!(e.score().voice(staff(0), 2, 0), e.score().voice(staff(0), 0, 0));
+        assert!(!e.has_repeats());
+        e.undo();
+        e.undo();
+        assert_eq!(sign(&e, 1), None);
+        e.selection = Selection::Measures { from: (staff(0), 0), to: (staff(0), 0) };
+        e.repeat_before(1);
+        assert!(e.notice.is_some());
     }
 
     #[test]

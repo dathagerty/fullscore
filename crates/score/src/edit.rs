@@ -29,14 +29,19 @@ impl Clip {
 }
 
 impl Score {
-    /// Copies whole measures from a run of staves.
+    /// Copies whole measures from a run of staves. What is repeated from before them is written out.
     pub fn copy(&self, staves: &[StaffId], measures: std::ops::Range<usize>) -> Clip {
+        let full = self.written_out();
+        let one = |s: StaffId, m: usize| {
+            let far = self.repeats(s, m).is_some_and(|n| m - n < measures.start);
+            if far { StaffMeasure { repeats: None, ..full.staff_measure(s, m).clone() } } else { self.staff_measure(s, m).clone() }
+        };
         Clip {
             staves: staves
                 .iter()
-                .map(|s| measures.clone().map(|m| self.staff_measure(*s, m).clone()).collect())
+                .map(|s| measures.clone().map(|m| one(*s, m)).collect())
                 .collect(),
-            bars: measures.map(|m| Bar { len: self.measures[m].len(), late: self.late(m), time: self.measures[m].time }).collect(),
+            bars: measures.clone().map(|m| Bar { len: self.measures[m].len(), late: self.late(m), time: self.measures[m].time }).collect(),
         }
     }
 }
@@ -167,7 +172,10 @@ impl Tx<'_> {
             .collect()
     }
 
-    fn set_voice(&mut self, staff: StaffId, measure: usize, voice: usize, events: Vec<Event>) {
+    pub(crate) fn set_voice(&mut self, staff: StaffId, measure: usize, voice: usize, events: Vec<Event>) {
+        if !events.is_empty() {
+            self.apply(Op::Repeats { staff, measure, repeats: None });
+        }
         self.apply(Op::Voice { staff, measure, voice, events });
         self.clean_ties(staff, measure, voice);
         if measure > 0 {
@@ -819,7 +827,7 @@ impl Tx<'_> {
         self.splice(loc, len, vec![first, second])
     }
 
-    fn set_directions(&mut self, staff: StaffId, measure: usize, mut directions: Vec<Direction>) {
+    pub(crate) fn set_directions(&mut self, staff: StaffId, measure: usize, mut directions: Vec<Direction>) {
         directions.sort_by_key(Direction::order);
         self.apply(Op::Directions { staff, measure, directions });
     }
@@ -949,6 +957,7 @@ impl Tx<'_> {
                 self.set_directions(s, m, vec![]);
                 self.apply(Op::Cue { staff: s, measure: m, cue: None });
                 self.apply(Op::Fermata { staff: s, measure: m, fermata: None });
+                self.apply(Op::Repeats { staff: s, measure: m, repeats: None });
                 let here = self.score.staff_measure(s, m);
                 if let Some(last) = here.clefs.last().map(|c| c.clef) {
                     self.apply(Op::Clefs { staff: s, measure: m, clef: here.clef, clefs: vec![] });
@@ -980,6 +989,7 @@ impl Tx<'_> {
                     }
                     self.set_directions(id, at, m.directions.clone());
                     self.apply(Op::Fermata { staff: id, measure: at, fermata: m.fermata });
+                    self.apply(Op::Repeats { staff: id, measure: at, repeats: m.repeats });
                     written += 1;
                 }
             }
@@ -995,6 +1005,9 @@ impl Tx<'_> {
     /// Transposes everything on the staves by an interval, but for unpitched percussion.
     pub fn transpose(&mut self, staves: &[StaffId], measures: std::ops::Range<usize>, by: Interval) {
         for &s in staves {
+            // What is repeated from before stays as it was there.
+            let far = measures.clone().take(4).filter(|m| self.score.repeats(s, *m).is_some_and(|n| m - n < measures.start));
+            far.collect::<Vec<_>>().into_iter().for_each(|m| { self.write_out(&[s], m..m + 1); });
             for m in measures.clone() {
                 if self.score.parts[s.part].at(m).is_kit() {
                     continue;
@@ -1165,6 +1178,7 @@ impl Tx<'_> {
 
     /// Inserts empty measures before `at`, in the time and key found there.
     pub fn insert_measures(&mut self, at: usize, count: usize) {
+        self.part_repeats(at);
         let here = &self.score.measures[at];
         let mut info = MeasureInfo::new(here.time, here.key);
         // In the middle of an ending, there is more of it.
@@ -1187,6 +1201,7 @@ impl Tx<'_> {
         if count == 0 {
             return;
         }
+        self.part_repeats(measures.start + count);
         let barline = self.score.measures[total - 1].barline;
         let gone = self.score.between((measures.start, Frac::ZERO), (measures.start + count, Frac::ZERO));
         self.resize_lines_across(measures.start, |after| Frac::ZERO - after.min(gone));
@@ -1397,9 +1412,12 @@ impl Tx<'_> {
             let sounds = |v: &Vec<Event>| with_onsets(v).any(|(at, e)| solid(e) && at + e.dur.len() > len);
             s.voices.iter().any(sounds) || s.directions.iter().any(|d| d.at >= len) || s.clefs.iter().any(|c| c.at >= len)
         };
-        if staves.iter().any(|s| taken(self.score.staff_measure(*s, measure))) || info.tempos.iter().any(|t| t.at >= len) {
+        let full = self.score.written_out();
+        if staves.iter().any(|s| taken(full.staff_measure(*s, measure))) || info.tempos.iter().any(|t| t.at >= len) {
             return false;
         }
+        self.write_out(&staves, measure..measure + 1);
+        self.part_repeats(measure + 1);
         self.resize_lines_across(measure + 1, |_| len - old);
         let actual = (len != info.time.len()).then_some(len);
         self.apply(Op::Info { measure, info: MeasureInfo { actual, ..info.clone() } });
@@ -1457,6 +1475,16 @@ impl Tx<'_> {
             }
             return done;
         }
+        let staves: Vec<StaffId> = self.score.staff_ids().collect();
+        if staves.iter().any(|s| (from..end).any(|m| self.score.repeats(*s, m).is_some())) {
+            // Barlines go through what is repeated as well, if they can.
+            let mut trial = Document::new(self.score.written_out().into_owned());
+            if !trial.edit(|t| t.set_time(from, time)) {
+                return false;
+            }
+            self.write_out(&staves, from..end);
+        }
+        self.part_repeats(end);
         let total: Frac = self.score.measures[from..end].iter().map(MeasureInfo::len).sum();
         let bars = total / time.len();
         let count = ((bars.num() + bars.den() - 1) / bars.den()).max(1) as usize;

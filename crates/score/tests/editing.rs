@@ -353,7 +353,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":27"#, r#""version":28"#),
+        (r#""version":28"#, r#""version":29"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""key":0"#, r#""key":0,"fermata":"staccato""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
@@ -495,7 +495,7 @@ fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
     for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#, r#""version":8"#, r#""version":9"#] {
-        let old = new.replacen(r#""version":27"#, version, 1);
+        let old = new.replacen(r#""version":28"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -739,7 +739,7 @@ fn files_from_when_there_were_two_voices_open() {
     assert_eq!(text.matches(one).count(), 1);
     // They always held both.
     let end = text.find("]]").expect("the end of the voices");
-    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":27"#, r#""version":9"#);
+    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":28"#, r#""version":9"#);
     assert_eq!(from_json(&old).unwrap(), *doc.score());
 }
 
@@ -1847,4 +1847,62 @@ fn a_part_has_no_more_than_four_staves_and_a_piano_none_but_its_own() {
     let piano = catalog().find(|i| i.id == "piano").unwrap();
     let mut doc = Document::new(Score::new("", vec![piano], 2, TimeSig::new(4, 4), Key::default()));
     assert_eq!(doc.edit(|t| t.divide(violin, 0..1)), None);
+}
+
+/// Which measures the notes in each are the same as, by their highest pitch.
+fn tops(s: &Score, staff: StaffId) -> Vec<String> {
+    let full = s.written_out();
+    (0..s.measures.len()).map(|m| full.voice(staff, m, 0).iter().filter_map(|e| e.top()).map(|p| p.to_string()).collect::<Vec<_>>().join(" ")).collect()
+}
+
+#[test]
+fn signs_repeat_what_is_before_them_whatever_it_becomes() {
+    let id = StaffId { part: 0, staff: 0 };
+    let mut doc = Document::new(Score::new("Again", vec![instrument("violin").unwrap()], 7, TimeSig::new(4, 4), Key::new(0)));
+    let at = |m| Loc { staff: id, measure: m, voice: 0, at: Frac::ZERO };
+    let p = |s: &str| s.parse::<Pitch>().unwrap();
+    doc.edit(|t| {
+        t.enter(at(0), Dur::new(Base::Whole), &[p("C5")]);
+        t.enter(at(1), Dur::new(Base::Whole), &[p("D5")]);
+        t.enter(at(3), Dur::new(Base::Whole), &[p("G5")]);
+    });
+    let before = doc.score().clone();
+    assert!(!doc.edit(|t| t.repeat_before(&[id], 0..1, 1)));
+    assert!(!doc.edit(|t| t.repeat_before(&[id], 2..5, 2)));
+    assert!(doc.edit(|t| t.repeat_before(&[id], 2..6, 2)));
+    assert_eq!(tops(doc.score(), id), ["C5", "D5", "C5", "D5", "C5", "D5", ""]);
+    assert_eq!((2..6).map(|m| doc.score().again(id, m)).collect::<Vec<_>>(), [Some((2, Again::End)), None, Some((2, Again::End)), None]);
+    assert_eq!(from_json(&to_json(doc.score())).unwrap(), *doc.score());
+
+    // They follow the first.
+    doc.edit(|t| t.enter(at(1), Dur::new(Base::Whole), &[p("E5")]));
+    assert_eq!(tops(doc.score(), id), ["C5", "E5", "C5", "E5", "C5", "E5", ""]);
+    let signs = doc.score().clone();
+
+    // Whatever would part them from it has the notes written instead.
+    doc.edit(|t| t.insert_measures(3, 1));
+    assert_eq!(tops(doc.score(), id), ["C5", "E5", "C5", "", "E5", "C5", "E5", ""]);
+    doc.undo();
+    assert_eq!(*doc.score(), signs);
+    doc.edit(|t| t.remove_measures(0..1));
+    assert_eq!(tops(doc.score(), id), ["E5", "C5", "E5", "C5", "E5", ""]);
+    doc.undo();
+    doc.edit(|t| t.transpose(&[id], 4..7, Interval { diatonic: 1, chromatic: 2 }));
+    assert_eq!(tops(doc.score(), id), ["C5", "E5", "C5", "E5", "D5", "F#5", ""]);
+    doc.undo();
+    assert!(doc.edit(|t| t.set_time(0, TimeSig::new(2, 4))));
+    assert_eq!(tops(doc.score(), id)[..12], ["C5", "C5", "E5", "E5", "C5", "C5", "E5", "E5", "C5", "C5", "E5", "E5"]);
+    doc.undo();
+    assert_eq!(*doc.score(), signs);
+
+    // A copy without the first has the notes.
+    let clip = doc.score().copy(&[id], 5..6);
+    doc.edit(|t| t.paste(&clip, id, 6));
+    assert_eq!((tops(doc.score(), id)[6].as_str(), doc.score().repeats(id, 6)), ("E5", None));
+    doc.undo();
+    assert!(doc.edit(|t| t.write_out(&[id], 2..6)));
+    assert_eq!((2..6).filter(|m| doc.score().repeats(id, *m).is_some()).count(), 0);
+    assert_eq!(tops(doc.score(), id), tops(&signs, id));
+    while doc.undo() && *doc.score() != before {}
+    assert_eq!(*doc.score(), before);
 }

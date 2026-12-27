@@ -52,6 +52,8 @@ fn lcm(a: i64, b: i64) -> i64 {
 
 /// Writes the score as uncompressed MusicXML 4.0, with parts at written pitch.
 pub fn to_musicxml(s: &Score) -> String {
+    // What is repeated by a sign has to be there as well.
+    let s = &*s.written_out();
     let mut x = Xml { out: String::new(), depth: 0 };
     x.line(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
     x.line(r#"<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">"#);
@@ -322,7 +324,9 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
     // Staves for when the part is divided come and go.
     let turned = |id: &&StaffId| s.is_extra(**id) && if m == 0 { !s.is_there(**id, 0) } else { s.is_there(**id, m) != s.is_there(**id, m - 1) };
     let turned: Vec<StaffId> = ids.iter().filter(turned).copied().collect();
-    if new_key || new_time || new_lines || new_transposition || !clefs.is_empty() || !turned.is_empty() {
+    let repeats = |id: &StaffId, m: usize| s.staff_measure(*id, m).repeats;
+    let signs: Vec<StaffId> = ids.iter().filter(|id| repeats(id, m) != m.checked_sub(1).and_then(|b| repeats(id, b))).copied().collect();
+    if new_key || new_time || new_lines || new_transposition || !clefs.is_empty() || !turned.is_empty() || !signs.is_empty() {
         x.open("attributes");
         if m == 0 {
             x.text("divisions", whole / 4);
@@ -370,6 +374,15 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
                 x.text("octave-change", octaves);
             }
             x.close("transpose");
+        }
+        for id in &signs {
+            let number = if several { format!(" number=\"{}\"", id.staff + 1) } else { String::new() };
+            x.open(&format!("measure-style{number}"));
+            x.line(&match repeats(id, m) {
+                Some(n) => format!("<measure-repeat type=\"start\">{n}</measure-repeat>"),
+                None => "<measure-repeat type=\"stop\"/>".into(),
+            });
+            x.close("measure-style");
         }
         x.close("attributes");
     }

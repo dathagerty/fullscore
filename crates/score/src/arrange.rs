@@ -3,6 +3,7 @@
 use crate::edit::{Bar, respell};
 use crate::excerpt::enclose;
 use crate::model::sort_notes;
+use crate::again::fill;
 use crate::*;
 
 /// One voice from a run of measures, empty where it is silent, and the staff of the clip it is from.
@@ -306,6 +307,12 @@ impl Clip {
     /// chords, or voices where they move apart. Gives one clip for each staff, and how many stretches
     /// of a line found no room.
     pub fn arranged(&self, staves: usize) -> (Vec<Clip>, usize) {
+        let mut full = self.clone();
+        full.staves.iter_mut().for_each(|s| fill(s, |_, _| true));
+        full.shared_out(staves)
+    }
+
+    fn shared_out(&self, staves: usize) -> (Vec<Clip>, usize) {
         let lines = self.lines();
         // Whose marks are whose, and the notes.
         let mut parts: Vec<(Vec<usize>, Vec<StaffMeasure>)> = Vec::new();

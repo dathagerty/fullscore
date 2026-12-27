@@ -67,6 +67,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - MIDI import: a part for each instrument, with voices, hands, triplets and tempo found again, also when it was played by a person and not written. How hard notes are struck becomes dynamics and hairpins, and lyrics and karaoke words go to the notes they are sung to.
 - MIDI export, with the score's barlines kept and its tempo marks, fermatas and dynamics as played.
 - Players who change instrument, as from flute to piccolo, with key, clef, sound and the words that tell them.
+- Signs to play the measure before again, or the two or four before, which follow whatever is written in the first and can be written out as notes.
 - Divisi: give half of a section a staff of its own for some measures, shared out from its chords and voices, and put it back together later. The extra staff is only there while the section is divided, in score and part, and MusicXML keeps it.
 - Cues in parts: small notes that show a resting player what another plays. They follow the score, so they cannot go stale either. In MusicXML they are hidden notes in the score, and find their way back.
 - Line and page breaks where you want them, with paper and staff size, separately for the score and each part.

@@ -347,6 +347,10 @@ pub struct StaffMeasure {
     /// A fermata over the rest, while the staff is silent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fermata: Option<Articulation>,
+    /// While it is silent: there is a sign to play again the measure that is this many before. See
+    /// [`Score::repeats`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeats: Option<u8>,
     /// More room above the staff on the line of the page that this measure is on.
     #[serde(default, skip_serializing_if = "is_default")]
     pub room: Room,

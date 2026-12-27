@@ -202,6 +202,15 @@ pub const WAVE_STEP: f32 = 0.95;
 pub const SMALL: f32 = 0.65;
 
 /// Tremolo strokes for one stem, centred on the origin.
+/// The sign to play again so many measures.
+pub fn again(measures: usize) -> char {
+    match measures {
+        1 => '\u{E500}',
+        2 => '\u{E501}',
+        _ => '\u{E502}',
+    }
+}
+
 pub fn strokes(n: u8) -> char {
     ['\u{E220}', '\u{E221}', '\u{E222}', '\u{E223}', '\u{E224}'][n.clamp(1, 5) as usize - 1]
 }

@@ -1487,3 +1487,31 @@ fn ties_and_ornaments_of_grace_notes_survive() {
     doc.edit(|t| t.repitch_grace(loc, id(false, 1), p("G4"), p("A4")));
     assert!(doc.score().event(loc).unwrap().grace_tie(id(false, 0), p("G4")).is_none());
 }
+
+#[test]
+fn signs_to_repeat_measures_survive() {
+    let id = StaffId { part: 0, staff: 0 };
+    let mut doc = Document::new(Score::new("Again", vec![instrument("violin").unwrap()], 8, TimeSig::new(4, 4), Key::new(0)));
+    let p = |s: &str| s.parse::<Pitch>().unwrap();
+    let at = |measure, n| Loc { staff: id, measure, voice: 0, at: Frac::new(n, 4) };
+    doc.edit(|t| {
+        for n in 0..4 {
+            t.enter(at(0, n), Dur::new(Base::Quarter), &[p("C5")]);
+            t.enter(at(1, n), Dur::new(Base::Quarter), &[p("D5")]);
+        }
+        t.toggle_articulation(at(1, 0), Articulation::Accent);
+        t.set_dynamic(at(0, 0), Some(Dynamic::F));
+        t.repeat_before(&[id], 2..4, 2);
+        t.repeat_before(&[id], 5..7, 1);
+    });
+    let xml = to_musicxml(doc.score());
+    // The notes are there for programs that don't know the signs.
+    assert_eq!(xml.matches("<pitch>").count(), 16);
+    let got = back(doc.score());
+    assert_eq!(got.lost, Vec::<String>::new());
+    assert_eq!(got.score.parts, doc.score().parts);
+    // Where they aren't the same they stay.
+    let other = xml.replacen("<measure-repeat type=\"start\">2", "<measure-repeat type=\"start\">1", 1);
+    let got = from_musicxml(other.as_bytes()).unwrap();
+    assert_eq!((got.score.repeats(id, 2), got.score.voice(id, 2, 0).len(), got.lost.len()), (None, 4, 1));
+}

@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 27,
+  "version": 28,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -50,7 +50,7 @@ notes, `leaps` to events, the last seven `artics`, and `remind` to `style`.
 Version 18 added `set` to events and `way` to `leaps`. Version 19 added `slur_bend` and `phrase_bend` to `set`, `bend` to `leaps`, `moved` to `measures`,
 and `room` to staves and their measures. Version 20 added `finger` and `string` to notes. Version 21 added `cross` to `set`, and
 `artics` and whole notes to grace notes. Version 22 added `fermata` to measures.
-Version 23 added `fermata` to a staff's measures. Version 24 added `shares` to a part. Version 25 added `head` to notes, and the head `slash`. Version 26 added `words` to hairpins. Version 27 added `divided` to a staff's measures, and staves beyond those of the instrument, and `tie` and `ornament` to grace notes. Older files are valid version 27 files.
+Version 23 added `fermata` to a staff's measures. Version 24 added `shares` to a part. Version 25 added `head` to notes, and the head `slash`. Version 26 added `words` to hairpins. Version 27 added `divided` to a staff's measures, and staves beyond those of the instrument, and `tie` and `ornament` to grace notes. Version 28 added `repeats` to a staff's measures. Older files are valid version 28 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -90,6 +90,8 @@ of a staff space from -500 to 500. A measure of a staff can have `room` too, for
 in a line that has some counts, on top of the staff's own.
 
 A silent measure of a staff can have a `fermata` over its rest, of the same kinds as over a barline. If the staff has notes there it means nothing.
+
+A silent measure of a staff can have `repeats`, which is 1, 2 or 4: a sign to play again the measure that is so many before, which may have such a sign itself. For 2 or 4 every measure of the group has it, and there is one sign for them all. If the staff has notes there, or that measure has another length, it means nothing.
 
 A part whose instrument has one clef, and isn't percussion, can have up to four `staves`. Those after the first are for when the
 section is divided. They are there in measures with `"divided": true`, or with anything in them, and nowhere else.

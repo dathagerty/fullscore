@@ -136,6 +136,9 @@ impl Pair<'_> {
         let (a, b) = (self.of(0, m), self.of(1, m));
         let [i, j] = self.players.map(|p| self.score.parts[p.part].at(m));
         let alike = (i.transposition, &i.clefs, i.is_kit()) == (j.transposition, &j.clefs, j.is_kit()) && i.id == j.id;
+        if (0..2).any(|p| self.score.repeats(self.players[p], m).is_some()) {
+            return Way::Apart;
+        }
         match (silent(a), silent(b)) {
             (true, true) => return Way::Rest,
             (false, true) => return Way::First,

@@ -803,3 +803,13 @@ fn a_note_that_both_halves_of_a_section_play_is_no_louder() {
     doc.edit(|t| t.enter(Loc { staff: second, ..loc(0, 1, Frac::ZERO) }, Dur::new(Base::Half), &["B4".parse().unwrap()]));
     assert_eq!(Performance::new(doc.score()).notes.iter().map(|n| n.key).collect::<Vec<_>>(), [72, 74, 71]);
 }
+
+#[test]
+fn measures_with_signs_play_what_was_before() {
+    let mut doc = blank(&["flute"], 4);
+    write(&mut doc, 0, &[("C5", "1/2"), ("E5", "1/2"), ("G5", "1/1")]);
+    doc.edit(|t| assert!(t.repeat_before(&[staff(0)], 2..4, 2)));
+    let p = Performance::new(doc.score());
+    assert_eq!(p.notes.iter().map(|n| n.key).collect::<Vec<_>>(), [72, 76, 79, 72, 76, 79]);
+    assert!(close(p.notes[3].start, 8.0));
+}

@@ -148,7 +148,7 @@ impl Pass<'_> {
 fn condense(score: &Score, staves: &[StaffId], condense: bool) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();
     let silent = |m: usize| {
-        staves.iter().map(|s| score.staff_measure(*s, m)).all(|m| m.is_silent() && m.directions.is_empty() && m.fermata.is_none()) && staves.iter().all(|s| score.cue_in(*s, m).is_none())
+        staves.iter().map(|s| score.staff_measure(*s, m)).all(|m| m.is_silent() && m.directions.is_empty() && m.fermata.is_none() && m.repeats.is_none()) && staves.iter().all(|s| score.cue_in(*s, m).is_none())
     };
     for m in 0..score.measures.len() {
         let alike = |m: usize| staves.iter().all(|s| score.is_there(*s, m) == score.is_there(*s, m - 1));
@@ -268,7 +268,7 @@ fn busy(score: &Score, staves: &[StaffId], ms: &Range<usize>, pins: &[Pin]) -> V
     let plays = |id: &StaffId| {
         let written = |m: usize| {
             let m = score.staff_measure(*id, m);
-            !m.is_silent() || !m.directions.is_empty()
+            !m.is_silent() || !m.directions.is_empty() || m.repeats.is_some()
         };
         ms.clone().any(written) || pins.iter().any(|p| p.is_in(*id, ms))
     };
@@ -437,6 +437,15 @@ impl Layout {
             while units.len() > 1 && warn.as_ref().is_some_and(|w| used + w.1 > room) {
                 used -= units.pop().map_or(0.0, |u| u.eng.width(1.0));
                 i -= 1;
+                warn = ahead(i);
+            }
+            // Measures that share a sign to repeat what was before stay together where they can.
+            let parts = |i: usize| runs.get(i).is_some_and(|r| self.staves.iter().any(|s| pass.score.parts_a_sign(*s, r.start)));
+            if parts(i) && units.last().and_then(turn).is_none()
+                && let Some(n) = (1..units.len().min(4)).find(|n| !parts(i - n))
+            {
+                units.truncate(units.len() - n);
+                i -= n;
                 warn = ahead(i);
             }
             let (mut warning, after) = warn.unwrap_or_default();

@@ -346,6 +346,8 @@ pub struct StaffEng {
     pub absent: bool,
     /// Silent: centre a whole rest.
     pub full_rest: bool,
+    /// There is a sign to play again what was before, in place of the rest.
+    pub again: bool,
     /// The rests to centre instead in a measure that is short, such as a pickup.
     pub short_rests: Vec<Dur>,
     /// The notes are a cue, and where that leaves room for the rest.
@@ -760,7 +762,8 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cu
     let both = sides.is_shared();
     out.full_rest = shown.is_empty() || out.cue;
     let info = &s.measures[m];
-    if out.full_rest && !out.cue && info.len() < info.time.len() {
+    out.again = out.full_rest && s.repeats(id, m).is_some();
+    if out.full_rest && !out.cue && !out.again && info.len() < info.time.len() {
         out.short_rests = decompose(s.late(m), info.len(), info.time, None);
     }
     if !out.full_rest {

@@ -170,6 +170,13 @@ impl Layout {
                     out.items[first..].iter_mut().for_each(|i| i.elem = Some(Elem::new(*loc, None)));
                 }
                 Sign::Rule => out.line(pt(m.x0, y), pt(m.x1, y), STEM),
+                Sign::Again(n, over) => {
+                    out.music(again(*n), m.x0, y, 1.0, None);
+                    if *n > 1 {
+                        let g = digits(*n, TIME_ZERO).next().unwrap_or(' ');
+                        out.music(g, (m.x0 + m.x1) / 2.0 - music_bounds(g).max.x / 2.0, y - over, 1.0, None);
+                    }
+                }
                 Sign::Stop(a) => out.music(articulation(*a, true), m.x0, y, 1.0, None),
                 Sign::Ornament(o) => ornament(o, m, y, out),
                 Sign::Octave { octaves, again, ends } => {
@@ -648,7 +655,7 @@ fn draw_staff(e: &StaffEng, unit: &Unit, (x0, x1): (f32, f32), y: f32, xs: &[f32
             dots.for_each(|dx| out.music(DOT, dx, y + ry.floor() - 0.5, 1.0, None));
             x += APART;
         }
-    } else if e.full_rest {
+    } else if e.full_rest && !e.again {
         let x = (x0 + eng.lead - 1.0 + x1) / 2.0 - 0.56;
         let (glyph, ry) = rest(Base::Whole, e.lines);
         let ry = e.rest_y.unwrap_or(ry);

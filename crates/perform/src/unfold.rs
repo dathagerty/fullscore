@@ -11,6 +11,7 @@ pub struct Unfolded {
 
 impl Unfolded {
     pub fn new(score: &Score) -> Unfolded {
+        let score = &*score.written_out();
         let order = score.playing_order();
         let mut measures: Vec<MeasureInfo> = Vec::with_capacity(order.len());
         let mut first: Vec<Option<usize>> = vec![None; score.measures.len()];

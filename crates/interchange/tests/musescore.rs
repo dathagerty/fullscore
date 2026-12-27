@@ -131,12 +131,22 @@ fn repeats_and_endings_are_read() {
 }
 
 #[test]
-fn signs_to_repeat_a_measure_are_written_out() {
+fn signs_to_repeat_a_measure_are_kept() {
     for (sign, place) in [("RepeatMeasure", ""), ("MeasureRepeat", "<measureRepeatCount>1</measureRepeatCount>")] {
         let again = format!("<Measure>{place}<voice><{sign}><subtype>1</subtype><durationType>measure</durationType></{sign}></voice></Measure>");
         let s = violin(&format!("<Measure><voice>{}{}</voice></Measure>{again}{again}", note("half", 60, 14, "", ""), note("half", 64, 18, "", "")));
-        assert_eq!((pitches(voice(&s, 0, 1)), pitches(voice(&s, 0, 2))), (vec![60, 64], vec![60, 64]), "{sign}");
+        let id = StaffId { part: 0, staff: 0 };
+        assert_eq!((0..3).map(|m| s.repeats(id, m)).collect::<Vec<_>>(), [None, Some(1), Some(1)], "{sign}");
+        let full = s.written_out();
+        assert_eq!((pitches(voice(&full, 0, 1)), pitches(voice(&full, 0, 2))), (vec![60, 64], vec![60, 64]), "{sign}");
     }
+    // One for two measures.
+    let again = |n: u8, sign: &str| format!("<Measure><measureRepeatCount>{n}</measureRepeatCount><voice>{sign}</voice></Measure>");
+    let sign = "<MeasureRepeat><subtype>2</subtype><durationType>measure</durationType></MeasureRepeat>";
+    let first: String = [60, 62].map(|p| format!("<Measure><voice>{}</voice></Measure>", note("whole", p, 14, "", ""))).concat();
+    let s = violin(&format!("{first}{}{}", again(1, sign), again(2, "<Rest><durationType>measure</durationType></Rest>")));
+    let id = StaffId { part: 0, staff: 0 };
+    assert_eq!((2..4).map(|m| s.repeats(id, m)).collect::<Vec<_>>(), [Some(2), Some(2)]);
 }
 
 #[test]

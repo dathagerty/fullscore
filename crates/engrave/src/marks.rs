@@ -38,6 +38,8 @@ pub enum Sign {
     Syllable(String, Loc, u8),
     /// The line after a word that is held.
     Rule,
+    /// To play again this many measures, and how far over the middle the number is, if it needs one.
+    Again(usize, f32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -114,6 +116,7 @@ impl Mark {
             Sign::Ornament(o) => self.y - o.reach().0,
             Sign::Stop(a) => self.y + music_bounds(smufl::articulation(a, true)).min.y,
             Sign::Rule => self.y,
+            Sign::Again(n, over) => self.y - if n > 1 { over + 1.0 } else { 1.2 },
             Sign::Chord(_) => self.y - 2.2,
             _ => self.y - 1.7,
         }
@@ -123,6 +126,7 @@ impl Mark {
             Sign::Octave { .. } | Sign::Pedal(..) => self.y + 0.1,
             Sign::Ornament(o) => self.y + o.reach().1,
             Sign::Stop(_) => self.y,
+            Sign::Again(..) => self.y + 1.2,
             _ => self.y + 0.6,
         }
     }
@@ -507,6 +511,7 @@ impl Line<'_> {
                 self.ornaments(row, (staff, voice), &xs, slurs, &mut ornaments);
             }
             self.octave_lines(row, &xs, &spans.shifts, slurs, &mut ornaments);
+            self.agains(row, &mut ornaments);
             self.pauses(row, &xs, slurs, &mut ornaments);
             let around = Around { slurs, ornaments: &ornaments };
             let sung = spans.sung.contains(&self.staves[row]);
@@ -818,6 +823,23 @@ impl Line<'_> {
         }
         m.y = if under { floor + gap + (m.y - m.top()) } else { roof - gap - m.bottom() };
         m
+    }
+
+    /// Signs to play again what was before.
+    fn agains(&self, row: usize, out: &mut Vec<Mark>) {
+        for (u, unit) in self.units.iter().enumerate().filter(|(_, unit)| unit.eng.staves[row].again) {
+            let Some((n, place)) = self.score.again(self.staves[row], unit.measure) else { continue };
+            let middle = match place {
+                Again::Middle => (self.x[u] + unit.eng.lead - 1.0 + self.x[u + 1]) / 2.0,
+                Again::End => self.x[u + 1] - smufl::THIN_BAR / 2.0,
+            };
+            let width = music_bounds(smufl::again(n)).max.x;
+            let (top, bottom) = smufl::barline(self.score.parts[self.staves[row].part].at(unit.measure).lines);
+            let (across, y) = ((middle - width / 2.0, middle + width / 2.0), (top + bottom) / 2.0);
+            let clear = if row == 0 && self.numbered { self.over_numbers((u, (u + 1).min(self.units.len() - 1)), across) } else { f32::MAX };
+            let over = y - (y - 3.6).min(clear - 1.2);
+            out.push(Mark { row, x0: across.0, x1: across.1, y, sign: Sign::Again(n, over), id: None });
+        }
     }
 
     /// Fermatas over barlines and over the rests of silent measures.

@@ -19,6 +19,7 @@ pub enum Op {
     /// Which staff is shown as a cue.
     Cue { staff: StaffId, measure: usize, cue: Option<StaffId> },
     Fermata { staff: StaffId, measure: usize, fermata: Option<Articulation> },
+    Repeats { staff: StaffId, measure: usize, repeats: Option<u8> },
     Shares { part: usize, shares: Option<u32> },
     /// The room above a staff everywhere, or on the line of a measure.
     Room { staff: StaffId, measure: Option<usize>, room: Room },
@@ -285,6 +286,15 @@ impl Tx<'_> {
                 let fermata = std::mem::replace(slot, fermata);
                 self.touch(measure..measure + 1);
                 Op::Fermata { staff, measure, fermata }
+            }
+            Op::Repeats { staff, measure, repeats } => {
+                let slot = &mut self.staff_measure(staff, measure).repeats;
+                if *slot == repeats {
+                    return;
+                }
+                let repeats = std::mem::replace(slot, repeats);
+                self.touch(measure..measure + 1);
+                Op::Repeats { staff, measure, repeats }
             }
             Op::Pages { part, pages } => {
                 let slot = &mut self.score.parts[part].pages;

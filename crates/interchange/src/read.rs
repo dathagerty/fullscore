@@ -363,6 +363,7 @@ impl<'a> Reader<'a> {
         for i in 0..self.parts.len() {
             self.part(i, &mut score)?;
             self.signs.end_part(&mut score);
+            self.repeats(i, &mut score);
         }
         self.end_paces(&mut score);
         let cues = std::mem::take(&mut self.cues);
@@ -544,6 +545,39 @@ impl<'a> Reader<'a> {
         let mut now = first.clone();
         out.retain(|c| std::mem::replace(&mut now, c.instrument.clone()) != c.instrument);
         (first, out)
+    }
+
+    /// Puts signs for measures that are to be played again, where the notes are the same.
+    fn repeats(&mut self, part: usize, score: &mut Score) {
+        for staff in 0..score.parts[part].staves.len() {
+            let id = StaffId { part, staff };
+            let mut now: Option<u8> = None;
+            for m in 0..score.measures.len() {
+                let here = self.parts[part].get(m).into_iter().flat_map(|n| all(*n, "attributes")).flat_map(|a| all(a, "measure-style"));
+                for style in here.filter(|s| s.attribute("number").is_none_or(|n| n.parse() == Ok(staff + 1))) {
+                    if let Some(sign) = child(style, "measure-repeat") {
+                        let n = || sign.text().and_then(|t| t.trim().parse().ok()).unwrap_or(1);
+                        now = (sign.attribute("type") != Some("stop")).then(n);
+                    }
+                }
+                let Some(n) = now else { continue };
+                let old = score.staff_measure(id, m).clone();
+                let tied = m > 0 && score.staff_measure(id, m - 1).voices.iter().any(|v| v.last().is_some_and(|e| e.notes.iter().any(|n| n.tie)));
+                let sung = old.voices.iter().flatten().any(|e| !e.lyrics.is_empty());
+                let new = &mut score.parts[part].staves[staff].measures[m];
+                new.silence();
+                new.repeats = Some(n).filter(|n| REPEATED.contains(n));
+                let mut from = m;
+                while let Some(n) = score.repeats(id, from) {
+                    from -= n;
+                }
+                let same = from < m && (old.is_silent() || score.staff_measure(id, from).sounds_like(&old));
+                if !same || tied || sung {
+                    score.parts[part].staves[staff].measures[m] = old;
+                    self.lose("signs to repeat measures, where the notes are written instead");
+                }
+            }
+        }
     }
 
     /// If a part's staves after the first come and go, as when a section is divided: where each of them

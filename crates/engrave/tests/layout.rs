@@ -1856,3 +1856,23 @@ fn a_part_shows_where_it_divides_although_nobody_plays() {
     let (a, b) = (layout.measure_rect(second, 8).unwrap(), layout.measure_rect(StaffId { staff: 0, ..second }, 7).unwrap());
     assert!(a.min.x >= b.max.x - 0.1, "not part of the rest before it");
 }
+
+#[test]
+fn a_sign_for_two_measures_is_on_the_barline_and_they_stay_on_one_line() {
+    let id = StaffId { part: 0, staff: 0 };
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 40, TimeSig::new(4, 4), Key::new(0)));
+    doc.edit(|t| {
+        t.enter(Loc { staff: id, measure: 0, voice: 0, at: Frac::ZERO }, Dur::new(Base::Whole), &["C5".parse().unwrap()]);
+        assert!(t.repeat_before(&[id], 2..40, 2));
+    });
+    for width in [60.0, 70.0, 83.0, 91.0] {
+        let layout = Engraver::default().layout(&doc, &View::full(doc.score(), false), Flow::Pages { width, height: 200.0, margin: 5.0 });
+        let rect = |m| layout.measure_rect(id, m).unwrap();
+        // The second of a pair begins where the first ends.
+        assert!((2..40).step_by(2).all(|m| (rect(m).max.x - rect(m + 1).min.x).abs() < 0.1 && rect(m).min.y == rect(m + 1).min.y), "{width}");
+        let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+        let signs: Vec<f32> = scene.items.iter().filter(|i| matches!(i.shape, Shape::Glyph { ch: '\u{E501}', .. })).map(|i| (bounds(i).min.x + bounds(i).max.x) / 2.0).collect();
+        assert_eq!(signs.len(), 19);
+        assert!(signs.iter().zip((2..40).step_by(2)).all(|(x, m)| (x - rect(m).max.x).abs() < 0.3), "{width}");
+    }
+}

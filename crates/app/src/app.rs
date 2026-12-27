@@ -1673,6 +1673,20 @@ impl App {
             self.ed.unite();
             ui.close();
         }
+        for (n, name, tip) in [
+            (1, "Repeat the measure before", "A sign to play again what was in the measure before"),
+            (2, "Repeat the two before", "A sign over the barline, to play again what was in the two before"),
+            (4, "Repeat the four before", "A sign over the barline, to play again what was in the four before"),
+        ] {
+            if self.ed.can_repeat(n.into()) && ui.button(name).on_hover_text(tip).clicked() {
+                self.ed.repeat_before(n);
+                ui.close();
+            }
+        }
+        if self.ed.has_repeats() && ui.button("Write out what is repeated").on_hover_text("Notes in place of the signs").clicked() {
+            self.ed.write_out();
+            ui.close();
+        }
         if ui.button("Change instrument…").on_hover_text("As when a flute player takes up the piccolo").clicked() {
             self.dialog = Dialog::Takes(Takes::new(staff.part, from));
         }

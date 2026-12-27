@@ -10,8 +10,9 @@ const FORMAT: &str = "fullscore";
 /// 7 added clef changes inside a measure; 8 added lyrics, and notes
 /// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`, `pages`, `turn` and octave lines; 14 added pedals and cues; 15 added marks for the upper voices alone; 16 added marks moved by hand, and how times are written and divided; 17 added reminder accidentals and slurs between voices; 18 added stems, beams and slurs set by hand; 19 added slurs pulled into shape, marks above the staves moved by hand, and room between staves; 20 added fingerings and strings; 21 added notes written on another staff, and marks on grace notes; 22 added fermatas over barlines; 23 added fermatas over the rests of silent measures; 24 added whom parts share a staff with; 25 added
 /// heads to notes; 26 added words to hairpins; 27 added
-/// staves for divided parts, and ties and ornaments of grace notes.
-const VERSION: u32 = 27;
+/// staves for divided parts, and ties and ornaments of grace notes; 28 added
+/// signs to repeat measures.
+const VERSION: u32 = 28;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -168,6 +169,9 @@ impl Score {
                 }
                 if s.measures.iter().any(|m| m.fermata.is_some_and(|f| !f.is_fermata())) {
                     return Err(format!("{name}: an impossible fermata over a rest"));
+                }
+                if s.measures.iter().any(|m| m.repeats.is_some_and(|n| !REPEATED.contains(&n))) {
+                    return Err(format!("{name}: a sign to repeat an impossible number of measures"));
                 }
                 if !s.room.is_near() || s.measures.iter().any(|m| !m.room.is_near()) {
                     return Err(format!("{name}: a staff too far away"));

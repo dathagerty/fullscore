@@ -27,7 +27,7 @@ impl Score {
     /// it is from rests.
     pub fn cue_in(&self, staff: StaffId, measure: usize) -> Option<Cue> {
         let here = self.staff_measure(staff, measure);
-        let from = here.cue.filter(|_| here.is_silent())?;
+        let from = here.cue.filter(|_| here.is_silent() && self.repeats(staff, measure).is_none())?;
         let sounds = |v: &Vec<Event>| v.iter().any(|e| !e.is_rest());
         let voice = self.staff_measure(from, measure).voices.iter().position(sounds)?;
         let (player, reader) = (self.parts[from.part].at(measure), self.parts[staff.part].at(measure));

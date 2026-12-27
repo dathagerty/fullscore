@@ -504,13 +504,13 @@ impl<'a> Reader<'a> {
     }
 
     /// What a voice has in a measure, and the measure it is written in, which for a sign to repeat
-    /// what was before is an earlier one.
-    fn source<'b>(&self, staff: &Staff<'b>, m: usize, v: usize) -> (Vec<Node<'b, 'b>>, bool) {
+    /// what was before is an earlier one: this many before, or before that if there is a sign there too.
+    fn source<'b>(&self, staff: &Staff<'b>, m: usize, v: usize) -> (Vec<Node<'b, 'b>>, Option<usize>) {
         let voice = |m: usize| all(staff.measures[m], "voice").nth(v).into_iter().flat_map(|v| v.children()).filter(Node::is_element).collect::<Vec<_>>();
         let is = |n: &Node| n.has_tag_name("RepeatMeasure") || n.has_tag_name("MeasureRepeat");
         let sign = |m: usize| all(staff.measures[m], "voice").flat_map(|v| v.children()).find(is);
         let mut from = m;
-        let mut again = false;
+        let mut again = None;
         while from > 0 {
             // Of two or four measures, each says which of them it is.
             let place = number(staff.measures[from], "measureRepeatCount").map(|c| c as usize).filter(|c| (1..=4).contains(c));
@@ -519,13 +519,13 @@ impl<'a> Reader<'a> {
             let Some(sign) = (first..last).find_map(sign) else { break };
             let far = number(sign, "subtype").map_or(1, |n| n as usize).clamp(1, 4);
             from = from.saturating_sub(far);
-            again = true;
+            again.get_or_insert(far);
             if place.is_none() && far > 1 {
                 break;
             }
         }
         let mut list = voice(from);
-        if again {
+        if again.is_some() {
             // Only the notes, and not what else happens in both measures.
             list.retain(|n| ["Chord", "Rest", "Tuplet", "endTuplet", "location"].contains(&n.tag_name().name()));
             list.extend(voice(m).into_iter().filter(|n| !["Chord", "Rest", "Tuplet", "endTuplet", "location"].contains(&n.tag_name().name()) && !is(n)));
@@ -1020,6 +1020,14 @@ impl<'a> Reader<'a> {
         {
             let t = i.transposition;
             let _ = write!(x, "<transpose><diatonic>{}</diatonic><chromatic>{}</chromatic></transpose>", t.diatonic, t.chromatic);
+        }
+        for (s, staff) in player.staves.iter().enumerate() {
+            let sign = |m: usize| self.source(staff, m, 0).1;
+            let now = sign(m);
+            if now != m.checked_sub(1).and_then(sign) {
+                let what = now.map_or("<measure-repeat type=\"stop\"/>".into(), |n| format!("<measure-repeat type=\"start\">{n}</measure-repeat>"));
+                let _ = write!(x, "<measure-style number=\"{}\">{what}</measure-style>", s + 1);
+            }
         }
         if !x.is_empty() {
             let _ = writeln!(out, "<attributes>{x}</attributes>");
