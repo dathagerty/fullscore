@@ -11,6 +11,7 @@
 //! All mutation goes through [`Document::edit`], which records inverse operations for undo and
 //! bumps a revision per touched measure so that layout can be incremental.
 
+mod arrange;
 mod beams;
 mod chord;
 mod condense;

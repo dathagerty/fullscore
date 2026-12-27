@@ -951,6 +951,10 @@ impl App {
             if tool(ui, "Paste", false, (any || self.ed.writing) && self.ed.can_paste()).clicked() {
                 self.ed.paste();
             }
+            let tip = "Paste measures with a share for each staff selected: chords go to several players, highest first, and several lines onto fewer staves";
+            if tool(ui, "Share out", false, self.ed.can_share_out()).on_hover_text(tip).clicked() {
+                self.ed.share_out();
+            }
             if tool(ui, "Repeat", false, any).on_hover_text("Write what is selected again, right after it (R)").clicked() {
                 self.ed.repeat();
             }

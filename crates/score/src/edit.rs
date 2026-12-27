@@ -7,8 +7,16 @@ use crate::*;
 /// Copied measures: by staff, then measure, holding sounding pitches.
 #[derive(Clone, Debug)]
 pub struct Clip {
-    staves: Vec<Vec<StaffMeasure>>,
-    lengths: Vec<Frac>,
+    pub(crate) staves: Vec<Vec<StaffMeasure>>,
+    pub(crate) bars: Vec<Bar>,
+}
+
+/// What has to be known of a measure to write in it.
+#[derive(Clone, Debug)]
+pub(crate) struct Bar {
+    pub len: Frac,
+    pub late: Frac,
+    pub time: TimeSig,
 }
 
 impl Clip {
@@ -16,7 +24,7 @@ impl Clip {
         self.staves.len()
     }
     pub fn measures(&self) -> usize {
-        self.lengths.len()
+        self.bars.len()
     }
 }
 
@@ -28,7 +36,7 @@ impl Score {
                 .iter()
                 .map(|s| measures.clone().map(|m| self.staff_measure(*s, m).clone()).collect())
                 .collect(),
-            lengths: measures.map(|m| self.measures[m].len()).collect(),
+            bars: measures.map(|m| Bar { len: self.measures[m].len(), late: self.late(m), time: self.measures[m].time }).collect(),
         }
     }
 }
@@ -916,7 +924,7 @@ impl Tx<'_> {
         for (id, src) in ids.into_iter().zip(&clip.staves) {
             for (i, m) in src.iter().enumerate() {
                 let at = measure + i;
-                if self.score.measures.get(at).is_some_and(|info| info.len() == clip.lengths[i]) {
+                if self.score.measures.get(at).is_some_and(|info| info.len() == clip.bars[i].len) {
                     for (voice, events) in m.voices.iter().enumerate() {
                         self.apply(Op::Voice { staff: id, measure: at, voice, events: events.clone() });
                     }

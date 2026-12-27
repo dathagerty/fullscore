@@ -67,6 +67,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Cues in parts: small notes that show a resting player what another plays. They follow the score, so they cannot go stale either. In MusicXML they are hidden notes in the score, and find their way back.
 - Line and page breaks where you want them, with paper and staff size, separately for the score and each part.
 - Copying of notes from any beat to any other, of single marks, and of whole measures. A line can be pasted onto several staves at once.
+- *Share out* for orchestrating: chords copied from a sketch go to several players, a note each, and copied lines go onto fewer staves, as chords where they move together and as two voices where they don't.
 - Undo for everything. Scores are saved by themselves and stay in the app, under *My scores*.
 
 ## What doesn't, yet

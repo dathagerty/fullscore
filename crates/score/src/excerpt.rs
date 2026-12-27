@@ -22,7 +22,7 @@ impl Excerpt {
 }
 
 /// Keeps only slurs with both ends, and nothing that leads on from the last.
-fn enclose(events: &mut [Event]) {
+pub(crate) fn enclose(events: &mut [Event]) {
     for phrase in [false, true] {
         let mut open: Option<usize> = None;
         for i in 0..events.len() {

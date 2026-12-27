@@ -2040,6 +2040,36 @@ impl Editor {
         }
     }
 
+    /// Whether whole measures were copied, and there are staves selected to share them out among.
+    pub fn can_share_out(&self) -> bool {
+        matches!((&self.clip, &self.selection), (Some(Copied::Measures(_)), Selection::Measures { .. }))
+    }
+
+    /// Pastes with a share for each staff selected: chords go to several players, and several lines
+    /// onto fewer staves.
+    pub fn share_out(&mut self) {
+        let (Some(Copied::Measures(clip)), Some((staves, measures))) = (self.clip.clone(), self.block()) else { return };
+        let (Some(first), Some(last)) = (staves.first().copied(), staves.last().copied()) else { return };
+        if staves.iter().any(|s| self.score().parts[s.part].at(measures.start).is_kit()) {
+            self.notice = Some("Nothing pasted: percussion without pitch can't have a share.".into());
+            return;
+        }
+        let (shares, lost) = clip.arranged(staves.len());
+        let done = self.doc.attempt(|t| {
+            let written: usize = staves.iter().zip(&shares).map(|(s, c)| t.paste(c, *s, measures.start)).sum();
+            (written > 0).then_some(())
+        });
+        self.notice = match done {
+            None => Some("Nothing pasted: those measures have a different length.".into()),
+            Some(()) if lost > 0 => Some("Some lines were left out, as a staff has no more than four voices.".into()),
+            Some(()) => None,
+        };
+        if done.is_some() {
+            self.selection = Selection::Measures { from: (first, measures.start), to: (last, measures.start + clip.measures() - 1) };
+        }
+        self.repair();
+    }
+
     /// Writes what is selected once more, right after itself.
     pub fn repeat(&mut self) {
         let Some((clip, _, end)) = self.taken() else { return };
@@ -2969,6 +2999,28 @@ mod tests {
         e.delete();
         let ev = e.score().event(at).unwrap();
         assert!(ev.dynamic.is_none() && !ev.is_rest() && e.selection == Selection::None);
+    }
+
+    #[test]
+    fn chords_are_shared_out_among_the_staves_selected() {
+        let mut e = Editor::new(Score::new("", vec![instrument("violin").unwrap(); 3], 2, TimeSig::new(4, 4), Key::new(0)));
+        let chord: Vec<Pitch> = ["C4", "E4", "G4"].iter().map(|p| p.parse().unwrap()).collect();
+        e.doc.edit(|t| t.enter(Loc { staff: staff(0), measure: 0, voice: 0, at: Frac::ZERO }, Dur::new(Base::Whole), &chord));
+        assert!(!e.can_share_out());
+        e.selection = Selection::Measures { from: (staff(0), 0), to: (staff(0), 0) };
+        e.copy();
+        e.selection = Selection::Measures { from: (staff(0), 1), to: (staff(2), 1) };
+        assert!(e.can_share_out());
+        e.share_out();
+        assert_eq!([0, 1, 2].map(|p| pitches(&e, p, 1)), [["G4"], ["E4"], ["C4"]]);
+        assert_eq!(e.selection, Selection::Measures { from: (staff(0), 1), to: (staff(2), 1) });
+        // And together again on one.
+        e.copy();
+        e.selection = Selection::Measures { from: (staff(1), 0), to: (staff(1), 0) };
+        e.share_out();
+        assert_eq!(pitches(&e, 1, 0), ["C4+E4+G4"]);
+        e.doc.undo();
+        assert_ne!(pitches(&e, 1, 0), ["C4+E4+G4"]);
     }
 
     #[test]
