@@ -55,6 +55,8 @@ perl -e 'alarm shift; exec @ARGV' 1000 xcodebuild test-without-building -project
   tee "screens/$kind-touch.log" | grep -v 'Checking\|\[MT\]\|Capturing' | cut -c1-300 | head -3000
 passed=${PIPESTATUS[0]}
 grep "error: -\[" "screens/$kind-touch.log" | sed "s/^/::warning::/"
+# What was on the screen, in a small picture anyone can take from the log.
+[ $passed -eq 0 ] || grep -a "^SCREEN" "screens/$kind-touch.log" | tail -1
 data=$(xcrun simctl get_app_container "$device" $app data)
 ls -l "$data/Documents"
 grep -q '"format":"fullscore"' "$data/Documents/"*.fullscore || fail "It didn't keep the score"
