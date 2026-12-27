@@ -108,7 +108,7 @@ fn lines_reach_as_far_as_they_did() {
     // Their pitches are without the octave.
     assert_eq!((0..3).map(|m| pitches(voice(&s, 0, m))[0]).collect::<Vec<_>>(), [84, 72, 72]);
     let kinds: Vec<_> = s.parts[0].staves[0].measures[0].directions.iter().map(|d| &d.kind).collect();
-    assert!(kinds.iter().any(|k| matches!(k, DirectionKind::Hairpin { shape: Hairpin::Crescendo, len } if *len == Frac::new(2, 1))), "{kinds:?}");
+    assert!(kinds.iter().any(|k| matches!(k, DirectionKind::Hairpin { shape: Hairpin::Crescendo, len, .. } if *len == Frac::new(2, 1))), "{kinds:?}");
 }
 
 #[test]

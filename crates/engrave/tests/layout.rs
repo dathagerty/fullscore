@@ -55,7 +55,7 @@ fn incremental_layout_matches_layout_from_scratch() {
         Box::new(|t| { t.enter(at(1), Dur::new(Base::Whole), &["C5".parse().unwrap()]); }),
         Box::new(|t| t.set_clef(VIOLIN, 3, Some(Clef::Bass))),
         Box::new(|t| t.set_key(2, Key::new(-5))),
-        Box::new(|t| t.add_direction(VIOLIN, 1, Direction::new(Frac::new(1, 4), DirectionKind::Hairpin { shape: Hairpin::Diminuendo, len: Frac::new(9, 4) }))),
+        Box::new(|t| t.add_direction(VIOLIN, 1, Direction::new(Frac::new(1, 4), DirectionKind::Hairpin { words: None, shape: Hairpin::Diminuendo, len: Frac::new(9, 4) }))),
         Box::new(|t| t.insert_measures(4, 2)),
         Box::new(|t| t.remove_measures(2..5)),
         Box::new(|t| { t.set_time(0, TimeSig::new(3, 4)); }),
@@ -251,7 +251,7 @@ fn a_hairpin_stops_short_of_dynamics_and_goes_on_over_a_system_break() {
             t.set_dynamic(l, Some(d));
         }
         // Begins on the p and ends at the barline, which is where the f begins.
-        t.add_direction(v, 0, Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::ONE }));
+        t.add_direction(v, 0, Direction::new(Frac::ZERO, DirectionKind::Hairpin { words: None, shape: Hairpin::Crescendo, len: Frac::ONE }));
     });
     let place = |doc: &Document, flow| {
         let scene = Engraver::default().layout(doc, &full(doc), flow).draw(doc.score(), Rect::EVERYTHING);
@@ -264,7 +264,7 @@ fn a_hairpin_stops_short_of_dynamics_and_goes_on_over_a_system_break() {
     assert!(lines.iter().all(|l| l.min.x > p.max.x && l.max.x < f.min.x && l.max.x > f.min.x - 2.0));
 
     doc.edit(|t| {
-        let kind = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(3, 2) };
+        let kind = DirectionKind::Hairpin { words: None, shape: Hairpin::Crescendo, len: Frac::new(3, 2) };
         t.add_direction(v, 0, Direction::new(Frac::ZERO, kind));
     });
     let (_, lines, _) = place(&doc, Flow::Wrapped { width: 24.0 });
@@ -338,7 +338,7 @@ fn long_words_do_not_squash_a_short_hairpin() {
         }
         let at = Frac::ZERO;
         t.add_direction(v, 0, Direction::new(at, DirectionKind::Expression("molto cantando".into())));
-        t.add_direction(v, 0, Direction::new(at, DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2) }));
+        t.add_direction(v, 0, Direction::new(at, DirectionKind::Hairpin { words: None, shape: Hairpin::Crescendo, len: Frac::new(1, 2) }));
     });
     let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
     let rect = |index| layout.mark_rect(DirectionId { staff: v, measure: 0, index }).unwrap();
@@ -663,7 +663,7 @@ fn pages_leave_out_who_rests_for_a_whole_system_after_the_first() {
 fn words_and_hairpins_keep_an_empty_staff() {
     let mut doc = sparse();
     let all = doc.score().staff_ids().collect::<Vec<_>>();
-    let hairpin = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(30, 1) };
+    let hairpin = DirectionKind::Hairpin { words: None, shape: Hairpin::Crescendo, len: Frac::new(30, 1) };
     doc.edit(|t| {
         t.set_style(Style { hide_empty: true, ..Style::default() });
         t.enter(Loc { staff: all[4], measure: 40, voice: 0, at: Frac::ZERO }, Dur::new(Base::Quarter), &["A2".parse().unwrap()]);
@@ -1317,7 +1317,7 @@ fn marks_for_the_upper_voice_stand_over_the_staff() {
         t.set_dynamic(at(0, 0), Some(Dynamic::P));
         t.set_dynamic(at(1, 0), Some(Dynamic::F));
         for (shape, above) in [(Hairpin::Crescendo, true), (Hairpin::Diminuendo, false)] {
-            t.add_direction(id, 0, Direction { above, ..Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape, len: Frac::new(3, 4) }) });
+            t.add_direction(id, 0, Direction { above, ..Direction::new(Frac::ZERO, DirectionKind::Hairpin { words: None, shape, len: Frac::new(3, 4) }) });
         }
     });
     let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
@@ -1764,4 +1764,25 @@ fn a_harmonic_has_a_hollow_diamond_over_its_note() {
     let (note, diamond) = (find('\u{E0A2}').unwrap(), find('\u{E0D8}').unwrap());
     assert!(diamond.x > note.x + 0.1 && diamond.y < note.y, "{note:?} {diamond:?}");
     assert!(find('\u{E0D9}').is_some(), "hollow, though a quarter");
+}
+
+#[test]
+fn a_cresc_with_dashes_is_said_again_on_the_next_system() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 40, TimeSig::new(4, 4), Key::new(0)));
+    let id = StaffId { part: 0, staff: 0 };
+    doc.edit(|t| {
+        for measure in 0..40 {
+            for n in 0..4 {
+                t.enter(Loc { staff: id, measure, voice: 0, at: Frac::new(n, 4) }, Dur::new(Base::Quarter), &["C5".parse().unwrap()]);
+            }
+        }
+        t.add_direction(id, 0, Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(30, 1), words: Some("cresc.".into()) }));
+    });
+    let layout = Engraver::default().layout(&doc, &full(&doc), Flow::Wrapped { width: 100.0 });
+    let scene = layout.draw(doc.score(), Rect::EVERYTHING);
+    let marked: Vec<_> = scene.items.iter().filter(|i| matches!(i.mark, Some(MarkId::Direction(_)))).collect();
+    let said: String = marked.iter().filter_map(|i| if let Shape::Glyph { ch, .. } = i.shape { Some(ch) } else { None }).collect();
+    let again = said.strip_prefix("cresc.").unwrap();
+    assert!(again.len() > 8 && again.replace("(cresc.)", "").is_empty(), "{said}");
+    assert!(marked.len() > said.len() + said.len() / 2, "dashes between");
 }

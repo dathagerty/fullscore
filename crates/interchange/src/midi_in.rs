@@ -262,7 +262,7 @@ fn shade(doc: &mut Document, part: usize, loud: &[(f64, f32)]) {
             {
                 let len = x.score().between((from.measure, from.at), (loc.measure, loc.at));
                 if len > Frac::ZERO {
-                    x.add_direction(top, from.measure, Direction::new(from.at, DirectionKind::Hairpin { shape, len }));
+                    x.add_direction(top, from.measure, Direction::new(from.at, DirectionKind::Hairpin { words: None, shape, len }));
                 }
             }
             // Between the staves, whichever hand plays.

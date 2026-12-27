@@ -24,6 +24,8 @@ pub enum Sign {
     Chord(String),
     /// Half the opening at the left and right ends.
     Hairpin(f32, f32),
+    /// Words that say the same, with dashes after them.
+    Gradual(String),
     /// How many octaves higher to play, whether that was said on the line before, and whether it
     /// ends here.
     Octave { octaves: i8, again: bool, ends: bool },
@@ -297,6 +299,7 @@ pub struct Pin {
     from: (usize, Frac),
     to: (usize, Frac),
     shape: Hairpin,
+    words: Option<String>,
     above: bool,
     id: DirectionId,
 }
@@ -313,10 +316,10 @@ fn hairpins(score: &Score, staves: &[StaffId]) -> Vec<Pin> {
     for &staff in staves {
         for measure in 0..score.measures.len() {
             for (index, d) in score.staff_measure(staff, measure).directions.iter().enumerate() {
-                if let DirectionKind::Hairpin { shape, len } = d.kind {
+                if let DirectionKind::Hairpin { shape, len, words } = &d.kind {
                     let from = (measure, d.at);
                     let id = DirectionId { staff, measure, index };
-                    out.push(Pin { from, to: score.later(from, len), shape, above: d.above, id });
+                    out.push(Pin { from, to: score.later(from, *len), shape: *shape, words: words.clone(), above: d.above, id });
                 }
             }
         }
@@ -1185,14 +1188,22 @@ impl Line<'_> {
                 Hairpin::Crescendo => Sign::Hairpin(narrow, wide),
                 Hairpin::Diminuendo => Sign::Hairpin(if starts { OPENING } else { OPENING * 0.75 }, if ends { 0.0 } else { OPENING * 0.4 }),
             };
-            items.push(Mark { row, x0, x1: x1.max(x0 + 1.2), y: 0.0, sign, id: Some(p.id.into()) });
+            let (sign, least) = match &p.words {
+                None => (sign, 1.2),
+                Some(w) => {
+                    let w = if starts { w.clone() } else { format!("({w})") };
+                    let width = text_width(Face::Italic, &w, WORDS);
+                    (Sign::Gradual(w), width)
+                }
+            };
+            items.push(Mark { row, x0, x1: x1.max(x0 + least), y: 0.0, sign, id: Some(p.id.into()) });
         }
         items.extend(points.into_iter().map(|p| p.1));
 
         // Dynamics choose their line first, then hairpins, then words.
         let rank = |m: &Mark| match m.sign {
             Sign::Dynamic(_) => 0,
-            Sign::Hairpin(..) => 1,
+            Sign::Hairpin(..) | Sign::Gradual(_) => 1,
             _ => 2,
         };
         items.sort_by(|a, b| a.x0.total_cmp(&b.x0));

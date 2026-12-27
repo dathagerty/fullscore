@@ -138,6 +138,7 @@ fn staff_marks(s: &Score, id: StaffId, m: usize, lines: &[Hair]) -> Vec<(Frac, &
         out.push(match h.kind {
             DirectionKind::Octave { octaves, .. } => (h.to.1, side(octaves), format!("<octave-shift type=\"stop\" size=\"{}\" number=\"{number}\"/>", size(octaves))),
             DirectionKind::Pedal { .. } => (h.to.1, "below", "<pedal type=\"stop\" line=\"yes\" sign=\"yes\"/>".into()),
+            DirectionKind::Hairpin { words: Some(_), .. } => (h.to.1, place(h.above), format!("<dashes type=\"stop\" number=\"{}\"/>", wedge(h.above))),
             _ => (h.to.1, place(h.above), format!("<wedge type=\"stop\" number=\"{}\"/>", wedge(h.above))),
         });
     }
@@ -149,6 +150,10 @@ fn staff_marks(s: &Score, id: StaffId, m: usize, lines: &[Hair]) -> Vec<(Frac, &
                 (h.from.1, side(octaves), format!("<octave-shift type=\"{way}\" size=\"{}\" number=\"{number}\"/>", size(octaves)))
             }
             DirectionKind::Pedal { .. } => (h.from.1, "below", "<pedal type=\"start\" line=\"yes\" sign=\"yes\"/>".into()),
+            DirectionKind::Hairpin { words: Some(ref w), .. } => {
+                let dashes = format!("<dashes type=\"start\" number=\"{}\"/>", wedge(h.above));
+                (h.from.1, place(h.above), format!("<words font-style=\"italic\">{}</words></direction-type><direction-type>{dashes}", escape(w)))
+            }
             DirectionKind::Hairpin { shape: Hairpin::Crescendo, .. } => (h.from.1, place(h.above), format!("<wedge type=\"crescendo\" number=\"{}\"/>", wedge(h.above))),
             _ => (h.from.1, place(h.above), format!("<wedge type=\"diminuendo\" number=\"{}\"/>", wedge(h.above))),
         });

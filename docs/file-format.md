@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 25,
+  "version": 26,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -50,7 +50,7 @@ notes, `leaps` to events, the last seven `artics`, and `remind` to `style`.
 Version 18 added `set` to events and `way` to `leaps`. Version 19 added `slur_bend` and `phrase_bend` to `set`, `bend` to `leaps`, `moved` to `measures`,
 and `room` to staves and their measures. Version 20 added `finger` and `string` to notes. Version 21 added `cross` to `set`, and
 `artics` and whole notes to grace notes. Version 22 added `fermata` to measures.
-Version 23 added `fermata` to a staff's measures. Version 24 added `shares` to a part. Version 25 added `head` to notes, and the head `slash`. Older files are valid version 25 files.
+Version 23 added `fermata` to a staff's measures. Version 24 added `shares` to a part. Version 25 added `head` to notes, and the head `slash`. Version 26 added `words` to hairpins. Older files are valid version 26 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -213,7 +213,7 @@ fraction of a whole note. Each has one of:
 | `technique` | A playing instruction such as `"pizz."` or `"a2"`, written upright above the staff. |
 | `chord` | A chord symbol such as `"F#m7/C#"`: the root, what is written after it, and after a stroke the bass. Like notes, it is kept as it sounds. |
 | `expression` | Words such as `"dolce"`, written in italics below the staff. |
-| `hairpin` | `shape` is `crescendo` or `diminuendo`; `len` is how long it lasts, as a fraction of a whole note, and may cross into later measures. |
+| `hairpin` | `shape` is `crescendo` or `diminuendo`; `len` is how long it lasts, as a fraction of a whole note, and may cross into later measures. With `words`, such as `"cresc."`, those are written instead of the wedge, with dashes after them. |
 | `above` | Beside `dynamic`, `expression` or `hairpin`, when true: it is written over the staff and is only for the upper voices, the first and third. Others are for every voice, but where an upper one has its own. |
 | `moved` | Beside any of these: how far it was moved by hand from where a program would place it. `score` and `part` are each two whole numbers, tenths of a staff space to the right and up, from -500 to 500. The first is for the full score and the second for the part by itself. |
 | `octave` | An octave line: `octaves` is how many octaves higher than written its notes sound, one of 1 (8va), -1 (8vb), 2 (15ma) and -2 (15mb); `len` is how long it lasts, as for a hairpin. It covers the notes that start in that time. Their pitches are as they sound, as always. |

@@ -109,7 +109,7 @@ impl Marks {
             for d in here.directions.iter().filter(|d| upper || !d.above) {
                 let at = (start + d.at).to_f64();
                 match &d.kind {
-                    DirectionKind::Hairpin { shape, len } => {
+                    DirectionKind::Hairpin { shape, len, .. } => {
                         let side = if d.above { &mut over } else { &mut under };
                         side.push((at, at + len.to_f64(), *shape == Hairpin::Crescendo));
                     }
@@ -119,7 +119,7 @@ impl Marks {
                     }
                     DirectionKind::Chord(_) | DirectionKind::Octave { .. } | DirectionKind::Pedal { .. } => {}
                     DirectionKind::Expression(t) | DirectionKind::Technique(t) => {
-                        words.extend(gradual(t).map(|louder| (at, louder)));
+                        words.extend(Hairpin::said(t).map(|way| (at, way == Hairpin::Crescendo)));
                     }
                 }
             }
@@ -200,19 +200,4 @@ fn before(points: &[(f64, f32)], seconds: f64) -> f32 {
     let Some(&(t0, v0)) = i.checked_sub(1).and_then(|i| points.get(i)) else { return USUAL };
     let Some(&(t1, v1)) = points.get(i) else { return v0 };
     if t1 <= t0 { v1 } else { v0 + (v1 - v0) * ((seconds - t0) / (t1 - t0)) as f32 }
-}
-
-/// Whether words ask to get gradually louder or softer.
-fn gradual(text: &str) -> Option<bool> {
-    let starts = |ways: &[&str]| {
-        let text = text.to_lowercase();
-        text.split_whitespace().any(|w| ways.iter().any(|x| w.starts_with(x)))
-    };
-    if starts(&["dim", "decresc", "morendo", "calando"]) {
-        Some(false)
-    } else if starts(&["cresc"]) {
-        Some(true)
-    } else {
-        None
-    }
 }

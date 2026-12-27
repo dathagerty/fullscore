@@ -112,7 +112,7 @@ pub fn demo() -> Score {
     for &(part, measure, quarters, what) in MARKS {
         let hairpin = |shape, n: &str| {
             let len = Frac::new(n.parse().expect("a count of quarters"), 4);
-            DirectionKind::Hairpin { shape, len }
+            DirectionKind::Hairpin { words: None, shape, len }
         };
         let kind = match what.split_at(1) {
             ("<", n) => hairpin(Hairpin::Crescendo, n),

@@ -78,7 +78,7 @@ fn marks_survive_wherever_they_stand() {
     let low = StaffId { part: 0, staff: 1 };
     let high = StaffId { part: 0, staff: 0 };
     let mark = |at, kind| Direction::new(at, kind);
-    let pin = |shape, len| DirectionKind::Hairpin { shape, len };
+    let pin = |shape, len| DirectionKind::Hairpin { words: None, shape, len };
     doc.edit(|t| {
         let loc = |staff, measure, at| Loc { staff, measure, voice: 0, at };
         let p = |s: &str| s.parse::<Pitch>().unwrap();
@@ -130,7 +130,7 @@ fn marks_are_read_as_other_programs_write_them() {
     let m = &i.score.parts[0].staves[0].measures[0];
     assert_eq!(m.directions, [
         Direction::new(Frac::ZERO, DirectionKind::Technique("pizz.".into())),
-        Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 2) }),
+        Direction::new(Frac::ZERO, DirectionKind::Hairpin { words: None, shape: Hairpin::Crescendo, len: Frac::new(1, 2) }),
         Direction::new(Frac::new(1, 8), DirectionKind::Expression("dolce".into())),
     ]);
     let v = &m.voices[0];
@@ -1107,7 +1107,7 @@ fn hairpins_of_two_voices_go_on_either_side_of_the_staff() {
     assert_eq!(i.lost, Vec::<String>::new());
     let there = |s: &Score| [0, 1].map(|m| s.parts[0].staves[0].measures[m].directions.clone());
     let half = Frac::new(1, 2);
-    let hair = |at, shape, len, above| Direction { above, ..Direction::new(at, DirectionKind::Hairpin { shape, len }) };
+    let hair = |at, shape, len, above| Direction { above, ..Direction::new(at, DirectionKind::Hairpin { words: None, shape, len }) };
     let (louder, softer) = (Hairpin::Crescendo, Hairpin::Diminuendo);
     let mut got = there(&i.score);
     got[0].sort_by_key(|d| !d.above);
@@ -1395,4 +1395,40 @@ fn heads_of_notes_go_both_ways() {
     let back = from_musicxml(said.as_bytes()).unwrap();
     assert_eq!(heads(&back.score)[..2], [Head::Normal, Head::Diamond]);
     assert!(back.score.voice(at(0).staff, 0, 0)[0].artics.is_empty());
+}
+
+#[test]
+fn a_cresc_with_dashes_goes_both_ways() {
+    let line = |words: &str, shape, len| DirectionKind::Hairpin { shape, len, words: Some(words.into()) };
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 4, TimeSig::new(4, 4), Key::new(0)));
+    let id = StaffId { part: 0, staff: 0 };
+    let long = Direction::new(Frac::new(1, 2), line("più cresc.", Hairpin::Crescendo, Frac::new(3, 2)));
+    let short = Direction::new(Frac::ZERO, line("dim.", Hairpin::Diminuendo, Frac::ONE));
+    doc.edit(|t| {
+        t.add_direction(id, 0, long.clone());
+        t.add_direction(id, 2, short.clone());
+    });
+    let back = from_musicxml(to_musicxml(doc.score()).as_bytes()).unwrap();
+    assert_eq!(back.lost, Vec::<String>::new());
+    let there = |s: &Score| (0..4).flat_map(|m| s.staff_measure(id, m).directions.clone()).collect::<Vec<_>>();
+    assert_eq!(there(&back.score), [long, short]);
+}
+
+#[test]
+fn dashes_find_the_words_they_belong_to() {
+    let direction = |what: &str| format!("<direction placement=\"below\"><direction-type>{what}</direction-type></direction>");
+    let dashes = |way: &str| direction(&format!("<dashes type=\"{way}\" number=\"1\"/>"));
+    let whole = note("C", 8, "whole", "");
+    // Apart from the words, and begun again on the next system.
+    let first = format!("{START}{}{}{whole}{}", direction("<words font-style=\"italic\">cresc.</words>"), dashes("start"), dashes("stop"));
+    let second = format!("{}{whole}{}", dashes("start"), dashes("stop"));
+    let measures = format!("<measure number=\"1\">{first}</measure><measure number=\"2\">{second}</measure><measure number=\"3\">{whole}</measure>");
+    let i = from_musicxml(doc(&measures).as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    let id = StaffId { part: 0, staff: 0 };
+    let kinds: Vec<_> = i.score.staff_measure(id, 0).directions.iter().map(|d| d.kind.clone()).collect();
+    assert_eq!(kinds, [DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(2, 1), words: Some("cresc.".into()) }]);
+    // Dashes alone say nothing.
+    let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{}{whole}{}</measure>", dashes("start"), dashes("stop"))).as_bytes()).unwrap();
+    assert_eq!(i.lost.len(), 1, "{:?}", i.lost);
 }

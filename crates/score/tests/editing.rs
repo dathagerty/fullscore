@@ -353,7 +353,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":25"#, r#""version":26"#),
+        (r#""version":26"#, r#""version":27"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""key":0"#, r#""key":0,"fermata":"staccato""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
@@ -370,7 +370,7 @@ fn the_demo_is_well_formed() {
 }
 
 fn hairpin(at: Frac, len: Frac) -> Direction {
-    Direction::new(at, DirectionKind::Hairpin { shape: Hairpin::Crescendo, len })
+    Direction::new(at, DirectionKind::Hairpin { words: None, shape: Hairpin::Crescendo, len })
 }
 fn text(at: Frac, s: &str) -> Direction {
     Direction::new(at, DirectionKind::Technique(s.into()))
@@ -495,7 +495,7 @@ fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
     for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#, r#""version":8"#, r#""version":9"#] {
-        let old = new.replacen(r#""version":25"#, version, 1);
+        let old = new.replacen(r#""version":26"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -739,7 +739,7 @@ fn files_from_when_there_were_two_voices_open() {
     assert_eq!(text.matches(one).count(), 1);
     // They always held both.
     let end = text.find("]]").expect("the end of the voices");
-    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":25"#, r#""version":9"#);
+    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":26"#, r#""version":9"#);
     assert_eq!(from_json(&old).unwrap(), *doc.score());
 }
 
@@ -1370,7 +1370,7 @@ fn an_octave_line_changes_where_notes_are_written_and_not_how_they_sound() {
     // It grows with what is put into it, and takes the place of another it would overlap.
     doc.edit(|t| t.insert_measures(1, 1));
     assert_eq!([on(&doc, 1, 3, 4), on(&doc, 2, 3, 4), on(&doc, 3, 0, 1)], [1, 1, 0]);
-    let hairpin = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::ONE };
+    let hairpin = DirectionKind::Hairpin { words: None, shape: Hairpin::Crescendo, len: Frac::ONE };
     doc.edit(|t| {
         t.add_direction(id, 1, Direction::new(Frac::ZERO, hairpin));
         t.add_direction(id, 1, Direction::new(Frac::ZERO, line(-2, Frac::ONE)));
@@ -1445,7 +1445,7 @@ fn voices_that_share_a_staff_can_have_hairpins_of_their_own() {
     let mut doc = doc(2, (4, 4));
     let id = StaffId { part: 0, staff: 0 };
     let half = Frac::new(1, 2);
-    let hair = |shape, above| Direction { above, ..Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape, len: half }) };
+    let hair = |shape, above| Direction { above, ..Direction::new(Frac::ZERO, DirectionKind::Hairpin { words: None, shape, len: half }) };
     let marks = |d: &Document| d.score().staff_measure(id, 0).directions.clone();
     let (over, under) = (hair(Hairpin::Crescendo, true), hair(Hairpin::Diminuendo, false));
     doc.edit(|t| {
@@ -1640,7 +1640,7 @@ fn notes_can_be_copied_from_any_beat_to_any_other() {
         t.enter(at(1, 0, 1), d("1/2"), &[p("F5")]);
         t.toggle_slur(at(0, 1, 4), at(0, 1, 2));
         t.toggle_slur(at(0, 3, 4), at(1, 0, 1));
-        let kind = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(2, 1) };
+        let kind = DirectionKind::Hairpin { words: None, shape: Hairpin::Crescendo, len: Frac::new(2, 1) };
         t.add_direction(V1, 0, Direction { at: Frac::new(1, 2), kind, above: false, moved: Moved::default() });
     });
     // From the last to the first is as good as the other way around.

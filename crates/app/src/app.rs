@@ -1312,6 +1312,7 @@ impl App {
 
     fn edit_words(&mut self) {
         let (expression, text) = match self.ed.selected_words() {
+            None if self.ed.line_words().is_some() => (true, self.ed.line_words().unwrap_or_default().to_string()),
             Some(DirectionKind::Expression(t)) => (true, t.clone()),
             Some(DirectionKind::Technique(t)) => (false, t.clone()),
             _ => (false, String::new()),
@@ -1359,7 +1360,7 @@ impl App {
                 }
                 _ => {}
             },
-            Selection::Direction(_) if self.ed.selected_words().is_some() => self.edit_words(),
+            Selection::Direction(_) if self.ed.selected_words().is_some() || self.ed.line_words().is_some() => self.edit_words(),
             Selection::Direction(id) if matches!(self.ed.score().direction(id), Some(Direction { kind: DirectionKind::Chord(_), .. })) => self.chord_symbols(),
             _ => {}
         }
@@ -1392,7 +1393,7 @@ impl App {
             self.ed.pedal();
             ui.close();
         }
-        if ui.button(if self.ed.selected_words().is_some() { "Edit words…" } else { "Your own words…" }).clicked() {
+        if ui.button(if self.ed.selected_words().is_some() || self.ed.line_words().is_some() { "Edit words…" } else { "Your own words…" }).clicked() {
             self.edit_words();
             ui.close();
         }
@@ -1414,6 +1415,16 @@ impl App {
         group(ui, "Strings", &strings, &technique, false);
         group(ui, "Winds and brass", &["solo", "a2", "1.", "2.", "tutti", "mute", "open"], &technique, false);
         group(ui, "Expression", &["cresc.", "dim.", "dolce", "espr.", "cantabile", "legato", "marc.", "sub."], &expression, true);
+        ui.horizontal_wrapped(|ui| {
+            for (w, shape) in [("cresc.", Hairpin::Crescendo), ("dim.", Hairpin::Diminuendo)] {
+                let text = RichText::new(format!("{w} – – –")).italics();
+                let button = ui.add(egui::Button::new(text).min_size(vec2(TOUCH, TOUCH)));
+                if button.on_hover_text("With dashes for as long as it goes on").clicked() {
+                    self.ed.gradual(w, shape);
+                    ui.close();
+                }
+            }
+        });
         if let Some(w) = chosen {
             self.ed.words(w);
             ui.close();
@@ -2042,11 +2053,16 @@ impl App {
                     if ui.memory(|m| m.focused().is_none()) && !entered {
                         r.request_focus();
                     }
-                    ui.radio_value(expression, false, "Playing instruction, above the staff");
-                    ui.radio_value(expression, true, "Expression, in italics below the staff");
+                    let line = self.ed.line_words().is_some();
+                    if !line {
+                        ui.radio_value(expression, false, "Playing instruction, above the staff");
+                        ui.radio_value(expression, true, "Expression, in italics below the staff");
+                    }
                     if let Some(ok) = confirm(ui, "Apply").or(entered.then_some(true)) {
                         let text = text.trim().to_string();
-                        if ok && !text.is_empty() {
+                        if ok && line && !text.is_empty() {
+                            self.ed.set_line_words(text);
+                        } else if ok && !text.is_empty() {
                             self.ed.words(if *expression { DirectionKind::Expression(text) } else { DirectionKind::Technique(text) });
                         }
                         open = false;

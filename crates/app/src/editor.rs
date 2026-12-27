@@ -1755,7 +1755,22 @@ impl Editor {
     /// Puts a hairpin under the selection, or takes away the one that is there. A selected
     /// hairpin changes shape.
     pub fn hairpin(&mut self, shape: Hairpin) {
-        self.line(|len| DirectionKind::Hairpin { shape, len }, false);
+        self.line(|len| DirectionKind::Hairpin { words: None, shape, len }, false);
+    }
+
+    /// Likewise with words and dashes in place of the wedge. If the words are there without dashes and
+    /// selected, they get some up to the end of the measure.
+    pub fn gradual(&mut self, words: &str, shape: Hairpin) {
+        let kind = |len| DirectionKind::Hairpin { words: Some(words.into()), shape, len };
+        if let Selection::Direction(id) = self.selection
+            && let Some(at) = self.score().direction(id).filter(|d| matches!(d.kind, DirectionKind::Expression(_))).map(|d| d.at)
+        {
+            let len = self.score().measures[id.measure].len() - at;
+            self.edit(|t| t.set_direction(id, kind(len)));
+            self.selection = Selection::None;
+            return;
+        }
+        self.line(kind, false);
     }
 
     /// Writes the selection so many octaves lower than it sounds, under a line that says so, or
@@ -1828,6 +1843,21 @@ impl Editor {
                 }
             }
         });
+    }
+
+    /// The words of the selected line, if it has some.
+    pub fn line_words(&self) -> Option<&str> {
+        let Selection::Direction(id) = self.selection else { return None };
+        if let DirectionKind::Hairpin { words, .. } = &self.score().direction(id)?.kind { words.as_deref() } else { None }
+    }
+
+    /// Changes the words of the selected line, which may turn it the other way.
+    pub fn set_line_words(&mut self, text: String) {
+        let Selection::Direction(id) = self.selection else { return };
+        if let Some(DirectionKind::Hairpin { shape, len, words: Some(_) }) = self.score().direction(id).map(|d| d.kind.clone()) {
+            let shape = Hairpin::said(&text).unwrap_or(shape);
+            self.edit(|t| t.set_direction(id, DirectionKind::Hairpin { shape, len, words: Some(text) }));
+        }
     }
 
     /// Writes words at the start of the selection, or in place of the selected ones.
@@ -2349,7 +2379,7 @@ mod tests {
         enter(&mut e, 0, &[Step::C, Step::D, Step::E]);
         select_measures(&mut e, (0, 0), (2, 1));
         e.hairpin(Hairpin::Crescendo);
-        let pin = |shape| Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape, len: Frac::new(3, 4) });
+        let pin = |shape| Direction::new(Frac::ZERO, DirectionKind::Hairpin { words: None, shape, len: Frac::new(3, 4) });
         assert_eq!(directions(&e, 0, 0), [pin(Hairpin::Crescendo)]);
         assert!(directions(&e, 1, 0).is_empty() && directions(&e, 2, 0).is_empty());
         // The other shape takes its place, and the same again removes it.
@@ -2357,6 +2387,27 @@ mod tests {
         assert_eq!(directions(&e, 0, 0), [pin(Hairpin::Diminuendo)]);
         e.hairpin(Hairpin::Diminuendo);
         assert!(directions(&e, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn a_cresc_gets_dashes_and_turns_into_a_hairpin_and_back() {
+        let mut e = editor();
+        e.set_base(Base::Quarter);
+        enter(&mut e, 0, &[Step::C, Step::D, Step::E]);
+        select_measures(&mut e, (0, 0), (0, 0));
+        e.words(DirectionKind::Expression("cresc.".into()));
+        let id = DirectionId { staff: staff(0), measure: 0, index: 0 };
+        let line = |w: Option<&str>, shape| DirectionKind::Hairpin { words: w.map(Into::into), shape, len: Frac::ONE };
+        let at = |e: &mut Editor, f: &dyn Fn(&mut Editor)| {
+            e.selection = Selection::Direction(id);
+            f(e);
+            directions(e, 0, 0).iter().map(|d| d.kind.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(at(&mut e, &|e| e.gradual("cresc.", Hairpin::Crescendo)), [line(Some("cresc."), Hairpin::Crescendo)]);
+        assert_eq!(at(&mut e, &|e| e.set_line_words("poco dim.".into())), [line(Some("poco dim."), Hairpin::Diminuendo)]);
+        assert_eq!(at(&mut e, &|e| e.hairpin(Hairpin::Crescendo)), [line(None, Hairpin::Crescendo)]);
+        assert_eq!(at(&mut e, &|e| e.gradual("cresc.", Hairpin::Crescendo)), [line(Some("cresc."), Hairpin::Crescendo)]);
+        assert_eq!(at(&mut e, &|e| e.gradual("cresc.", Hairpin::Crescendo)), []);
     }
 
     #[test]

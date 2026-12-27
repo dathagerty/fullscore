@@ -179,14 +179,7 @@ impl Layout {
                     // Along the top of the numeral above the staff, and along its foot below it.
                     let (line, toward) = if *octaves > 0 { (y - octave_height(*octaves) + HAIRPIN / 2.0, 1.0) } else { (y, -1.0) };
                     x += 0.2;
-                    let count = ((m.x1 - x + DASH) / (DASH * 2.0)).floor().max(0.0);
-                    // Whole dashes, the last of them at the end.
-                    let step = if count > 1.0 { (m.x1 - x - DASH) / (count - 1.0) } else { 0.0 };
-                    for i in 0..count as usize {
-                        let a = if count > 1.0 { x + i as f32 * step } else { m.x1 - DASH };
-                        out.line(pt(a, line), pt(a + DASH, line), HAIRPIN);
-                    }
-                    if *ends && count > 0.0 {
+                    if dashes(x, m.x1, line, out) && *ends {
                         out.line(pt(m.x1, line), pt(m.x1, line + 0.9 * toward), HAIRPIN);
                     }
                 }
@@ -211,6 +204,10 @@ impl Layout {
                         PedalEnd::Changed => out.line(pt(end, y), pt(m.x1, y - 1.0), HAIRPIN),
                         PedalEnd::On => {}
                     }
+                }
+                Sign::Gradual(text) => {
+                    out.text(Face::Italic, text, m.x0, y, WORDS, 0.0);
+                    dashes(m.x0 + text_width(Face::Italic, text, WORDS) + 0.7, m.x1, y - 0.45, out);
                 }
                 Sign::Hairpin(a, b) => {
                     // Level with the middle of the dynamics.
@@ -830,4 +827,15 @@ pub fn ghost(g: Ghost) -> Scene {
         out.hline(at.x - over, at.x + width * k + over, top + p as f32 / 2.0, LEDGER, None);
     }
     out
+}
+
+/// Whole dashes, the last of them at the end. Returns whether there is room for any.
+fn dashes(from: f32, to: f32, y: f32, out: &mut Scene) -> bool {
+    let count = ((to - from + DASH) / (DASH * 2.0)).floor().max(0.0);
+    let step = if count > 1.0 { (to - from - DASH) / (count - 1.0) } else { 0.0 };
+    for i in 0..count as usize {
+        let a = if count > 1.0 { from + i as f32 * step } else { to - DASH };
+        out.line(pt(a, y), pt(a + DASH, y), HAIRPIN);
+    }
+    count > 0.0
 }

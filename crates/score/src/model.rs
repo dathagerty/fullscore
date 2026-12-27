@@ -428,8 +428,14 @@ pub enum DirectionKind {
     Expression(String),
     /// A chord symbol, above the staff.
     Chord(Harmony),
-    /// Lasts for `len`, which may run over barlines.
-    Hairpin { shape: Hairpin, len: Frac },
+    /// Lasts for `len`, which may run over barlines. With words, such as `cresc.`, those stand in place
+    /// of the wedge, with dashes for as long as it lasts.
+    Hairpin {
+        shape: Hairpin,
+        len: Frac,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        words: Option<String>,
+    },
     /// Notes that start within `len` are written so many octaves lower than they sound, or higher if
     /// negative.
     Octave { octaves: i8, len: Frac },
@@ -490,6 +496,19 @@ impl Direction {
 pub enum Hairpin {
     Crescendo,
     Diminuendo,
+}
+
+impl Hairpin {
+    /// Whether words ask to get gradually louder or softer.
+    pub fn said(words: &str) -> Option<Hairpin> {
+        let words = words.to_lowercase();
+        let any = |ways: &[&str]| words.split_whitespace().any(|w| ways.iter().any(|x| w.starts_with(x)));
+        if any(&["dim", "decresc", "morendo", "calando"]) {
+            Some(Hairpin::Diminuendo)
+        } else {
+            any(&["cresc"]).then_some(Hairpin::Crescendo)
+        }
+    }
 }
 
 /// Names one direction. Only good until the next edit of that measure.

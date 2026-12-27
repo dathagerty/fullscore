@@ -115,7 +115,7 @@ fn a_held_note_swells_by_controller_and_others_by_velocity() {
     doc.edit(|t| {
         t.set_dynamic(loc(0, 0), Some(Dynamic::P));
         t.set_dynamic(loc(1, 0), Some(Dynamic::F));
-        let kind = DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: Frac::new(1, 1) };
+        let kind = DirectionKind::Hairpin { words: None, shape: Hairpin::Crescendo, len: Frac::new(1, 1) };
         t.add_direction(loc(0, 0).staff, 0, Direction::new(Frac::ZERO, kind));
         t.set_dynamic(loc(2, 0), Some(Dynamic::Pp));
     });
@@ -394,7 +394,7 @@ fn words_and_loudness_come_back_from_midi() {
         t.set_dynamic(at(1, 2, 0), Some(Dynamic::Ff));
         t.toggle_articulation(at(1, 1, 2), Articulation::Accent);
         // Down again bit by bit.
-        t.add_direction(at(1, 0, 0).staff, 3, Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape: Hairpin::Diminuendo, len: Frac::new(1, 1) }));
+        t.add_direction(at(1, 0, 0).staff, 3, Direction::new(Frac::ZERO, DirectionKind::Hairpin { words: None, shape: Hairpin::Diminuendo, len: Frac::new(1, 1) }));
         t.set_dynamic(at(1, 4, 0), Some(Dynamic::P));
     });
     let i = interchange::from_midi(&to_midi(doc.score())).unwrap();
@@ -406,5 +406,5 @@ fn words_and_loudness_come_back_from_midi() {
     let loud: Vec<(usize, Dynamic)> = events(1).iter().filter_map(|(m, e)| Some((*m, e.dynamic?))).collect();
     assert_eq!((&loud[..2], loud[loud.len() - 1].1), (&[(0, Dynamic::P), (2, Dynamic::Ff)][..], Dynamic::P));
     let pins = (0..6).flat_map(|m| &i.score.staff_measure(at(1, 0, 0).staff, m).directions).collect::<Vec<_>>();
-    assert!(matches!(pins[..], [Direction { kind: DirectionKind::Hairpin { shape: Hairpin::Diminuendo, .. }, .. }]), "{pins:?} {loud:?}");
+    assert!(matches!(pins[..], [Direction { kind: DirectionKind::Hairpin { words: None, shape: Hairpin::Diminuendo, .. }, .. }]), "{pins:?} {loud:?}");
 }

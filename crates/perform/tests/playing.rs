@@ -93,8 +93,8 @@ fn hairpins_lead_to_the_next_dynamic() {
         t.set_dynamic(loc(0, 0, Frac::ZERO), Some(Dynamic::P));
         t.set_dynamic(loc(0, 1, Frac::ZERO), Some(Dynamic::F));
     });
-    mark(&mut doc, 0, 0, f(1, 4), DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: f(1, 2) });
-    mark(&mut doc, 0, 2, Frac::ZERO, DirectionKind::Hairpin { shape: Hairpin::Diminuendo, len: f(1, 1) });
+    mark(&mut doc, 0, 0, f(1, 4), DirectionKind::Hairpin { words: None, shape: Hairpin::Crescendo, len: f(1, 2) });
+    mark(&mut doc, 0, 2, Frac::ZERO, DirectionKind::Hairpin { words: None, shape: Hairpin::Diminuendo, len: f(1, 1) });
     let p = Performance::new(doc.score());
     let at = |s| p.tracks[0].level.at(s);
     let (soft, loud) = (at(0.5), at(5.0));
@@ -158,7 +158,7 @@ fn a_held_note_changes_loudness_on_a_later_beat() {
     write(&mut doc, 0, &[("C5", "1/1"), ("C5", "1/1")]);
     doc.edit(|t| { t.set_dynamic(loc(0, 0, f(0, 1)), Some(Dynamic::F)); });
     mark(&mut doc, 0, 0, f(1, 2), DirectionKind::Dynamic(Dynamic::Pp));
-    mark(&mut doc, 0, 1, f(0, 1), DirectionKind::Hairpin { shape: Hairpin::Diminuendo, len: f(3, 4) });
+    mark(&mut doc, 0, 1, f(0, 1), DirectionKind::Hairpin { words: None, shape: Hairpin::Diminuendo, len: f(3, 4) });
     mark(&mut doc, 0, 1, f(3, 4), DirectionKind::Dynamic(Dynamic::N));
     let p = Performance::new(doc.score());
     let at = |s| p.tracks[0].level.at(s);
@@ -285,7 +285,7 @@ fn a_hairpin_does_not_run_on_after_a_repeat() {
         t.set_dynamic(loc(0, 0, f(0, 1)), Some(Dynamic::P));
         t.repeat(0..2);
     });
-    mark(&mut doc, 0, 1, f(0, 1), DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: f(2, 1) });
+    mark(&mut doc, 0, 1, f(0, 1), DirectionKind::Hairpin { words: None, shape: Hairpin::Crescendo, len: f(2, 1) });
     let p = Performance::new(doc.score());
     let at = |s: f64| p.tracks[0].level.at(s).round();
     assert_eq!([at(3.0), at(4.0), at(8.5), at(11.9), at(12.0)], [50.0; 5]);
@@ -591,7 +591,7 @@ fn upper_voices_follow_the_marks_over_the_staff() {
     // What only one has is for both.
     let (tracks, upper, lower) = loudness(&doc);
     assert_eq!((tracks, upper), (1, lower));
-    let hair = |shape, above| Direction { above, ..Direction::new(Frac::ZERO, DirectionKind::Hairpin { shape, len: Frac::ONE }) };
+    let hair = |shape, above| Direction { above, ..Direction::new(Frac::ZERO, DirectionKind::Hairpin { words: None, shape, len: Frac::ONE }) };
     doc.edit(|t| {
         t.add_direction(id, 0, hair(Hairpin::Crescendo, true));
         t.set_dynamic(at(1, 0, 0), Some(Dynamic::F));
@@ -738,4 +738,19 @@ fn a_harmonic_is_held_through_its_ties() {
     let p = Performance::new(doc.score());
     assert_eq!(p.notes.iter().map(|n| n.key).collect::<Vec<_>>(), [72]);
     assert!(p.notes[0].end > 5.0);
+}
+
+#[test]
+fn a_cresc_with_dashes_lasts_as_long_as_they_do() {
+    let level = |kind: DirectionKind| {
+        let mut doc = blank(&["violin"], 8);
+        write(&mut doc, 0, &[("C5", "1/1"); 8]);
+        mark(&mut doc, 0, 0, Frac::ZERO, kind);
+        let p = Performance::new(doc.score());
+        [2.0, 6.0, 12.0].map(|m| p.tracks[0].level.at(m * 2.0 * 0.999))
+    };
+    let line = level(DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: f(6, 1), words: Some("cresc.".into()) });
+    let pin = level(DirectionKind::Hairpin { shape: Hairpin::Crescendo, len: f(6, 1), words: None });
+    assert_eq!(line, pin);
+    assert!(line[0] < line[1]);
 }

@@ -217,6 +217,10 @@ struct Marks {
     pedal: Option<Moment>,
     /// Dashes after words about the speed, not ended yet: the file's number, and where they start.
     dashes: Vec<(String, Moment)>,
+    /// Other dashes likewise, with their staff.
+    said: Vec<(String, usize, Moment)>,
+    /// Those that ended: the staff, and where they start and end.
+    lasted: Vec<(usize, Moment, Moment)>,
     /// Where the last note under a trill ends, in each voice of a staff.
     trilled: HashMap<(usize, String), Option<Moment>>,
 }
@@ -728,6 +732,7 @@ impl<'a> Reader<'a> {
         marks.wedges.iter().for_each(|_| self.lose("hairpins without an end"));
         marks.pedal.iter().for_each(|_| self.lose("pedal marks without an end"));
         marks.shifts.iter().for_each(|_| self.lose("octave lines without an end (the notes are at true pitch)"));
+        self.settle_dashes(std::mem::take(&mut marks.lasted), &marks.dynamics, part, score);
         self.settle_hairpins(part, score);
         let slots = self.voices(part, bars, marks.dynamics, score);
         self.keep_leaps(part, leaps, &slots, score);
@@ -1311,7 +1316,7 @@ impl<'a> Reader<'a> {
                     // Some programs leave out the numbers even when hairpins overlap.
                     let open = marks.wedges.iter().rposition(|(k, w)| *k == key && (w.0, w.1) < (m, moment));
                     match open.map(|i| marks.wedges.remove(i).1) {
-                        Some(w) => self.hairpin(w, (m, moment), part, score),
+                        Some(w) => self.hairpin((w, None), (m, moment), part, score),
                         None => self.lose("hairpins without a start"),
                     }
                 }
@@ -1356,7 +1361,10 @@ impl<'a> Reader<'a> {
                 "dashes" => {
                     let key = d.attribute("number").unwrap_or("1").to_string();
                     match (d.attribute("type"), marks.dashes.iter().position(|o| o.0 == key)) {
-                        (Some("start"), _) => dashes = Some(key),
+                        (Some("start"), _) => {
+                            marks.said.push((key.clone(), staff, (m, moment)));
+                            dashes = Some(key.clone());
+                        }
                         (Some("stop"), Some(i)) => {
                             let (m0, at0) = marks.dashes.remove(i).1;
                             let len = tidy(score.between((m0, at0), (m, moment)));
@@ -1368,6 +1376,12 @@ impl<'a> Reader<'a> {
                             }
                         }
                         _ => {}
+                    }
+                    if d.attribute("type") == Some("stop")
+                        && let Some(i) = marks.said.iter().position(|o| o.0 == key && o.2 < (m, moment))
+                    {
+                        let (_, staff, from) = marks.said.remove(i);
+                        marks.lasted.push((staff, from, (m, moment)));
                     }
                 }
                 _ => {}
@@ -1389,6 +1403,8 @@ impl<'a> Reader<'a> {
         let sentence = words.join(" ");
         let way = pace_words(&sentence).filter(|_| !shown);
         if let Some(way) = way.filter(|w| *w != PaceWords::Back || quarters.is_none()) {
+            // Those dashes are about the speed.
+            marks.said.retain(|o| dashes.is_none() || o.2 != (m, moment));
             let moment = self.pace((m, moment), way, sentence, score);
             marks.dashes.extend(dashes.zip(moment));
             return;
@@ -1460,15 +1476,15 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn hairpin(&mut self, w: Wedge, to: (usize, Frac), part: usize, score: &mut Score) {
-        let (m, at, staff, shape, above) = w;
+    fn hairpin(&mut self, w: (Wedge, Option<String>), to: (usize, Frac), part: usize, score: &mut Score) {
+        let ((m, at, staff, shape, above), words) = w;
         let staff = StaffId { part, staff };
         let from = (m, at);
         // One hairpin at a time on each side of a staff: where two overlap, the later cuts the earlier short.
         let mut to = to;
-        for id in score.lines_during(staff, from, &DirectionKind::Hairpin { shape, len: score.between(from, to) }).into_iter().rev() {
+        for id in score.lines_during(staff, from, &DirectionKind::Hairpin { shape, len: score.between(from, to), words: None }).into_iter().rev() {
             let Some(old) = score.direction(id).cloned() else { continue };
-            let DirectionKind::Hairpin { shape: other, len } = old.kind else { continue };
+            let DirectionKind::Hairpin { shape: other, len, words: said } = old.kind else { continue };
             if old.above != above {
                 continue;
             }
@@ -1484,14 +1500,61 @@ impl<'a> Reader<'a> {
             if start < from {
                 let len = tidy(score.between(start, from)).max(grid());
                 let list = &mut score.parts[part].staves[staff.staff].measures[id.measure].directions;
-                list[id.index].kind = DirectionKind::Hairpin { shape: other, len };
+                list[id.index].kind = DirectionKind::Hairpin { shape: other, len, words: said };
             } else {
                 to = start;
             }
         }
         let len = tidy(score.between(from, to));
         if len > Frac::ZERO {
-            self.put(from, staff, DirectionKind::Hairpin { shape, len }, above, score);
+            self.put(from, staff, DirectionKind::Hairpin { shape, len, words }, above, score);
+        }
+    }
+
+    /// Puts dashes with the words before them that say to get louder or softer. Many programs have the
+    /// two apart, and start the dashes again on each system.
+    fn settle_dashes(&mut self, mut dashes: Vec<(usize, Moment, Moment)>, loud: &[Loud], part: usize, score: &mut Score) {
+        dashes.sort();
+        let mut last: Option<(usize, Moment, DirectionId)> = None;
+        for (staff, from, to) in dashes {
+            let id = StaffId { part, staff };
+            let near = |then: Moment, reach: Frac| then <= from && score.between(then, from) <= reach;
+            // Offsets can put the words a little after where the dashes start.
+            let mut found: Option<(Moment, usize)> = None;
+            for m in from.0.saturating_sub(1)..=from.0 {
+                for (index, d) in score.staff_measure(id, m).directions.iter().enumerate() {
+                    let (DirectionKind::Expression(t) | DirectionKind::Technique(t)) = &d.kind else { continue };
+                    let then = (m, d.at);
+                    if Hairpin::said(t).is_some() && (near(then, Frac::ONE) || then > from && then < to && score.between(from, then) <= Frac::new(1, 4)) {
+                        found = Some((then, index));
+                    }
+                }
+            }
+            if let Some((then, index)) = found {
+                let d = score.parts[part].staves[staff].measures[then.0].directions.remove(index);
+                let above = d.above || matches!(d.kind, DirectionKind::Technique(_));
+                let (DirectionKind::Expression(t) | DirectionKind::Technique(t)) = d.kind else { continue };
+                let Some(shape) = Hairpin::said(&t) else { continue };
+                self.hairpin(((then.0, then.1, staff, shape, above), Some(t)), to, part, score);
+                let list = &score.staff_measure(id, then.0).directions;
+                let index = list.iter().position(|d| d.at == then.1 && matches!(d.kind, DirectionKind::Hairpin { words: Some(_), .. }));
+                last = index.map(|index| (staff, to, DirectionId { staff: id, measure: then.0, index }));
+                continue;
+            }
+            // Not past the dynamic it led to.
+            let there = |then: Moment| loud.iter().any(|d| d.3 == staff && (then..=from).contains(&(d.0, d.1)));
+            match last.filter(|l| l.0 == staff && near(l.1, Frac::ONE) && !there(l.1)) {
+                Some((_, _, on)) => {
+                    let start = score.direction(on).map_or(Frac::ZERO, |d| d.at);
+                    let len = tidy(score.between((on.measure, start), to));
+                    let list = &mut score.parts[part].staves[staff].measures[on.measure].directions;
+                    if let Some(l) = list.get_mut(on.index).and_then(|d| d.kind.len_mut()) {
+                        *l = len;
+                    }
+                    last = Some((staff, to, on));
+                }
+                None => self.lose("dashes that don't say what for"),
+            }
         }
     }
 
