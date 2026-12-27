@@ -13,6 +13,7 @@
 
 mod beams;
 mod chord;
+mod condense;
 mod cue;
 mod demo;
 mod document;
@@ -39,6 +40,7 @@ mod time;
 
 pub use beams::{BeamRun, Beamed, beam_runs, goes_up, stem_goes_up};
 pub use chord::{Harmony, Tone};
+pub use condense::{Condensed, Shared};
 pub use cue::Cue;
 pub use demo::demo;
 pub use document::{Document, Op, Tx};

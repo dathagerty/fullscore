@@ -67,6 +67,8 @@ pub struct App {
     /// What last went wrong with storing, so as to say it once.
     trouble: Option<String>,
     fitted: bool,
+    /// Nothing of the score has been shown yet.
+    fresh: bool,
     /// The next fit should show everything, however small.
     fit_whole: bool,
 }
@@ -196,6 +198,7 @@ impl App {
             tx,
             rx,
             fitted: false,
+            fresh: true,
             fit_whole: false,
         }
     }
@@ -208,6 +211,7 @@ impl App {
         self.place = None;
         self.stored = UNSAVED;
         self.fitted = false;
+        self.fresh = true;
         self.dialog = Dialog::None;
     }
 
@@ -311,7 +315,8 @@ impl App {
         if self.take.is_some() {
             return self.end_recording();
         }
-        let Some((staff, voice, first)) = self.ed.recording_place() else {
+        let place = self.ed.recording_place().filter(|_| !self.ed.is_condensed());
+        let Some((staff, voice, first)) = place else {
             self.ed.notice = Some("Select the measure to record from first.".into());
             return;
         };
@@ -383,7 +388,7 @@ impl App {
                 }
                 keyboards::Event::Gone | keyboards::Event::AllUp => self.ed.keys_up(),
                 keyboards::Event::Up(k) => self.ed.key_up(k),
-                keyboards::Event::Down(_) if !matches!(self.dialog, Dialog::None) => {}
+                keyboards::Event::Down(_) if !matches!(self.dialog, Dialog::None) || self.ed.is_condensed() => {}
                 keyboards::Event::Down(k) => {
                     self.ed.key_down(k);
                     self.canvas.reveal |= self.ed.writing;
@@ -405,7 +410,9 @@ impl App {
     fn save_pdf(&mut self, ctx: &egui::Context) {
         let s = self.ed.score();
         let mut title = s.header.title.clone();
-        if let [part] = self.ed.view.parts[..] {
+        if self.ed.is_condensed() {
+            title = if title.is_empty() { "Condensed score".into() } else { format!("{title} - Condensed score") };
+        } else if let [part] = self.ed.view.parts[..] {
             let name = &s.parts[part].instrument.name;
             title = if title.is_empty() { name.clone() } else { format!("{title} - {name}") };
         }
@@ -590,6 +597,9 @@ impl App {
     }
 
     fn set_paper(&mut self, p: Paper) {
+        if self.ed.is_condensed() {
+            self.ed.show_part(None);
+        }
         self.ed.paper = p;
         self.fitted = false;
     }
@@ -601,16 +611,31 @@ impl App {
 
     fn view_menu(&mut self, ui: &mut Ui) {
         let s = self.ed.score();
-        let label = match self.ed.view.parts[..] {
-            [p] => s.parts[p].instrument.name.clone(),
-            _ => "Full score".into(),
+        let (long, short) = match self.ed.view.parts[..] {
+            _ if self.ed.is_condensed() => ("Condensed score", "Condensed"),
+            [p] => (&s.parts[p].instrument.name[..], &s.parts[p].instrument.short[..]),
+            _ => ("Full score", "Score"),
         };
+        // Undo, redo and what is between need room too.
+        let width = |t: &str| egui::WidgetText::from(format!("{t} ⏷")).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button).size().x;
+        let room = ui.available_width() - 2.0 * (TOUCH + ui.spacing().button_padding.x) - 5.0 * ui.spacing().item_spacing.x;
+        let label = if width(long) > room && !short.is_empty() { short } else { long }.to_string();
         let names: Vec<(Family, String)> =
             s.parts.iter().map(|p| (p.instrument.family, p.instrument.name.clone())).collect();
+        let (whole, condensed, pairs) = (self.ed.view.parts.len() != 1, self.ed.is_condensed(), !s.pairs().is_empty());
         ui.menu_button(format!("{label} ⏷"), |ui| {
             ui.set_min_width(220.0);
-            if ui.selectable_label(self.ed.view.parts.len() != 1, "Full score").clicked() {
+            if ui.selectable_label(whole && !condensed, "Full score").clicked() {
                 self.show_part(None);
+                ui.close();
+            }
+            let tip = "For a conductor, with pairs of winds and brass on one staff";
+            if pairs && ui.selectable_label(condensed, "Condensed score").on_hover_text(tip).clicked() && !condensed {
+                if self.take.is_some() {
+                    self.end_recording();
+                }
+                self.ed.show_condensed();
+                self.fitted = false;
                 ui.close();
             }
             ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.6).show(ui, |ui| {
@@ -662,7 +687,7 @@ impl App {
             self.save_score(&ctx);
         }
         ui.separator();
-        let what = if self.ed.view.parts.len() == 1 { "Export this part as PDF…" } else { "Export score as PDF…" };
+        let what = if self.ed.is_condensed() { "Export this score as PDF…" } else if self.ed.view.parts.len() == 1 { "Export this part as PDF…" } else { "Export score as PDF…" };
         if ui.button(what).clicked() {
             self.save_pdf(&ctx);
         }
@@ -2124,7 +2149,7 @@ impl App {
                 }
             }
         });
-        if shown {
+        if shown && !self.ed.is_condensed() {
             self.set_paper(Paper::Pages);
         }
         // A dialog is centred by the size it had before. Without another look it would stay off centre
@@ -2297,7 +2322,7 @@ impl eframe::App for App {
         self.keys(&ctx);
         #[cfg(target_os = "ios")]
         crate::ios::settle(&ctx);
-        if !self.fitted && ctx.content_rect().width() < PHONE && self.ed.view.parts.len() > 1 && !self.ed.doc.can_undo() && self.canvas.zoom == 8.0 {
+        if std::mem::take(&mut self.fresh) && ctx.content_rect().width() < PHONE && self.ed.view.parts.len() > 1 {
             // A full score is unreadable on a phone: open on the first violins, or the first part.
             let first = self.ed.score().parts.iter().position(|p| p.instrument.id == "violin").unwrap_or(0);
             self.ed.show_part(Some(first));
@@ -2315,6 +2340,15 @@ impl eframe::App for App {
             Panel::top("lyrics").frame(bar(0, 0)).show_separator_line(false).show(ui, |ui| self.lyrics_bar(ui));
         }
         Panel::bottom("bottom").frame(bar(0, edge[3])).show_separator_line(false).show(ui, |ui| {
+            if self.ed.is_condensed() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Put together from the parts, to read and to print. Double-tap a measure to change it.");
+                    if ui.button("Back to the full score").clicked() {
+                        self.show_part(None);
+                    }
+                });
+                return;
+            }
             if self.piano && self.ed.on_kit() {
                 self.drums(ui);
             } else if self.piano {
@@ -2334,7 +2368,9 @@ impl eframe::App for App {
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Space)) {
                 self.record();
             }
-            shortcuts(ui, &mut self.ed, &mut self.canvas);
+            if !self.ed.is_condensed() {
+                shortcuts(ui, &mut self.ed, &mut self.canvas);
+            }
             // With a button in focus, the space bar presses that instead.
             if ctx.memory(|m| m.focused()).is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
                 self.play_or_pause();
@@ -2346,13 +2382,14 @@ impl eframe::App for App {
             if command(egui::Key::O) {
                 files::open(self.tx.clone(), ctx.clone());
             }
-            if command(egui::Key::K) {
+            let condensed = self.ed.is_condensed();
+            if !condensed && command(egui::Key::K) {
                 self.chord_symbols();
             }
             if command(egui::Key::G) {
                 self.dialog = Dialog::GoTo(String::new());
             }
-            if command(egui::Key::L) {
+            if !condensed && command(egui::Key::L) {
                 self.ed.sing();
             }
         }

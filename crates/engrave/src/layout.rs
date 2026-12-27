@@ -89,6 +89,8 @@ pub struct Layout {
     pub(crate) staves: Vec<StaffId>,
     pub(crate) view: View,
     pub(crate) flow: Flow,
+    /// The staves that pairs of players share where they can, in a condensed score.
+    shared: Vec<Shared>,
     pub(crate) systems: Vec<System>,
     pages: usize,
     size: Pt,
@@ -179,6 +181,39 @@ impl Engraver {
     }
 
     pub fn layout(&mut self, doc: &Document, view: &View, flow: Flow) -> Layout {
+        self.lay_out(doc, view, flow, vec![])
+    }
+
+    /// The condensed score: pages on which pairs of players share a staff in every system where they
+    /// can. Also returns the score it is a layout of, which is made for it.
+    pub fn condensed(&mut self, score: &Score, concert: bool, flow: Flow) -> (Document, Layout) {
+        let (mut apart, mut starts) = (vec![], vec![]);
+        loop {
+            let c = score.condensed(&apart, &starts);
+            let doc = Document::new(c.score);
+            let layout = self.lay_out(&doc, &View::full(doc.score(), concert), flow, c.shared);
+            // Where two can't share a measure, they don't share the system. That can move its ends, so
+            // it is done until all agree, which they do at last when nobody shares.
+            let mut mixed = false;
+            apart = layout.shared.iter().map(|s| s.apart.clone()).collect();
+            for a in &mut apart {
+                for ms in layout.systems.iter().map(System::measures) {
+                    let here = &mut a[ms];
+                    if here.contains(&true) && here.contains(&false) {
+                        here.fill(true);
+                        mixed = true;
+                    }
+                }
+            }
+            let now: Vec<usize> = layout.systems.iter().map(|s| s.measures().start).collect();
+            if !mixed && now == starts {
+                return (doc, layout);
+            }
+            starts = now;
+        }
+    }
+
+    fn lay_out(&mut self, doc: &Document, view: &View, flow: Flow, shared: Vec<Shared>) -> Layout {
         let score = doc.score();
         let staves = view.staves(score);
         let now = (view.clone(), score.style.remind);
@@ -200,6 +235,7 @@ impl Engraver {
             staves: staves.clone(),
             view: view.clone(),
             flow,
+            shared,
             systems: vec![],
             pages: 1,
             size: pt(0.0, 0.0),
@@ -250,6 +286,10 @@ impl Layout {
     pub fn systems(&self) -> usize {
         self.systems.len()
     }
+    /// Height of the tallest system.
+    pub fn tallest(&self) -> f32 {
+        self.systems.iter().map(|s| s.bottom - s.top).fold(0.0, f32::max)
+    }
     /// The paper, when laid out in pages.
     pub fn pages(&self) -> Vec<Rect> {
         let Flow::Pages { width, height, .. } = self.flow else { return vec![] };
@@ -259,6 +299,18 @@ impl Layout {
                 Rect::new(0.0, y, width, y + height)
             })
             .collect()
+    }
+
+    /// Whether a part has its staff in a system of these measures. Two who may share one either do, or
+    /// each have their own.
+    fn has_staff(&self, part: usize, ms: &Range<usize>) -> bool {
+        let shared = self.shared.iter().find(|s| (s.at..s.at + 3).contains(&part));
+        shared.is_none_or(|s| s.apart[ms.clone()].contains(&true) == (part != s.at))
+    }
+
+    /// Which part of the score itself one in a condensed score stands for: of two, the first.
+    pub fn source(&self, part: usize) -> usize {
+        part - self.shared.iter().map(|s| part.saturating_sub(s.at).min(1)).sum::<usize>()
     }
 
     /// Width taken by instrument names, brackets included.
@@ -382,11 +434,18 @@ impl Layout {
             let mut x = vec![left];
             units.iter().for_each(|u| x.push(x[x.len() - 1] + u.eng.width(stretch)));
             let mut staves = self.staves.clone();
-            if hides && !self.systems.is_empty() {
+            let hides = hides && !self.systems.is_empty();
+            if hides || !self.shared.is_empty() {
                 let ms = units[0].measure..units.last().map_or(0, |u| u.measure + u.eng.span);
-                let rows = busy(pass.score, &staves, &ms, &spans.pins);
-                // Where nobody plays, everybody rests.
-                if !rows.is_empty() && rows.len() < staves.len() {
+                let mut rows: Vec<usize> = (0..staves.len()).filter(|r| self.has_staff(staves[*r].part, &ms)).collect();
+                if hides {
+                    let busy = busy(pass.score, &staves, &ms, &spans.pins);
+                    // Where nobody plays, everybody rests.
+                    if rows.iter().any(|r| busy.contains(r)) {
+                        rows.retain(|r| busy.contains(r));
+                    }
+                }
+                if rows.len() < staves.len() {
                     staves = rows.iter().map(|r| staves[*r]).collect();
                     if after > 0.0 {
                         warning = rows.iter().map(|r| std::mem::take(&mut warning[*r])).collect();

@@ -1565,3 +1565,58 @@ fn fingers_stand_over_the_right_hand_and_under_the_left() {
     let tops = [0, 1].map(|staff| l.staff_top(StaffId { part: 0, staff }, 0).unwrap());
     assert!(fingers[2].0 < tops[0] && fingers[3].0 > tops[1] + 4.0);
 }
+
+#[test]
+fn a_condensed_score_never_mixes_shared_staves_with_their_own_on_one_line() {
+    let mut players = vec![instrument("flute").unwrap(); 2];
+    number(players.iter_mut());
+    let measures = 40;
+    let mut doc = Document::new(Score::new("", players, measures, TimeSig::new(4, 4), Key::new(0)));
+    let mut whole = |part, measure, voice, pitch: &str| {
+        let loc = Loc { staff: StaffId { part, staff: 0 }, measure, voice, at: Frac::ZERO };
+        doc.edit(|t| t.enter(loc, Dur::new(Base::Whole), &[pitch.parse().unwrap()]));
+    };
+    for m in 0..measures {
+        whole(0, m, 0, "E5");
+        whole(1, m, 0, "C5");
+    }
+    // Two voices for the second player, which has no room beside the first.
+    whole(1, 15, 1, "A4");
+    let flow = Flow::Pages { width: 120.0, height: 170.0, margin: 8.0 };
+    let (condensed, layout) = Engraver::default().condensed(doc.score(), false, flow);
+    let shows = |part, m| layout.shows(StaffId { part, staff: 0 }, m);
+    for m in 0..measures {
+        assert_eq!([shows(1, m), shows(2, m)], [!shows(0, m); 2], "measure {m}");
+        let left = |m, part| layout.measure_rect(StaffId { part, staff: 0 }, m).map(|r| r.min.y);
+        if m > 0 && shows(0, m) != shows(0, m - 1) {
+            assert!(left(m, usize::from(!shows(0, m))) > left(m - 1, usize::from(!shows(0, m - 1))), "measure {m} starts a line");
+        }
+    }
+    assert!(shows(1, 15) && shows(0, 0) && shows(0, measures - 1));
+    assert!(condensed.score().check().is_ok());
+    assert_eq!([0, 1, 2].map(|p| layout.source(p)), [0, 0, 1]);
+}
+
+#[test]
+fn ties_of_two_voices_curve_away_from_each_other() {
+    let i = vec![instrument("violin").unwrap()];
+    let mut doc = Document::new(Score::new("", i, 1, TimeSig::new(4, 4), Key::new(0)));
+    let staff = StaffId { part: 0, staff: 0 };
+    let pitches = ["C5", "A4"].map(|p| p.parse::<Pitch>().unwrap());
+    for (voice, pitch) in pitches.into_iter().enumerate() {
+        for half in 0..2 {
+            let loc = Loc { staff, measure: 0, voice, at: Frac::new(half, 2) };
+            doc.edit(|t| t.enter(loc, Dur::new(Base::Half), &[pitch]));
+        }
+        let first = Loc { staff, measure: 0, voice, at: Frac::ZERO };
+        doc.edit(|t| t.toggle_tie(first, pitch));
+    }
+    let scene = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous).draw(doc.score(), Rect::EVERYTHING);
+    // How far down the middle of each is from its ends.
+    let bend = |pitch| {
+        let tie = scene.items.iter().find(|i| matches!(i.shape, Shape::Curve { .. }) && i.elem.is_some_and(|e| e.pitch == Some(pitch)));
+        let Shape::Curve { p, .. } = tie.unwrap().shape else { unreachable!() };
+        p[1].y - p[0].y
+    };
+    assert!(bend(pitches[0]) < -0.1 && bend(pitches[1]) > 0.1);
+}

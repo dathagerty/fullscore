@@ -74,6 +74,10 @@ pub struct Editor {
     last: Option<Pitch>,
     engraver: Engraver,
     layout: Option<(LayoutKey, Layout)>,
+    /// The condensed score is shown, to read and not to change. After it comes the paper as it was.
+    condensed: Option<Paper>,
+    /// The score that `layout` is of, if it was made for that.
+    made: Option<Document>,
     space_mm: f32,
 }
 
@@ -82,6 +86,7 @@ struct LayoutKey {
     version: u64,
     view: View,
     paper: Paper,
+    condensed: bool,
     width: f32,
 }
 
@@ -129,6 +134,8 @@ impl Editor {
             last: None,
             engraver: Engraver::default(),
             layout: None,
+            condensed: None,
+            made: None,
             space_mm: 1.75,
         }
     }
@@ -150,9 +157,16 @@ impl Editor {
     /// The layout along with the score it shows.
     pub fn laid_out(&mut self, width: f32) -> (&Layout, &Score) {
         let width = if self.wraps() { width.max(24.0) } else { 0.0 };
-        let key = LayoutKey { version: self.doc.version(), view: self.view.clone(), paper: self.paper, width };
+        let key = LayoutKey { version: self.doc.version(), view: self.view.clone(), paper: self.paper, condensed: self.is_condensed(), width };
         if self.layout.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.made = None;
             let layout = match self.paper {
+                _ if self.is_condensed() => {
+                    let (made, sheets) = condensed(self.doc.score(), self.view.concert);
+                    self.made = Some(made);
+                    self.space_mm = sheets.space_mm;
+                    sheets.layout
+                }
                 Paper::Scroll if self.wraps() => self.engraver.layout(&self.doc, &self.view, Flow::Wrapped { width }),
                 Paper::Scroll => self.engraver.layout(&self.doc, &self.view, Flow::Continuous),
                 Paper::Pages => {
@@ -163,10 +177,26 @@ impl Editor {
             };
             self.layout = Some((key, layout));
         }
-        (&self.layout.as_ref().expect("just laid out").1, self.doc.score())
+        (&self.layout.as_ref().expect("just laid out").1, self.made.as_ref().unwrap_or(&self.doc).score())
+    }
+
+    pub fn is_condensed(&self) -> bool {
+        self.condensed.is_some()
+    }
+
+    /// Shows pairs of players on one staff, on pages.
+    pub fn show_condensed(&mut self) {
+        self.show_part(None);
+        self.writing = false;
+        self.selection = Selection::None;
+        self.condensed = Some(std::mem::replace(&mut self.paper, Paper::Pages));
     }
 
     pub fn pdf(&mut self) -> Vec<u8> {
+        if self.is_condensed() {
+            let (made, sheets) = condensed(self.score(), self.view.concert);
+            return engrave::pdf(&sheets, made.score());
+        }
         engrave::pdf(&sheets(&mut self.engraver, &self.doc, &self.view), self.doc.score())
     }
 
@@ -252,6 +282,10 @@ impl Editor {
     }
 
     pub fn show_part(&mut self, part: Option<usize>) {
+        if let Some(paper) = self.condensed.take() {
+            self.paper = paper;
+            self.selection = Selection::None;
+        }
         self.view.parts = match part {
             Some(p) => vec![p],
             None => (0..self.score().parts.len()).collect(),
@@ -2072,6 +2106,29 @@ fn sheets(engraver: &mut Engraver, doc: &Document, view: &View) -> Sheets {
     Sheets { name, layout, space_mm }
 }
 
+/// The condensed score on its paper, and the score that this is a layout of.
+fn condensed(score: &Score, concert: bool) -> (Document, Sheets) {
+    let shared = score.condensed(&[], &[]);
+    let doc = Document::new(shared.score);
+    let hidden = |p: &usize| shared.shared.iter().any(|s| *p == s.at + 1 || *p == s.at + 2);
+    let view = View { parts: (0..doc.score().parts.len()).filter(|p| !hidden(p)).collect(), concert };
+    let mut engraver = Engraver::default();
+    let first = sheets(&mut engraver, &doc, &view);
+    let (w, h) = score.pages(None).size(view.parts.len());
+    let mut space_mm = first.space_mm;
+    loop {
+        let k = 1.0 / space_mm;
+        let margin = 14.0 * k;
+        let (doc, layout) = engraver.condensed(score, concert, Flow::Pages { width: w * k, height: h * k, margin });
+        // Where players are apart there are more staves, which must fit too.
+        let fits = (h * k - 2.0 * margin) / layout.tallest();
+        if fits >= 1.0 || space_mm <= 0.6 {
+            return (doc, Sheets { name: "Condensed score".into(), layout, space_mm });
+        }
+        space_mm = (space_mm * fits * 0.98).max(0.6);
+    }
+}
+
 fn key_pitch(s: &Score, staff: StaffId, measure: usize, key: u8, concert: bool) -> Option<Pitch> {
     let instrument = s.parts[staff.part].at(measure);
     if instrument.is_kit() {
@@ -2111,6 +2168,27 @@ mod tests {
         assert_eq!(e.chord_at(first), "Em7/B");
         e.set_chord(first, " ");
         assert_eq!(marks(&e), []);
+    }
+
+    #[test]
+    fn a_condensed_score_is_read_on_pages_and_left_as_it_was_found() {
+        let mut e = Editor::new(score::demo());
+        let before = e.doc.version();
+        assert_eq!(e.paper, Paper::Scroll);
+        e.show_condensed();
+        assert_eq!((e.is_condensed(), e.paper), (true, Paper::Pages));
+        let (layout, shown) = e.laid_out(1000.0);
+        let pairs = shown.parts.iter().filter(|p| p.instrument.name.ends_with("1.2")).count();
+        let lines = layout.staves().iter().filter(|s| layout.shows(**s, 0)).count();
+        assert!(pairs > 0);
+        assert_eq!(lines + pairs, View::full(e.score(), false).staves(e.score()).len(), "two on one staff");
+        assert!(e.pdf().starts_with(b"%PDF"));
+        // To a part and back, where everything is as it was.
+        e.show_part(Some(0));
+        assert_eq!((e.is_condensed(), e.paper, e.view.parts.len()), (false, Paper::Scroll, 1));
+        e.show_part(None);
+        assert_eq!(e.laid_out(1000.0).1.parts.len(), e.score().parts.len());
+        assert_eq!(e.doc.version(), before);
     }
 
     fn editor() -> Editor {

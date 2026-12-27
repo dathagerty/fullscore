@@ -683,7 +683,8 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cu
     let mut shown: HashMap<(usize, usize, Side), Vec<(Pitch, bool)>> = HashMap::new();
     for n in read {
         if n.tied_in {
-            out.tied_in.push((top_line - n.written.diatonic(), goes_up(n.voice) && both));
+            let pos = top_line - n.written.diatonic();
+            out.tied_in.push((pos, if both { goes_up(n.voice) } else { pos <= 4 }));
         }
         if let Some(bracketed) = n.sign.filter(|_| !r.of.is_kit()) {
             shown.entry((n.voice, n.event, n.side)).or_default().push((n.written, bracketed));

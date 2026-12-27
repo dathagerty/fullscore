@@ -6,7 +6,7 @@ use crate::playback::Playhead;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Ui, pos2, vec2};
 use engrave::{Layout, Pt, Scene};
-use score::{Base, Bend, Dur, Frac, Head, Loc, MarkId, Pitch, Playable, Score, Tuplet, Turn};
+use score::{Base, Bend, Dur, Frac, Head, Loc, MarkId, Pitch, Playable, Score, StaffId, Tuplet, Turn};
 use std::sync::Arc;
 
 /// Width of the frozen instrument names, in points.
@@ -59,6 +59,7 @@ struct MeshKey {
     parts: Vec<usize>,
     concert: bool,
     paper: Paper,
+    condensed: bool,
     ranges: bool,
     selection: Selection,
     camera: Camera,
@@ -192,6 +193,7 @@ impl Canvas {
             parts: ed.view.parts.clone(),
             concert: ed.view.concert,
             paper: ed.paper,
+            condensed: ed.is_condensed(),
             ranges: self.ranges,
             selection: ed.selection,
             camera: cam,
@@ -438,7 +440,30 @@ impl Canvas {
         engrave::pt(start.x + (now.x - start.x) * gear, start.y + (now.y - start.y) * gear)
     }
 
+    /// In a condensed score a tap selects all of a measure, to play from there, and two go to where
+    /// it can be changed.
+    fn select_condensed(&mut self, ed: &mut Editor, width: f32, p: Pt, extend: bool, double: bool) {
+        let layout = ed.layout(width);
+        let Some(place) = layout.locate(p) else { return };
+        let part = layout.source(place.staff.part);
+        if double {
+            ed.show_part(None);
+            ed.select_measure(StaffId { part, ..place.staff }, place.measure, false);
+            self.go = true;
+            return;
+        }
+        let staves = ed.view.staves(ed.score());
+        let (Some(first), Some(last)) = (staves.first(), staves.last()) else { return };
+        if !extend {
+            ed.select_measure(*first, place.measure, false);
+        }
+        ed.select_measure(*last, place.measure, true);
+    }
+
     fn select(&mut self, ed: &mut Editor, width: f32, p: Pt, extend: bool, double: bool) {
+        if ed.is_condensed() {
+            return self.select_condensed(ed, width, p, extend, double);
+        }
         let reach = self.reach();
         let one = !extend && !ed.extend;
         let layout = ed.layout(width);
@@ -479,11 +504,12 @@ impl Canvas {
         let c = ed.cursor;
         let zoom = self.zoom;
         let gutter = if ed.wraps() { 0.0 } else { GUTTER / zoom };
+        let condensed = ed.is_condensed();
         let layout = ed.layout(width);
         let Some(x) = layout.x_of(c.measure, c.at) else { return };
         // A staff left out for being empty comes back when written on: show where that will be.
         let system = || layout.line_at(c.measure, 0.0).map(|r| r.min.y);
-        let Some(y) = layout.staff_top(c.staff, c.measure).or_else(system) else { return };
+        let Some(y) = layout.staff_top(c.staff, c.measure).filter(|_| !condensed).or_else(system) else { return };
         let (w, h) = (rect.width() / zoom, rect.height() / zoom);
         if x < self.offset.x + gutter + 4.0 || x > self.offset.x + w - 8.0 {
             self.offset.x = x - gutter - (w - gutter) * 0.3;
@@ -520,8 +546,12 @@ impl Canvas {
     /// Selected measures, behind the notes.
     fn underlay(&self, painter: &egui::Painter, ed: &mut Editor, width: f32, cam: Camera) {
         let Selection::Measures { .. } = ed.selection else { return };
-        let Some((staves, measures)) = ed.block() else { return };
+        let Some((mut staves, measures)) = ed.block() else { return };
+        let condensed = ed.is_condensed();
         let layout = ed.layout(width);
+        if condensed {
+            staves = layout.staves().to_vec();
+        }
         let mut boxes: Vec<engrave::Rect> = Vec::new();
         for m in measures {
             // Pages may leave some out.

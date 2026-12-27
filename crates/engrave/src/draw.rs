@@ -399,6 +399,7 @@ impl Layout {
         let y = s.staff_y[row];
         for (i, c) in staff.chords.iter().enumerate() {
             let middle = (c.heads.len() as f32 - 1.0) / 2.0;
+            let shared = staff.chords.iter().any(|d| d.voice != c.voice);
             for (n, h) in c.heads.iter().enumerate().filter(|(_, h)| h.tie) {
                 // The next event in this voice, here or over the barline.
                 let here = staff.chords.get(i + 1).filter(|d| d.voice == c.voice);
@@ -415,8 +416,9 @@ impl Layout {
                 // Start clear of any dots.
                 let dots = c.dots.iter().map(|d| d.0 + 0.45).fold(0.0, f32::max);
                 let from = s.x[u] + xs[c.col] + (h.dx + music_bounds(h.glyph).max.x).max(dots);
-                // Chords split their ties up and down; single notes curve away from the stem.
-                let over = if c.heads.len() > 1 { (n as f32) < middle || (n as f32 == middle && !c.up) } else { !c.up };
+                // Chords split their ties up and down; single notes curve away from the stem. Voices that
+                // share the staff keep to their side of it.
+                let over = if shared { goes_up(c.voice) } else if c.heads.len() > 1 { (n as f32) < middle || (n as f32 == middle && !c.up) } else { !c.up };
                 let elem = Some(Elem::new(c.loc(s.units[u].measure), Some(h.pitch)));
                 arc((from + 0.05, to - 0.05), (y + h.pos as f32 / 2.0, y + pos as f32 / 2.0), over, elem, out);
             }
@@ -425,7 +427,7 @@ impl Layout {
             for (pos, over) in &staff.tied_in {
                 let to = s.x[0] + eng.lead;
                 let y = y + *pos as f32 / 2.0;
-                arc((to - 2.0, to - 0.1), (y, y), *over || *pos <= 4, None, out);
+                arc((to - 2.0, to - 0.1), (y, y), *over, None, out);
             }
         }
     }
