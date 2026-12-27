@@ -8,7 +8,7 @@ use eframe::egui::{Context, RawInput, SafeAreaInsets};
 use eframe::egui_wgpu::WgpuSetup;
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
-use objc2::{ClassType, MainThreadMarker, Message, define_class};
+use objc2::{ClassType, MainThreadMarker, Message, define_class, msg_send};
 use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayback};
 use objc2_foundation::NSSet;
 use objc2_ui_kit::{
@@ -45,7 +45,12 @@ define_class!(
     unsafe impl UISceneDelegate for SceneDelegate {
         #[unsafe(method(scene:willConnectToSession:options:))]
         fn connect(&self, scene: &UIScene, _: &UISceneSession, options: &UISceneConnectionOptions) {
-            files::given(&options.URLContexts());
+            // Its header says that there always is a set, but without files there is none.
+            // SAFETY: the type is the one UIKit documents, but for that.
+            let given: Option<Retained<NSSet<UIOpenURLContext>>> = unsafe { msg_send![options, URLContexts] };
+            if let Some(files) = given {
+                files::given(&files);
+            }
             if let Ok(scene) = scene.retain().downcast::<UIWindowScene>() {
                 SCENE.set(Some(scene));
                 join();
