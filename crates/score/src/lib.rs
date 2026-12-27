@@ -57,7 +57,7 @@ pub use pages::{Pages, PaperSize, Turn};
 pub use pitch::{Interval, Key, Pitch, Step};
 pub use range::Playable;
 pub use signs::{Eyes, ReadNote, Reminder, Side};
-pub use take::Struck;
+pub use take::{Struck, voices};
 pub use tempo::{Gradual, Pace, PaceWords, TempoChange, pace_words};
 pub use rhythm::{Base, Dur, Tuplet, decompose, tuplet_groups};
 pub use time::{Groups, TimeLook, TimeSig};

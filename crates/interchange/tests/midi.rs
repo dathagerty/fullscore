@@ -252,3 +252,112 @@ fn a_change_of_instrument_changes_the_program() {
     let struck: Vec<(u8, u8)> = file[1].iter().filter(|e| e.1[0] & 0xF0 == 0x90).map(|e| (e.1[0], e.1[1])).collect();
     assert_eq!(struck, [(0x90, 72), (0x90, 72), (0x90, 72), (0x99, 38)]);
 }
+
+/// Where each part's notes start and how long they are, ties joined.
+fn sounding(s: &Score, part: usize) -> Vec<(Frac, i32, Frac)> {
+    let mut out = Vec::new();
+    for staff in 0..s.parts[part].staves.len() {
+        for v in 0..VOICES {
+            let mut open: Vec<(Frac, i32, Frac)> = Vec::new();
+            let mut start = Frac::ZERO;
+            for m in 0..s.measures.len() {
+                for (at, e) in with_onsets(s.voice(StaffId { part, staff }, m, v)) {
+                    for n in e.all_notes() {
+                        let key = n.pitch.midi();
+                        let tied = open.iter().position(|o| o.1 == key).map(|i| open.remove(i));
+                        let mut now = tied.unwrap_or((start + at, key, Frac::ZERO));
+                        now.2 += e.dur.len();
+                        if n.tie { open.push(now) } else { out.push(now) }
+                    }
+                }
+                start += s.measures[m].len();
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_score_comes_back_from_midi() {
+    let mut doc = Document::new(demo());
+    doc.edit(|t| t.set_time(4, TimeSig::new(3, 4)));
+    // Trills and tremolos are many notes in MIDI, and stay so.
+    let mut plain = doc.score().clone();
+    for e in plain.parts.iter_mut().flat_map(|p| &mut p.staves).flat_map(|s| &mut s.measures).flat_map(|m| &mut m.voices).flatten() {
+        e.tremolo = 0;
+        e.alternate.clear();
+        e.ornament = None;
+    }
+    let unfolded = perform::Unfolded::new(&plain);
+    let before = &unfolded.score;
+    let back = interchange::from_midi(&to_midi(&plain)).unwrap().score;
+    let names = |s: &Score| s.parts.iter().map(|p| p.instrument.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&back), names(before));
+    assert_eq!(back.header.title, before.header.title);
+    let shape = |s: &Score| s.measures.iter().map(|m| (m.time, m.len(), m.key)).collect::<Vec<_>>();
+    assert_eq!(shape(&back), shape(before));
+    for p in 0..before.parts.len() {
+        let (a, b) = (sounding(before, p), sounding(&back, p));
+        // Strokes on a drum have no length to speak of.
+        let kit = before.parts[p].instrument.is_kit();
+        let same = a.iter().filter(|n| b.iter().any(|m| m == *n || kit && (m.0, m.1) == (n.0, n.1))).count();
+        assert!(same * 10 >= a.len() * 9, "{same} of {} notes of part {p}", a.len());
+    }
+}
+
+/// A file with a division of 480 and these tracks.
+fn file(tracks: &[&[u8]]) -> Vec<u8> {
+    let mut out = [&b"MThd\0\0\0\x06\0\x01\0"[..], &[tracks.len() as u8], &480u16.to_be_bytes()].concat();
+    for t in tracks {
+        out.extend(b"MTrk");
+        out.extend((t.len() as u32).to_be_bytes());
+        out.extend(*t);
+    }
+    out
+}
+
+#[test]
+fn other_programs_write_midi_their_own_way() {
+    // Notes are let go by striking them with no force, without repeating what a message is.
+    let quarter = [0x83, 0x60];
+    let line = |keys: &[u8], channel: u8| {
+        let mut t = Vec::new();
+        for (i, k) in keys.iter().enumerate() {
+            t.push(0);
+            if i == 0 {
+                t.push(0x90 | channel);
+            }
+            t.extend([*k, 80]);
+            t.extend(quarter);
+            t.extend([*k, 0]);
+        }
+        t
+    };
+    // Two tracks without names for a piano: its hands. A time signature, and one track cut off.
+    let head = [0, 0xFF, 0x58, 4, 2, 2, 24, 8, 0, 0xFF, 0x51, 3, 0x07, 0xA1, 0x20, 0, 0xFF, 0x2F, 0];
+    let (right, left) = (line(&[72, 74, 76, 77], 0), line(&[48, 50, 52, 53], 1));
+    let s = interchange::from_midi(&file(&[&head, &right, &left])).unwrap().score;
+    assert_eq!((s.parts.len(), s.parts[0].staves.len(), s.measures.len()), (1, 2, 2));
+    assert_eq!(s.measures[0].time, TimeSig::new(2, 4));
+    assert_eq!(s.measures[0].tempo.as_ref().unwrap().quarters, 120.0);
+    let keys: Vec<i32> = sounding(&s, 0).iter().map(|n| n.1).collect();
+    assert_eq!(keys, [48, 72, 50, 74, 52, 76, 53, 77]);
+    // The tenth channel is for drums, whatever the track says.
+    let s = interchange::from_midi(&file(&[&line(&[36, 38, 36, 38], 9)])).unwrap().score;
+    assert!(s.parts[0].instrument.is_kit());
+    assert_eq!(sounding(&s, 0).len(), 4);
+}
+
+#[test]
+fn broken_midi_files_are_refused_or_read_as_far_as_they_go() {
+    let whole = to_midi(&demo());
+    for n in (0..whole.len()).step_by(whole.len() / 80) {
+        let _ = interchange::from_midi(&whole[..n]);
+        let mut odd = whole.clone();
+        odd[n] ^= 0x55;
+        let _ = interchange::from_midi(&odd);
+    }
+    assert!(interchange::from_midi(&file(&[])).is_err());
+    assert!(interchange::from_midi(b"MThd").is_err());
+}

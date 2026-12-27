@@ -24,6 +24,8 @@ pub struct Import {
 pub enum ImportError {
     /// Not a MusicXML file at all.
     NotMusicXml(String),
+    /// Not a MIDI file with music in it.
+    NotMidi(String),
     /// Valid MusicXML of a kind this can't read.
     Unsupported(&'static str),
 }
@@ -32,6 +34,7 @@ impl fmt::Display for ImportError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             ImportError::NotMusicXml(why) => write!(f, "It isn't readable MusicXML: {why}."),
+            ImportError::NotMidi(why) => write!(f, "It isn't a readable MIDI file: {why}."),
             ImportError::Unsupported(what) => write!(f, "It uses {what}, which can't be read yet."),
         }
     }

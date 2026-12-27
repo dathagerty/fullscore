@@ -6,13 +6,14 @@ use std::sync::mpsc::Sender;
 
 pub const EXTENSION: &str = "fullscore";
 
-/// Reads our own format or MusicXML, going by the content. Also returns what was left out.
+/// Reads our own format, MusicXML or MIDI, going by the content. Also returns what was left out.
 pub fn read(bytes: &[u8]) -> Result<(Score, Vec<String>), String> {
     if bytes.trim_ascii_start().starts_with(b"{") {
         let text = String::from_utf8_lossy(bytes);
         return from_json(&text).map(|s| (s, Vec::new())).map_err(|e| e.to_string());
     }
-    interchange::from_musicxml(bytes).map(|i| (i.score, i.lost)).map_err(|e| e.to_string())
+    let import = if interchange::is_midi(bytes) { interchange::from_midi(bytes) } else { interchange::from_musicxml(bytes) };
+    import.map(|i| (i.score, i.lost)).map_err(|e| e.to_string())
 }
 
 pub fn is_soundfont(bytes: &[u8]) -> bool {
@@ -36,7 +37,7 @@ mod platform {
     }
 
     pub fn open(tx: Sender<Reply>, ctx: eframe::egui::Context) {
-        pick("Scores", &[EXTENSION, "musicxml", "mxl", "xml", "json", "zip"], tx, ctx);
+        pick("Scores", &[EXTENSION, "musicxml", "mxl", "xml", "json", "zip", "mid", "midi"], tx, ctx);
     }
 
     pub fn open_sounds(tx: Sender<Reply>, ctx: eframe::egui::Context) {

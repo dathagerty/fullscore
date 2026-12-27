@@ -1,4 +1,4 @@
-//! Reads a score and writes it back as MusicXML, or as MIDI if that is what `OUT` ends in,
+//! Reads a score, from MusicXML or MIDI, and writes it back as MusicXML, or as MIDI if that is what `OUT` ends in,
 //! printing what was lost.
 //!
 //! `cargo run --example convert -- in.mxl out.musicxml`; `demo` as input uses the demonstration score.
@@ -9,7 +9,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let score = if from == "demo" {
         score::demo()
     } else {
-        let import = interchange::from_musicxml(&std::fs::read(from)?)?;
+        let bytes = std::fs::read(from)?;
+        let import = if interchange::is_midi(&bytes) { interchange::from_midi(&bytes)? } else { interchange::from_musicxml(&bytes)? };
         import.lost.iter().for_each(|l| println!("{l}"));
         import.score
     };

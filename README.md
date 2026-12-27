@@ -3,7 +3,7 @@
 A music notation editor for orchestral scores, on phone, tablet and desktop. Written in Rust, with its own score
 model, engraving engine and renderer.
 
-Your music stays yours: no account, no server, an [open file format](docs/file-format.md), and MusicXML in and out.
+Your music stays yours: no account, no server, an [open file format](docs/file-format.md), and MusicXML and MIDI in and out.
 
 **Status: early prototype.** You can write, edit, lay out, print and hear a score.
 
@@ -57,6 +57,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - PDF export of the score or any part, or of every part at once: in a zip file, or in one PDF to print.
 - What is heard saved as a WAV or FLAC file, of everyone or one part, at any speed, with a metronome to practise with if wanted.
 - MusicXML import and export, including players who change instrument. How beats go together, as in 7/8 that is 3+2+2, is told from the beams. Import lists whatever it had to leave out.
+- MIDI import: a part for each instrument, with voices, hands, triplets and tempo found again, also when it was played by a person and not written. How loud it was played, and lyrics, are left out.
 - MIDI export, with the score's barlines kept and its tempo marks, fermatas and dynamics as played.
 - Players who change instrument, as from flute to piccolo, with key, clef, sound and the words that tell them.
 - Cues in parts: small notes that show a resting player what another plays. They follow the score, so they cannot go stale either. In MusicXML they are hidden notes in the score, and find their way back.

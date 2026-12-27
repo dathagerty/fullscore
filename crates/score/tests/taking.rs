@@ -131,3 +131,25 @@ fn pickups_and_cut_time_are_counted_as_they_are_written() {
     doc.edit(|t| t.write_take(STAFF, 0, 0, &struck, Base::N16, &sounding));
     assert_eq!(shown(doc.score()), ["1/8 C4, 1/8 D4", "1/8:3/2 E4, 1/8:3/2 F4, 1/8:3/2 G4, 1/8 A4, 1/8 , 1/2 "]);
 }
+
+#[test]
+fn six_in_a_beat_are_told_from_other_notes() {
+    let (t, e, s) = ("1/16:3/2", "1/8:3/2", "1/16");
+    comes_back(TimeSig::new(4, 4), 1, 0.002, &[(t, 60), (t, 62), (t, 64), (t, 65), (t, 67), (t, 69), (s, 71), (s, 69), (s, 67), (s, 65), (e, 64), (e, 65), (e, 67), ("1/4", 60)]);
+}
+
+#[test]
+fn held_notes_get_a_voice_of_their_own() {
+    let n = |key, down, up| Struck { key, down, up };
+    let keys = |v: &[Struck]| v.iter().map(|n| n.key).collect::<Vec<_>>();
+    // A long low note under a line, then a chord, then a line over which one is held.
+    let played = [
+        n(48, 0.0, 1.0), n(72, 0.0, 0.24), n(74, 0.25, 0.51), n(76, 0.5, 0.99),
+        n(60, 1.0, 1.24), n(64, 1.0, 1.23), n(67, 1.01, 1.25),
+        n(80, 1.5, 2.0), n(60, 1.75, 2.0),
+    ];
+    let v = voices(&played);
+    assert_eq!(keys(&v[0]), [72, 74, 76, 64, 60, 67, 80]);
+    assert_eq!(keys(&v[1]), [48, 60]);
+    assert!(v[2].is_empty());
+}

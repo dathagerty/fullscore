@@ -1,14 +1,16 @@
-//! MusicXML, for moving scores to and from other notation programs, and MIDI for sequencers.
+//! MusicXML, for moving scores to and from other notation programs, and MIDI to and from sequencers.
 
 mod chords;
 mod cues;
 mod kits;
 mod midi;
+mod midi_in;
 mod read;
 mod signs;
 mod write;
 
 pub use midi::to_midi;
+pub use midi_in::{from_midi, is_midi};
 pub use read::{Import, ImportError, from_musicxml};
 pub use write::to_musicxml;
 

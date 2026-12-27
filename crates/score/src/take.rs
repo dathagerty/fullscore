@@ -1,5 +1,5 @@
 //! Writing down what was played in time. Nobody plays quite evenly, so every beat is taken to be
-//! divided in two again and again, or in three if that is clearly nearer.
+//! divided in two again and again, or in three or six if that is clearly nearer.
 
 use crate::*;
 use std::collections::BTreeMap;
@@ -26,10 +26,11 @@ struct Beat {
 const CLEARLY: f64 = 0.8;
 /// The same for a beat with one note besides that on the beat, which is far more often dotted.
 const ALONE: f64 = 0.45;
+const SIXTHS: f64 = 0.35;
 /// Keys this close, in shortest notes, are one chord.
 const TOGETHER: f64 = 0.3;
 
-/// Beats from the start of a measure, as long as anything was played.
+/// Beats from the start of a measure, as long as anything was played. The keys are in order.
 fn beats(s: &Score, first: usize, finest: Base, struck: &[Struck]) -> Vec<Beat> {
     let last = struck.iter().map(|n| n.up).fold(0.0, f64::max);
     let mut out: Vec<Beat> = Vec::new();
@@ -61,11 +62,19 @@ fn beats(s: &Score, first: usize, finest: Base, struck: &[Struck]) -> Vec<Beat> 
         if Dur::exactly(b.len, None).is_none_or(|d| d.dots > 0) || b.len < finest.len() {
             continue;
         }
-        let within: Vec<f64> = struck.iter().map(|n| (n.down - from) / len).filter(|t| (-0.1..0.95).contains(t)).collect();
+        let near = |t: f64| struck.partition_point(|n| n.down < from + len * t);
+        let within: Vec<f64> = struck[near(-0.1)..near(0.95)].iter().map(|n| (n.down - from) / len).collect();
         // What falls on the beat itself speaks for neither.
         let inner = || within.iter().filter(|t| (0.12..0.88).contains(*t));
         let off = |parts: f64| inner().map(|t| (t - (t * parts).round() / parts).abs()).sum::<f64>();
         let straight = off((b.len / b.step).to_f64());
+        // Six in a beat need more to show for them, as they are near to anything.
+        let sixths = off(6.0);
+        if inner().count() > 2 && sixths < straight.min(off(3.0)) * SIXTHS {
+            b.step = b.len / Frac::new(6, 1);
+            b.in_three = true;
+            continue;
+        }
         let clearly = if inner().count() > 1 { CLEARLY } else { ALONE };
         let threes = inner().any(|t| (0.2..0.8).contains(t));
         if threes && off(3.0) < straight * clearly {
@@ -104,11 +113,10 @@ fn end_of(beats: &[Beat], up: f64) -> Frac {
 fn chords(beats: &[Beat], struck: &[Struck]) -> Vec<(Frac, Frac, Vec<u8>)> {
     let end = beats.last().map_or(Frac::ZERO, |b| b.start + b.len);
     let mut at: BTreeMap<Frac, Vec<Struck>> = BTreeMap::new();
-    let mut struck = struck.to_vec();
-    struck.sort_by(|a, b| a.down.total_cmp(&b.down));
     let mut first = f64::NEG_INFINITY;
-    for n in &struck {
-        if n.down - first > beats.iter().map(|b| b.step.to_f64()).fold(1.0, f64::min) * TOGETHER {
+    let together = beats.iter().map(|b| b.step.to_f64()).fold(1.0, f64::min) * TOGETHER;
+    for n in struck {
+        if n.down - first > together {
             first = n.down;
         }
         let start = nearest(beats, first);
@@ -166,7 +174,8 @@ impl Tx<'_> {
         finest: Base,
         pitch: &dyn Fn(&Score, usize, u8) -> Option<Pitch>,
     ) -> Option<usize> {
-        let struck: Vec<Struck> = struck.iter().filter(|n| n.down.is_finite() && n.up.is_finite() && n.up > 0.0).copied().collect();
+        let mut struck: Vec<Struck> = struck.iter().filter(|n| n.down.is_finite() && n.up.is_finite() && n.up > 0.0).copied().collect();
+        struck.sort_by(|a, b| a.down.total_cmp(&b.down));
         let latest = struck.iter().map(|n| n.up).reduce(f64::max)?;
         // One more than the last note is in, as it may be a little early for the next.
         let total = |s: &Score| s.measures[first..].iter().map(|m| m.len()).sum::<Frac>().to_f64();
@@ -186,6 +195,9 @@ impl Tx<'_> {
             if start >= end {
                 break;
             }
+            // Only what reaches into the measure.
+            let chords = &chords[chords.partition_point(|c| c.1 <= start)..chords.partition_point(|c| c.0 < start + len)];
+            let beats = &beats[beats.partition_point(|b| b.start < start)..beats.partition_point(|b| b.start < start + len)];
             let mut cuts = vec![start, start + len];
             cuts.extend(chords.iter().flat_map(|c| [c.0, c.1]));
             cuts.extend(beats.iter().filter(|b| b.in_three).flat_map(|b| [b.start, b.start + b.len]));
@@ -228,4 +240,42 @@ impl Tx<'_> {
         }
         Some(last)
     }
+}
+
+/// How far keys may overlap, in whole notes, before they are held against each other.
+const OVERLAP: f64 = 0.032;
+
+/// Shares what was played out among as many voices as are needed for notes that are held while
+/// others come, the higher first. What still doesn't fit is in the last, and cut short there.
+pub fn voices(struck: &[Struck]) -> [Vec<Struck>; VOICES] {
+    let mut all = struck.to_vec();
+    all.sort_by(|a, b| a.down.total_cmp(&b.down).then(b.key.cmp(&a.key)));
+    let apart = |held: &Struck, next: f64| held.up <= next + OVERLAP.min((held.up - held.down) * 0.3);
+    let mut out: [Vec<Struck>; VOICES] = Default::default();
+    let mut from = 0;
+    while from < all.len() {
+        // As far as something is always held over.
+        let mut to = from + 1;
+        while to < all.len() && all[from..to].iter().rev().take(64).any(|h| !apart(h, all[to].down)) {
+            to += 1;
+        }
+        let mut lines: Vec<Vec<Struck>> = Vec::new();
+        for n in &all[from..to] {
+            let joins = |l: &Vec<Struck>| l.last().is_some_and(|h| {
+                (h.down - n.down).abs() < OVERLAP / 2.0 && ((h.up - n.up).abs() < OVERLAP || (h.up - h.down) / (n.up - n.down).max(1e-3) < 1.3 && (n.up - n.down) / (h.up - h.down).max(1e-3) < 1.3)
+            });
+            let free = |l: &Vec<Struck>| l.iter().rev().take(16).all(|h| apart(h, n.down));
+            let line = lines.iter().position(joins).or_else(|| lines.iter().position(free));
+            match line {
+                Some(i) => lines[i].push(*n),
+                None if lines.len() < VOICES => lines.push(vec![*n]),
+                None => lines[VOICES - 1].push(*n),
+            }
+        }
+        let height = |l: &Vec<Struck>| l.iter().map(|n| f64::from(n.key)).sum::<f64>() / l.len() as f64;
+        lines.sort_by(|a, b| height(b).total_cmp(&height(a)));
+        out.iter_mut().zip(lines).for_each(|(o, l)| o.extend(l));
+        from = to;
+    }
+    out
 }
