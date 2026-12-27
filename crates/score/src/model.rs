@@ -873,6 +873,9 @@ pub struct ByHand {
     pub slur_bend: Bends,
     #[serde(default, skip_serializing_if = "is_default")]
     pub phrase_bend: Bends,
+    /// How many staves below its own the note is written: see [`Score::written_on`].
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub cross: i8,
 }
 
 /// How far a slur was pulled from where it would be, in tenths of a staff space: its ends to the
@@ -1436,19 +1439,18 @@ impl Score {
         let (key, to_written) = self.written_key(loc.staff.part, loc.measure, concert);
         let here = self.event(loc).map_or((loc.at, 2, 0), |e| e.moment(loc.at, grace));
         // What counts is the place on the staff.
-        let lines = self.octaves(loc.staff, loc.measure);
+        let staff = self.event(loc).map_or(loc.staff, |e| self.written_on(loc.staff, e));
+        let lines = self.octaves(staff, loc.measure);
         let place = |diatonic: i32, at: Frac| diatonic - 7 * i32::from(in_octaves(&lines, at));
         let written = place(written_diatonic, loc.at);
         let mut best: Option<(Moment, i8)> = None;
-        for voice in 0..VOICES {
-            for (at, e) in with_onsets(self.voice(loc.staff, loc.measure, voice)) {
-                let notes = e.all_notes().map(|n| (e.moment(at, None), n.pitch));
-                let graces = e.all_graces().flat_map(|(id, g)| g.pitches.iter().map(move |p| (e.moment(at, Some(id)), *p)));
-                for (when, pitch) in notes.chain(graces) {
-                    let p = pitch.transpose(to_written);
-                    if when < here && place(p.diatonic(), at) == written && best.is_none_or(|(b, _)| when >= b) {
-                        best = Some((when, p.alter));
-                    }
+        for crate::Shown { at, event: e, .. } in self.shown(staff, loc.measure) {
+            let notes = e.all_notes().map(|n| (e.moment(at, None), n.pitch));
+            let graces = e.all_graces().flat_map(|(id, g)| g.pitches.iter().map(move |p| (e.moment(at, Some(id)), *p)));
+            for (when, pitch) in notes.chain(graces) {
+                let p = pitch.transpose(to_written);
+                if when < here && place(p.diatonic(), at) == written && best.is_none_or(|(b, _)| when >= b) {
+                    best = Some((when, p.alter));
                 }
             }
         }

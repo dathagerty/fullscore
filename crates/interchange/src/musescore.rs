@@ -766,7 +766,8 @@ impl<'a> Reader<'a> {
                     (false, false) => "<grace/>",
                 });
             }
-            notes.push(format!("<note{joined}>{x}"));
+            let home = if moved != 0 { format!(" home=\"{}\"", s + 1) } else { String::new() };
+            notes.push(format!("<note{joined}{home}>{x}"));
             written += 1;
         }
         let lyrics = all(n, "Lyrics").map(lyric).collect();

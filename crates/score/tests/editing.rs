@@ -353,7 +353,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":20"#, r#""version":21"#),
+        (r#""version":21"#, r#""version":22"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
         (r#""measures":[{},{}]"#, r#""measures":[{"voices":[[{"dur":"1/4"}],[]]},{}]"#),
@@ -494,7 +494,7 @@ fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
     for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#, r#""version":8"#, r#""version":9"#] {
-        let old = new.replacen(r#""version":20"#, version, 1);
+        let old = new.replacen(r#""version":21"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -738,7 +738,7 @@ fn files_from_when_there_were_two_voices_open() {
     assert_eq!(text.matches(one).count(), 1);
     // They always held both.
     let end = text.find("]]").expect("the end of the voices");
-    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":20"#, r#""version":9"#);
+    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":21"#, r#""version":9"#);
     assert_eq!(from_json(&old).unwrap(), *doc.score());
 }
 
@@ -1697,4 +1697,47 @@ fn rests_in_a_pickup_show_the_beats_that_lead_to_the_barline() {
         t.set_length(2, Frac::new(1, 4));
     });
     assert_eq!([0, 1, 2].map(|m| doc.score().late(m)), [Frac::new(3, 8), Frac::ZERO, Frac::new(3, 4)]);
+}
+
+#[test]
+fn a_note_on_the_other_staff_stays_in_its_voice() {
+    let i = vec![instrument("harp").unwrap(), instrument("violin").unwrap()];
+    let mut doc = Document::new(Score::new("", i, 1, TimeSig::new(4, 4), Key::new(0)));
+    let on = |staff, n| Loc { staff: StaffId { part: 0, staff }, measure: 0, voice: 0, at: Frac::new(n, 8) };
+    let (upper, lower) = (on(0, 0).staff, on(1, 0).staff);
+    doc.edit(|t| {
+        for (n, name) in ["C3", "F#4", "F4", "A3"].into_iter().enumerate() {
+            t.enter(on(1, n as i64), d("1/8"), &[p(name)]);
+        }
+        assert!(t.set_cross(on(1, 1), -1) && t.set_cross(on(1, 2), -1));
+        // There is nothing further up, nor below.
+        assert!(!t.set_cross(on(1, 1), -2) && !t.set_cross(on(1, 1), 1));
+        // Rests stay where they are.
+        assert!(!t.set_cross(on(1, 4), -1));
+        let violin = Loc { staff: StaffId { part: 1, staff: 0 }, ..on(0, 0) };
+        t.enter(violin, d("1/4"), &[p("C5")]);
+        assert!(!t.set_cross(violin, 1));
+    });
+    let s = doc.score();
+    assert_eq!(show(&doc, lower, 0), "C3 1/8, F#4 1/8, F4 1/8, A3 1/8, r 1/2");
+    let shown = |staff| s.shown(staff, 0).iter().filter(|e| !e.event.is_rest()).map(|e| e.index).collect::<Vec<_>>();
+    assert_eq!((shown(upper), shown(lower)), (vec![1, 2], vec![0, 3]));
+    assert!(s.has_guests(upper, 0) && !s.has_guests(lower, 0));
+    // Accidentals are read where the notes are.
+    let signs = |staff| s.read(staff, 0, false).iter().map(|n| (n.written.to_string(), n.needed)).collect::<Vec<_>>();
+    assert_eq!(signs(upper), [("F#4".to_string(), true), ("F4".to_string(), true)]);
+    assert_eq!(signs(lower), [("C3".to_string(), false), ("A3".to_string(), false)]);
+    assert_eq!(s.implied_alter(on(0, 2), None, p("F4").diatonic(), false), 1);
+    assert_eq!(s.implied_alter(on(1, 3), None, p("F4").diatonic(), false), 0);
+
+    assert_eq!(from_json(&to_json(s)).unwrap(), *s);
+    let bad = to_json(s).replacen(r#""cross":-1"#, r#""cross":-9"#, 1);
+    assert!(from_json(&bad).is_err());
+    let before = s.clone();
+    doc.undo();
+    doc.redo();
+    assert_eq!(*doc.score(), before);
+    // What is left of it stays there when it is cut short.
+    doc.edit(|t| t.enter(on(1, 1), d("1/16"), &[p("G4")]));
+    assert!(!doc.score().has_guests(upper, 0) || doc.score().event(on(1, 2)).unwrap().set.cross == -1);
 }

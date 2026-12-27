@@ -1282,3 +1282,35 @@ fn how_beats_go_together_is_told_from_the_beams() {
     let (found, by_hand) = there_and_back(TimeSig::new(9, 8), &[""], &[true], &part);
     assert_eq!((found, by_hand), (vec![String::new()], 1));
 }
+
+#[test]
+fn a_line_from_staff_to_staff_is_one_voice() {
+    let mut doc = Document::new(Score::new("", vec![instrument("harp").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let on = |staff, m, n| Loc { staff: StaffId { part: 0, staff }, measure: m, voice: 0, at: Frac::new(n, 8) };
+    doc.edit(|t| {
+        for (n, name) in ["C3", "G3", "E4", "C5"].into_iter().enumerate() {
+            t.enter(on(1, 0, n as i64), Dur::new(Base::Eighth), &[name.parse().unwrap()]);
+        }
+        t.enter(on(0, 1, 0), Dur::new(Base::Half), &["C5".parse().unwrap()]);
+        t.enter(on(1, 1, 0), Dur::new(Base::Half), &["C3".parse().unwrap()]);
+        t.set_cross(on(1, 0, 2), -1);
+        t.set_cross(on(1, 0, 3), -1);
+        t.set_dynamic(on(1, 0, 2), Some(Dynamic::F));
+        t.toggle_slur(on(1, 0, 0), on(1, 0, 3));
+    });
+    let import = back(doc.score());
+    assert_eq!(import.lost, Vec::<String>::new());
+    assert_eq!(import.score.parts[0].staves, doc.score().parts[0].staves);
+}
+
+#[test]
+fn two_voices_of_one_name_on_two_staves_are_not_one() {
+    let n = |step, staff| note(step, 4, "whole", &format!("<voice>1</voice><staff>{staff}</staff>"));
+    let bar = format!("{}<backup><duration>4</duration></backup>{}", n("C", 1), n("E", 2));
+    let text = doc(&format!("<measure number=\"1\"><attributes><divisions>1</divisions><staves>2</staves></attributes>{bar}</measure>"));
+    let s = interchange::read(text.as_bytes()).unwrap().score;
+    for staff in 0..2 {
+        let v = s.voice(StaffId { part: 0, staff }, 0, 0);
+        assert_eq!((v.len(), v[0].notes.len(), v[0].set.cross), (1, 1, 0));
+    }
+}

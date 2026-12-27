@@ -174,3 +174,18 @@ fn what_is_no_such_file_is_refused() {
     let music = format!("<Measure><voice>{wild}{}</voice></Measure>", note("quarter", 2_000_000_000, i32::MAX, "", ""));
     let _ = from_musescore(file("4.20", VIOLIN, &staff(1, &music)).as_bytes());
 }
+
+#[test]
+fn notes_moved_to_the_other_staff_stay_in_their_voice() {
+    let harp = "<Part><Staff/><Staff/><Instrument id=\"harp\"><longName>Harp</longName><trackName>Harp</trackName></Instrument></Part>";
+    let rest = "<Rest><durationType>measure</durationType><duration>4/4</duration></Rest>";
+    let run = [note("eighth", 48, 14, "", ""), note("eighth", 72, 14, "<staffMove>-1</staffMove>", ""), note("half", 48, 14, "", "")];
+    let lower = format!("<Measure><voice>{}<Rest><durationType>quarter</durationType></Rest></voice></Measure>", run.concat());
+    let upper = format!("<Measure><voice>{rest}</voice></Measure>");
+    let import = from_musescore(file("4.20", harp, &(staff(1, &upper) + &staff(2, &lower))).as_bytes()).unwrap();
+    assert_eq!(import.lost, Vec::<String>::new());
+    let s = import.score;
+    assert_eq!(pitches(voice(&s, 1, 0)), [48, 72, 48]);
+    assert_eq!(voice(&s, 1, 0).iter().map(|e| e.set.cross).collect::<Vec<_>>(), [0, -1, 0, 0]);
+    assert!(s.parts[0].staves[0].measures[0].is_silent());
+}

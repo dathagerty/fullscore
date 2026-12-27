@@ -666,6 +666,7 @@ fn event(s: &Score, e: &Event, loc: Loc, to_written: Interval, len: i64, voice: 
         x.close("direction");
     }
     let pen = Pen::new(s, loc, to_written);
+    let staff = staff.map(|_| s.written_on(loc.staff, e).staff + 1);
     graces(e, false, &pen, voice, staff, x);
     let kind = kind(e.dur.base);
     let before = if loc.at > Frac::ZERO {

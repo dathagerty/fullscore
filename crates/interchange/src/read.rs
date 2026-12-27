@@ -1,5 +1,6 @@
 use crate::chords;
 use crate::cues::{self, Cues, Heard};
+use crate::homes::{Homes, homes, is_split};
 use crate::kits::{self, Sounds};
 use crate::signs::Signs;
 use roxmltree::{Document, Node, ParsingOptions};
@@ -127,6 +128,8 @@ struct Raw {
     pair: Option<bool>,
     /// Accidentals over and under its ornament, as written.
     signs: [Option<i8>; 2],
+    /// How many staves below that of its voice it is written.
+    cross: i8,
     /// Whether its stem points up, if the file says.
     up: Option<bool>,
     /// The beam it is under, by number, and whether that goes on from a note before.
@@ -238,6 +241,8 @@ pub struct PartState {
     transposition: Interval,
     fifths: i8,
     pub clefs: BTreeMap<usize, Clef>,
+    /// Where its voices belong that go from staff to staff.
+    homes: Homes,
     /// The staff, voice and length of the last note that others can be stacked on.
     stem: Option<(usize, String, Frac)>,
 }
@@ -640,7 +645,7 @@ impl<'a> Reader<'a> {
     fn part(&mut self, part: usize, score: &mut Score) -> Result<(), ImportError> {
         let nodes = self.parts[part].clone();
         let staves = score.parts[part].staves.len();
-        let mut st = PartState { divisions: 1, ..Default::default() };
+        let mut st = PartState { divisions: 1, homes: homes(&nodes, staves), ..Default::default() };
         let mut bars: Vec<BTreeMap<(usize, String), Vec<Raw>>> = Vec::with_capacity(nodes.len());
         let mut marks = Marks::default();
         let mut slurs = Slurs::default();
@@ -763,6 +768,11 @@ impl<'a> Reader<'a> {
         let staff = number(n, "staff").map_or(0, |s| (s as usize).clamp(1, staves) - 1);
         let stem = st.stem.clone().filter(|_| child(n, "chord").is_some());
         let voice = text(n, "voice").or_else(|| stem.as_ref().map(|s| s.1.clone())).unwrap_or_else(|| "1".into());
+        let on = staff;
+        // Notes stay in their voice wherever they are written, unless parts of one chord go apart.
+        let home = st.homes.get(&(m, voice.clone())).copied();
+        let home = home.filter(|h| h.abs_diff(on) <= FARTHEST as usize && *h < staves && !is_split(n));
+        let staff = home.unwrap_or(on);
         if let Some(g) = child(n, "grace") {
             all(n, "lyric").for_each(|_| self.lose("syllables under grace notes"));
             let pitch = self.pitch(n, st, part, m, score);
@@ -774,9 +784,9 @@ impl<'a> Reader<'a> {
         }
         let mut len = written(n, st).unwrap_or(counted);
         // Notes on one stem last as long as the first, whatever they say.
-        match stem.filter(|s| s.0 == staff && s.1 == voice) {
+        match stem.filter(|s| s.0 == on && s.1 == voice) {
             Some(s) => len = s.2,
-            None => st.stem = Some((staff, voice.clone(), len)),
+            None => st.stem = Some((on, voice.clone(), len)),
         }
         let pitch = self.pitch(n, st, part, m, score);
         let tie = all(n, "tie").any(|t| t.attribute("type") == Some("start"));
@@ -804,7 +814,8 @@ impl<'a> Reader<'a> {
                 };
                 let up = text(n, "stem").and_then(|s| ["down", "up"].iter().position(|w| *w == s)).map(|i| i == 1);
                 let joined = n.attribute("joined").map(|j| j == "yes");
-                list.push(Raw { at, len, dur, joined, event: Event::rest(Dur::new(Base::Quarter)), pair: None, signs: [None; 2], up, beam });
+                let cross = if pitch.is_some() { on as i8 - staff as i8 } else { 0 };
+                list.push(Raw { cross, at, len, dur, joined, event: Event::rest(Dur::new(Base::Quarter)), pair: None, signs: [None; 2], up, beam });
                 list.len() - 1
             }
         };
@@ -1819,6 +1830,9 @@ impl<'a> Reader<'a> {
                 if !e.is_rest() && r.beam.is_none_or(|b| !self.between.contains(&b.0)) {
                     e.set.stem = r.up.map(Way::of);
                 }
+                if !e.is_rest() {
+                    e.set.cross = r.cross;
+                }
                 if i + 1 == n {
                     e.gliss = r.event.gliss && !e.is_rest();
                     e.after = r.event.after.clone();
@@ -2041,9 +2055,9 @@ fn needed_signs(part: usize, score: &mut Score) {
         let needed: Vec<Vec<ReadNote>> = (0..score.measures.len())
             .map(|m| score.read(id, m, false).into_iter().filter(|r| r.needed || kit(m)).collect())
             .collect();
-        for (all, measure) in needed.iter().zip(&mut score.parts[part].staves[staff].measures) {
+        for (m, all) in needed.iter().enumerate() {
             for r in all {
-                let e = &mut measure.voices[r.voice][r.event];
+                let e = &mut score.parts[part].staves[r.staff.staff].measures[m].voices[r.voice][r.event];
                 let side = if r.side == Side::Second { &mut e.alternate } else { &mut e.notes };
                 let shown = |n: &&mut Note| n.pitch == r.sounding && n.reminder == Reminder::Shown;
                 side.iter_mut().filter(shown).filter(|_| !matches!(r.side, Side::Grace(_))).for_each(|n| n.reminder = Reminder::None);

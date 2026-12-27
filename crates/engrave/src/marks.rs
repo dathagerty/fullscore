@@ -4,7 +4,7 @@
 
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::Unit;
-use crate::measure::{CHORD, Chord, SUNG};
+use crate::measure::{self, CHORD, Chord, SUNG};
 use crate::scene::{Pt, across, pt};
 use crate::smufl::{self, CODA, HEAD, PED, SEGNO, SMALL, WAVE_STEP, barline};
 use score::*;
@@ -150,6 +150,8 @@ fn bend(p: &mut [Pt; 4], b: Bend, ends: [bool; 2]) {
 pub struct Crossing {
     pub rows: [usize; 2],
     pub id: SlurId,
+    /// Whether it starts here and whether it ends here.
+    pub whole: [bool; 2],
     bend: Bend,
     ends: [Pt; 2],
     over: bool,
@@ -182,7 +184,7 @@ impl Crossing {
             h += 0.4;
         }
         let mut c = curve(h);
-        bend(&mut c, self.bend, [true; 2]);
+        bend(&mut c, self.bend, self.whole);
         c
     }
 }
@@ -490,15 +492,16 @@ impl Line<'_> {
             let mut bottom = staves().map(|s| s.bottom).fold(f32::MIN, f32::max);
 
             let first_slur = out.slurs.len();
-            for voice in 0..VOICES {
-                self.slurs(row, voice, &xs, &spans.arcs, &mut out.slurs);
-            }
+            self.slurs(row, &xs, &spans.arcs, &mut out);
             self.leaps(row, &xs, &spans.leaps, &mut out);
             let first_mark = out.marks.len();
             let slurs = &out.slurs[first_slur..];
             let mut ornaments = Vec::new();
-            for voice in 0..VOICES {
-                self.ornaments(row, voice, &xs, slurs, &mut ornaments);
+            let mut who: Vec<(StaffId, usize)> = staves().flat_map(|s| s.chords.iter().map(|c| (c.staff, c.voice))).collect();
+            who.sort_by_key(|w| (w.0 != self.staves[row], w.0.staff, w.1));
+            who.dedup();
+            for (staff, voice) in who {
+                self.ornaments(row, (staff, voice), &xs, slurs, &mut ornaments);
             }
             self.octave_lines(row, &xs, &spans.shifts, slurs, &mut ornaments);
             let around = Around { slurs, ornaments: &ornaments };
@@ -769,8 +772,20 @@ impl Line<'_> {
                 }
             }
             for t in &e.tuplets {
-                let (Some(f), Some(l)) = (e.chords.get(t.chords.start), e.chords.get(t.chords.end - 1)) else { continue };
-                cover(at(f.col), at(l.col) + HEAD, t.y - 1.0, t.y + 1.0);
+                cover(at(t.cols.0), at(t.cols.1) + HEAD, t.y - 1.0, t.y + 1.0);
+            }
+            // Where a beam between staves is going to be.
+            for k in &self.units[u].eng.knees {
+                let Some((over, under)) = k.between(&self.units[u].eng) else { continue };
+                let cols = k.all(&self.units[u].eng).map(|(_, c)| c.col);
+                let (a, b) = (cols.clone().min().unwrap_or(0), cols.max().unwrap_or(0));
+                // It may slope, and have a number on either side.
+                let room = if k.number.is_some() { 2.2 } else { 1.0 };
+                if k.rows().0 == row {
+                    cover(at(a), at(b) + HEAD, 0.0, over + k.thickness() + room);
+                } else if k.rows().1 == row {
+                    cover(at(a), at(b) + HEAD, under - room, 0.0);
+                }
             }
             if self.units[u].eng.span > 1 {
                 cover(self.x[u], self.x[u + 1], -2.6, bottom_line);
@@ -854,21 +869,23 @@ impl Line<'_> {
     }
 
     /// Ornaments and breaths of one voice, over the staff or, for the lower of two voices, under it.
-    fn ornaments(&self, row: usize, voice: usize, xs: &[Vec<f32>], slurs: &[Slur], out: &mut Vec<Mark>) {
+    fn ornaments(&self, row: usize, who: (StaffId, usize), xs: &[Vec<f32>], slurs: &[Slur], out: &mut Vec<Mark>) {
         let edge = self.x[self.x.len() - 1] - 0.4;
         // Where a note ends, or the graces after it begin.
         let end_of = |loc: Loc| {
             let Some(u) = self.unit_of(loc.measure) else { return edge };
-            let chords = &self.units[u].eng.staves[row].chords;
-            let Some(c) = chords.iter().find(|c| c.voice == voice && c.at == loc.at) else { return edge };
+            let Some((_, c)) = self.units[u].eng.find(who.0, who.1, |c| c.at == loc.at) else { return edge };
             let end = self.x[u] + self.units[u].eng.x_at(c.at + c.dur.len(), &xs[u]);
             let after = c.graces.iter().filter(|g| g.grace.is_some_and(|g| g.after));
             end + after.map(|g| g.dx - g.left).fold(-0.2, f32::min) - 0.3
         };
         for (u, unit) in self.units.iter().enumerate() {
             let chords = &unit.eng.staves[row].chords;
-            let under = !goes_up(voice) && chords.iter().any(|c| c.voice != voice);
-            for c in chords.iter().filter(|c| c.voice == voice && c.after == Some(Articulation::Caesura)) {
+            let mine = |c: &&Chord| (c.staff, c.voice) == who;
+            // Below others where its stems are, too.
+            let low = if who.0 == self.staves[row] { !goes_up(who.1) } else { who.0.staff > self.staves[row].staff };
+            let under = low && !chords.iter().all(|c| mine(&c));
+            for c in chords.iter().filter(mine).filter(|c| c.after == Some(Articulation::Caesura)) {
                 // Through the top line, whatever is near: there is room for it.
                 let x = end_of(c.loc(unit.measure)) - 1.4;
                 let y = smufl::lines(unit.eng.staves[row].lines).0 + 1.0;
@@ -878,7 +895,7 @@ impl Line<'_> {
                 let m = Mark { row, x0, x1, y: 0.0, sign, id: None };
                 out.push(self.beside(m, xs, Around { slurs, ornaments: out }, gap, under));
             };
-            for c in chords.iter().filter(|c| c.voice == voice && !c.heads.is_empty()) {
+            for c in chords.iter().filter(mine).filter(|c| !c.heads.is_empty()) {
                 let loc = c.loc(unit.measure);
                 if let Some(a) = c.after.filter(|a| *a != Articulation::Caesura) {
                     let x = end_of(loc) - 0.5;
@@ -1008,7 +1025,7 @@ impl Line<'_> {
             placed.entry((j.voice, j.verse)).or_default();
         }
         for (u, unit) in self.units.iter().enumerate() {
-            for c in &unit.eng.staves[row].chords {
+            for c in unit.eng.of(staff) {
                 let x = self.x[u] + xs[u][c.col];
                 for w in &c.words {
                     placed.entry((c.voice, w.verse)).or_default().insert((unit.measure, c.at), (x + w.x0, x + w.x1));
@@ -1022,7 +1039,7 @@ impl Line<'_> {
         let mut end = bottom;
         for (&(voice, verse), syllables) in &placed {
             for (u, unit) in self.units.iter().enumerate() {
-                for c in unit.eng.staves[row].chords.iter().filter(|c| c.voice == voice) {
+                for c in unit.eng.of(staff).filter(|c| c.voice == voice) {
                     let x = self.x[u] + xs[u][c.col];
                     for w in c.words.iter().filter(|w| w.verse == verse) {
                         let sign = Sign::Syllable(w.text.clone(), c.loc(unit.measure), verse);
@@ -1071,7 +1088,7 @@ impl Line<'_> {
         let mut points: Vec<((usize, Frac), Mark)> = Vec::new();
         for (u, unit) in self.units.iter().enumerate() {
             let start = points.len();
-            for c in &unit.eng.staves[row].chords {
+            for c in unit.eng.of(staff) {
                 let Some(g) = c.dynamic.filter(|_| mine(self.score.dynamic_is_above(c.loc(unit.measure), &ends))) else { continue };
                 let b = music_bounds(g);
                 let x0 = self.x[u] + xs[u][c.col] + HEAD / 2.0 - (b.max.x - b.min.x) / 2.0;
@@ -1092,6 +1109,21 @@ impl Line<'_> {
                 let x0 = after.fold(self.x[u] + unit.eng.x_at(d.at, &xs[u]), f32::max);
                 let x1 = x0 + text_width(Face::Italic, text, WORDS);
                 points.push((moment, Mark { row, x0, x1, y: 0.0, sign: Sign::Words(Face::Italic, text.clone()), id: Some(id) }));
+            }
+        }
+
+        // Beside the stems that go up from the staff below to a beam under this one.
+        for ((measure, _), m) in points.iter_mut().filter(|(_, m)| !over && matches!(m.sign, Sign::Dynamic(_))) {
+            let Some(u) = self.unit_of(*measure) else { continue };
+            let eng = &self.units[u].eng;
+            let knees = eng.knees.iter().filter(|k| k.way.is_none() && k.rows().0 == row);
+            let stems = knees.flat_map(|k| k.all(eng)).filter_map(|(_, c)| Some(self.x[u] + xs[u][c.col] + c.stem.as_ref().filter(|s| s.up)?.dx));
+            for x in stems {
+                let (left, right) = (m.x1 + 0.5 - x, x + 0.4 - m.x0);
+                if left > 0.0 && right > 0.0 {
+                    let by = if left < right + 0.5 { -left } else { right };
+                    (m.x0, m.x1) = (m.x0 + by, m.x1 + by);
+                }
             }
         }
 
@@ -1170,32 +1202,92 @@ impl Line<'_> {
     }
 
     /// Slurs with an end on this system, or that go on right through it. Phrase marks come last, over
-    /// the rest.
-    fn slurs(&self, row: usize, voice: usize, xs: &[Vec<f32>], arcs: &[Arc], out: &mut Vec<Slur>) {
-        let chords = |u: usize| self.units[u].eng.staves[row].chords.iter().enumerate().filter(|(_, c)| c.voice == voice);
-        for u in 0..self.units.len() {
-            for (_, c) in chords(u) {
+    /// the rest. Each is with the staff its notes are on, or the upper one if there are two.
+    fn slurs(&self, row: usize, xs: &[Vec<f32>], arcs: &[Arc], out: &mut Marks) {
+        for (u, unit) in self.units.iter().enumerate() {
+            for c in &unit.eng.staves[row].chords {
                 for (side, _) in c.grace_slurs.iter().enumerate().filter(|s| *s.1) {
-                    out.extend(self.grace_slur(row, (u, c), side == 1, xs));
+                    out.slurs.extend(self.grace_slur(row, (u, c), side == 1, xs));
                 }
             }
         }
         let first = self.units[0].measure;
         let last = &self.units[self.units.len() - 1];
         let end = last.measure + last.eng.span;
-        let find = |(measure, at): (usize, Frac)| {
-            let u = self.unit_of(measure)?;
-            chords(u).find(|(_, c)| c.at == at).map(|_| (u, at))
-        };
-        let mine = arcs.iter().filter(|a| (a.staff, a.voice) == (self.staves[row], voice));
-        let drawn = out.len();
-        for a in mine.filter(|a| a.from.0 < end && a.to.0 >= first) {
-            let ends = [a.from, a.to].map(|m| if (first..end).contains(&m.0) { find(m).map(Some) } else { Some(None) });
-            let [Some(from), Some(to)] = ends else { continue };
-            let inner = if a.phrase { &out[drawn..] } else { &[] };
-            let s = self.slur(row, [voice; 2], [from, to], a.id, xs, inner);
-            out.extend(s);
+        let here = self.staves[row];
+        let alone = self.staves.iter().filter(|s| s.part == here.part).count() == 1;
+        let mine = |a: &&Arc| if alone { a.staff == here } else { a.staff.part == here.part };
+        let arcs: Vec<&Arc> = arcs.iter().filter(mine).filter(|a| a.from.0 < end && a.to.0 >= first).collect();
+        let mut voices: Vec<(StaffId, usize)> = arcs.iter().map(|a| (a.staff, a.voice)).collect();
+        voices.sort_by_key(|v| (v.0.staff, v.1));
+        voices.dedup();
+        for (staff, voice) in voices {
+            let find = |(measure, at): (usize, Frac)| {
+                let u = self.unit_of(measure)?;
+                self.units[u].eng.find(staff, voice, |c| c.at == at).map(|_| (u, at))
+            };
+            let drawn = out.slurs.len();
+            for a in arcs.iter().filter(|a| (a.staff, a.voice) == (staff, voice)) {
+                let ends = [a.from, a.to].map(|m| if (first..end).contains(&m.0) { find(m).map(Some) } else { Some(None) });
+                let [Some(from), Some(to)] = ends else { continue };
+                if !alone {
+                    let notes = self.under(staff, voice, [from, to]);
+                    let rows = || notes.iter().map(|n| n.1);
+                    if rows().min() != Some(row) {
+                        continue;
+                    }
+                    if rows().max() != Some(row) {
+                        let whole = [from.is_some(), to.is_some()];
+                        out.crossings.extend(self.crossing(&notes, None, whole, a.id, xs));
+                        continue;
+                    }
+                }
+                let inner = if a.phrase { &out.slurs[drawn..] } else { &[] };
+                let s = self.slur(row, [(staff, voice); 2], [from, to], a.id, xs, inner);
+                out.slurs.extend(s);
+            }
         }
+    }
+
+    /// The notes of a voice from one moment to another, with their units and rows.
+    fn under(&self, staff: StaffId, voice: usize, [from, to]: [Option<(usize, Frac)>; 2]) -> Vec<(usize, usize, &Chord)> {
+        let last = self.units.len() - 1;
+        let (a, b) = (from.unwrap_or((0, Frac::ZERO)), to.unwrap_or((last, self.units[last].eng.len)));
+        let mut out: Vec<(usize, usize, &Chord)> = Vec::new();
+        for u in a.0..=b.0 {
+            let rows = self.units[u].eng.staves.iter().enumerate().filter(|(row, _)| self.staves[*row].part == staff.part);
+            let all = rows.flat_map(|(row, s)| s.chords.iter().map(move |c| (u, row, c)));
+            out.extend(all.filter(|(_, _, c)| (c.staff, c.voice) == (staff, voice) && !c.heads.is_empty() && (u, c.at) >= a && (u, c.at) <= b));
+        }
+        out.sort_by_key(|n| (n.0, n.2.at));
+        out
+    }
+
+    /// A slur over notes on more than one staff, or what there is of it on this system.
+    fn crossing(&self, notes: &[(usize, usize, &Chord)], usual: Option<bool>, whole: [bool; 2], id: SlurId, xs: &[Vec<f32>]) -> Option<Crossing> {
+        let x = |u: usize, c: &Chord| self.x[u] + xs[u][c.col] + c.dx + HEAD * c.scale / 2.0;
+        let (first, last) = (notes.first()?, notes.last()?);
+        let (f, t) = (first.2, last.2.sides().last()?);
+        // Over, unless all stems point up and leave the room under them free.
+        let usual = usual.unwrap_or_else(|| !notes.iter().all(|n| n.2.up));
+        let over = self.score.slur_shape(id).way.map_or(usual, |w| w == Way::Up);
+        let edge = |c: &Chord| {
+            // The stem to a beam between staves is longer than it says.
+            let head = |h: Option<&measure::Head>| h.map_or(2.0, |h| h.pos as f32 / 2.0);
+            match (c.knee && c.up == over, over) {
+                (true, true) => head(c.heads.first()) - 0.9,
+                (true, false) => head(c.heads.last()) + 0.9,
+                (_, true) => c.top() - 0.4,
+                (_, false) => c.bottom() + 0.4,
+            }
+        };
+        let beside = |c: &Chord| if c.knee && c.up == over { if over { -HEAD * 0.4 } else { HEAD * 0.4 } } else { 0.0 };
+        let start = if whole[0] { x(first.0, f) + beside(f) } else { self.x[0] + self.units[0].eng.lead - 1.5 };
+        let end = if whole[1] { x(last.0, t) + beside(t) } else { self.x[self.x.len() - 1] - 0.4 };
+        let ends = [pt(start, edge(f)), pt(end, edge(t))];
+        let places = notes.iter().map(|(u, row, c)| (*row, pt(x(*u, c), edge(c))));
+        let under = places.filter(|(_, p)| p.x > start && p.x < end).collect();
+        Some(Crossing { rows: [first.1, last.1], id, bend: self.score.slur_shape(id).bends.of(self.part), ends, whole, over, under })
     }
 
     /// Slurs from this staff to another voice, or what there is of them on this system.
@@ -1203,49 +1295,45 @@ impl Line<'_> {
         let first = self.units[0].measure;
         let last = &self.units[self.units.len() - 1];
         let here = first..last.measure + last.eng.span;
-        let row_of = |l: &Loc| self.staves.iter().position(|s| *s == l.staff);
         for (from, to) in leaps.iter().filter(|(a, b)| a.measure < here.end && b.measure >= here.start) {
-            let (Some(a), Some(b)) = (row_of(from), row_of(to)) else { continue };
+            if from.staff.part != self.staves[row].part {
+                continue;
+            }
             let id = SlurId::Leap(*from, *to);
-            let chord = |row: usize, l: &Loc| {
+            // The unit and row of a note, or none if it is on another system.
+            let find = |l: &Loc| {
+                if !here.contains(&l.measure) {
+                    return Some(None);
+                }
                 let u = self.unit_of(l.measure)?;
-                self.units[u].eng.staves[row].chords.iter().find(|c| (c.voice, c.at) == (l.voice, l.at)).map(|c| (u, c))
+                let (row, c) = self.units[u].eng.find(l.staff, l.voice, |c| c.at == l.at)?;
+                Some(Some((u, row, c)))
             };
-            match (here.contains(&from.measure), here.contains(&to.measure)) {
-                (true, true) if a == b => {
-                    let (Some(f), Some(t)) = (chord(a, from), chord(a, to)) else { continue };
-                    if a == row {
-                        let s = self.slur(row, [from.voice, to.voice], [Some((f.0, from.at)), Some((t.0, to.at))], id, xs, &[]);
-                        out.slurs.extend(s);
+            let (Some(a), Some(b)) = (find(from), find(to)) else { continue };
+            let who = |l: &Loc| (l.staff, l.voice);
+            let own = self.staves[row] == from.staff;
+            match (a, b) {
+                (Some(f), Some(t)) if f.1 == t.1 && from.staff == to.staff => {
+                    if f.1 == row {
+                        out.slurs.extend(self.slur(row, [who(from), who(to)], [Some((f.0, from.at)), Some((t.0, to.at))], id, xs, &[]));
                     }
                 }
-                (true, true) if a == row => {
-                    let (Some((u, f)), Some((v, t))) = (chord(a, from), chord(b, to)) else { continue };
-                    let Some(t) = t.sides().last() else { continue };
-                    let x = |u: usize, c: &Chord| self.x[u] + xs[u][c.col] + c.dx + HEAD * c.scale / 2.0;
-                    // Over, unless all stems point up and leave the room under them free.
-                    let over = self.score.slur_shape(id).way.map_or(!(f.up && t.up), |w| w == Way::Up);
-                    let edge = |c: &Chord| if over { c.top() - 0.4 } else { c.bottom() + 0.4 };
-                    let ends = [pt(x(u, f), edge(f)), pt(x(v, t), edge(t))];
-                    let mut under = Vec::new();
-                    for (row, voice) in [(a, from.voice), (b, to.voice)] {
-                        for (u, unit) in self.units.iter().enumerate().take(v + 1).skip(u) {
-                            let chords = unit.eng.staves[row].chords.iter().filter(|c| c.voice == voice && !c.heads.is_empty());
-                            let places = chords.map(|c| pt(x(u, c), edge(c)));
-                            under.extend(places.filter(|p| p.x > ends[0].x && p.x < ends[1].x).map(|p| (row, p)));
-                        }
-                    }
-                    out.crossings.push(Crossing { rows: [a, b], id, bend: self.score.slur_shape(id).bends.of(self.part), ends, over, under });
+                (Some(f), Some(t)) if f.1 == row => {
+                    let ends = [Some((f.0, from.at)), Some((t.0, to.at))];
+                    let mut notes = self.under(from.staff, from.voice, ends);
+                    notes.extend(self.under(to.staff, to.voice, ends));
+                    // From the one note to the other, over whatever is between.
+                    let (Some(i), Some(j)) = (notes.iter().position(|n| std::ptr::eq(n.2, f.2)), notes.iter().position(|n| std::ptr::eq(n.2, t.2))) else { continue };
+                    let (f, t) = (notes[i], notes[j]);
+                    notes.retain(|n| !std::ptr::eq(n.2, f.2) && !std::ptr::eq(n.2, t.2));
+                    let ups = f.2.up && t.2.up;
+                    notes.insert(0, f);
+                    notes.push(t);
+                    out.crossings.extend(self.crossing(&notes, Some(!ups), [true; 2], id, xs));
                 }
-                (true, false) if a == row => {
-                    let start = chord(a, from).map(|c| (c.0, from.at));
-                    out.slurs.extend(start.and_then(|s| self.slur(row, [from.voice; 2], [Some(s), None], id, xs, &[])));
-                }
-                (false, true) if b == row => {
-                    let end = chord(b, to).map(|c| (c.0, to.at));
-                    out.slurs.extend(end.and_then(|e| self.slur(row, [to.voice; 2], [None, Some(e)], id, xs, &[])));
-                }
-                (false, false) if a == row => out.slurs.extend(self.slur(row, [from.voice; 2], [None; 2], id, xs, &[])),
+                (Some(f), None) if f.1 == row => out.slurs.extend(self.slur(row, [who(from); 2], [Some((f.0, from.at)), None], id, xs, &[])),
+                (None, Some(t)) if t.1 == row => out.slurs.extend(self.slur(row, [who(to); 2], [None, Some((t.0, to.at))], id, xs, &[])),
+                (None, None) if own => out.slurs.extend(self.slur(row, [who(from); 2], [None; 2], id, xs, &[])),
                 _ => {}
             }
         }
@@ -1289,7 +1377,7 @@ impl Line<'_> {
     fn slur(
         &self,
         row: usize,
-        voices: [usize; 2],
+        voices: [(StaffId, usize); 2],
         [from, to]: [Option<(usize, Frac)>; 2],
         id: SlurId,
         xs: &[Vec<f32>],
@@ -1297,18 +1385,19 @@ impl Line<'_> {
     ) -> Option<Slur> {
         let end = self.units.len() - 1;
         let (a, b) = (from.unwrap_or((0, Frac::ZERO)), to.unwrap_or((end, self.units[end].eng.len)));
+        let who = |c: &Chord| (c.staff, c.voice);
         let mut under: Vec<(f32, &Chord)> = Vec::new();
         // The chords at both ends.
         let (mut f, mut l) = (None, None);
         let mut small: Vec<(f32, &Chord)> = Vec::new();
         for u in a.0..=b.0 {
             for c in &self.units[u].eng.staves[row].chords {
-                if (u, c.at) >= a && (u, c.at) <= b && voices.contains(&c.voice) && !c.heads.is_empty() {
+                if (u, c.at) >= a && (u, c.at) <= b && voices.contains(&who(c)) && !c.heads.is_empty() {
                     let place = |c: &'_ Chord| self.x[u] + xs[u][c.col] + c.dx + HEAD * c.scale / 2.0;
-                    if c.voice == voices[0] && (from.is_none() || (u, c.at) == a) {
+                    if who(c) == voices[0] && (from.is_none() || (u, c.at) == a) {
                         f = f.or(c.sides().next().map(|c| (place(c), c)));
                     }
-                    if c.voice == voices[1] && (to.is_none() || (u, c.at) == b) {
+                    if who(c) == voices[1] && (to.is_none() || (u, c.at) == b) {
                         l = c.sides().last().map(|c| (place(c), c)).or(l);
                     }
                     under.extend(c.sides().map(|c| (place(c), c)));
@@ -1317,8 +1406,8 @@ impl Line<'_> {
             }
         }
         let (f, l) = (f?, l?);
-        let both = self.units[a.0].eng.staves[row].chords.iter().any(|c| c.voice != voices[0]);
-        let over = if let Some(w) = self.score.slur_shape(id).way { w == Way::Up } else if both { voices.into_iter().any(goes_up) } else { under.iter().any(|(_, c)| !c.up) };
+        let both = self.units[a.0].eng.staves[row].chords.iter().any(|c| c.staff == self.staves[row] && who(c) != voices[0]);
+        let over = if let Some(w) = self.score.slur_shape(id).way { w == Way::Up } else if both { voices.into_iter().any(|v| goes_up(v.1)) } else { under.iter().any(|(_, c)| !c.up) };
         let edge = |c: &Chord| if over { c.top() - 0.4 } else { c.bottom() + 0.4 };
         let sign = if over { -1.0 } else { 1.0 };
         let start = if from.is_some() { pt(f.0, edge(f.1)) } else { pt(self.x[0] + self.units[0].eng.lead - 1.5, edge(f.1)) };

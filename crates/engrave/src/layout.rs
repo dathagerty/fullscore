@@ -350,6 +350,9 @@ impl Layout {
                 7.5
             };
             let down = (edges(i - 1).1 + base - edges(i).0).max(bottom[i - 1] - top[i] + 1.0);
+            // A beam between staves needs room for its stems.
+            let beams = units.iter().flat_map(|u| u.eng.knees.iter().filter(|k| k.rows().1 == i).filter_map(|k| Some((k.rows().0, k.distance(&u.eng)?))));
+            let down = beams.map(|(row, d)| out[row] + d - y).fold(down, f32::max);
             // Never over the staff before.
             y += (down + room(i)).max(edges(i - 1).1 - edges(i).0 + 1.0);
             out.push(y);
@@ -554,9 +557,13 @@ impl Layout {
     pub fn stem(&self, loc: Loc) -> Option<(bool, Vec<Loc>)> {
         let (s, u) = self.find(loc.measure)?;
         let unit = &s.units[u];
-        let staff = unit.eng.staves.iter().find(|e| !e.cue && e.chords.first().is_some_and(|c| c.staff == loc.staff))?;
-        let i = staff.chords.iter().position(|c| (c.voice, c.at) == (loc.voice, loc.at))?;
-        staff.chords[i].stem.as_ref()?;
+        let (row, c) = unit.eng.find(loc.staff, loc.voice, |c| c.at == loc.at)?;
+        let staff = &unit.eng.staves[row];
+        c.stem.as_ref().filter(|_| !staff.cue)?;
+        let i = staff.chords.iter().position(|d| std::ptr::eq(d, c))?;
+        if let Some(k) = unit.eng.knees.iter().find(|k| k.chords.contains(&(row, i))) {
+            return Some((c.up, k.all(&unit.eng).map(|(_, c)| c.loc(unit.measure)).collect()));
+        }
         let mates = staff.beams.iter().find(|b| b.chords.contains(&i)).map_or(vec![i], |b| b.chords.clone());
         Some((staff.chords[i].up, mates.into_iter().map(|i| staff.chords[i].loc(unit.measure)).collect()))
     }
@@ -684,7 +691,7 @@ impl Layout {
     pub fn slurs(&self) -> impl Iterator<Item = (SlurId, [Pt; 4], [bool; 2])> {
         self.systems.iter().flat_map(|s| {
             let level = s.marks.slurs.iter().filter_map(|l| Some((l.id?, l.curve.map(|p| pt(p.x, p.y + s.staff_y[l.row])), l.ends)));
-            level.chain(s.marks.crossings.iter().map(|c| (c.id, c.curve(|row| s.staff_y[row]), [true; 2])))
+            level.chain(s.marks.crossings.iter().map(|c| (c.id, c.curve(|row| s.staff_y[row]), c.whole)))
         })
     }
 
@@ -714,8 +721,10 @@ impl Layout {
     /// The centre of a drawn note or rest.
     pub fn position(&self, e: Elem) -> Option<Pt> {
         let (s, u) = self.find(e.loc.measure)?;
-        let row = s.staves.iter().position(|s| *s == e.loc.staff)?;
-        let c = s.units[u].eng.staves[row].chords.iter().filter(|_| !s.units[u].eng.staves[row].cue).find(|c| c.voice == e.loc.voice && c.at == e.loc.at)?;
+        let (row, c) = s.units[u].eng.find(e.loc.staff, e.loc.voice, |c| c.at == e.loc.at)?;
+        if s.units[u].eng.staves[row].cue {
+            return None;
+        }
         let y = s.staff_y[row];
         let mine = c.all().filter(|c| c.grace == e.grace);
         let found = { mine }.find_map(|c| Some((c, c.heads.iter().find(|h| Some(h.pitch) == e.pitch)?)));

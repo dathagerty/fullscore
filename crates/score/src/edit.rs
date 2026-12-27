@@ -77,7 +77,7 @@ pub(crate) fn respell(e: &Event, durs: Vec<Dur>) -> Vec<Event> {
             p.phrase_end &= last;
             p.leaps.retain(|_| first);
             if !first {
-                p.set = ByHand { stem: p.set.stem, ..ByHand::default() };
+                p.set = ByHand { stem: p.set.stem, cross: p.set.cross, ..ByHand::default() };
             }
             p.artics.retain(|a| if a.ends() { last } else { first });
             p.gliss &= last;
@@ -191,7 +191,7 @@ impl Tx<'_> {
         self.apply(Op::Voice { staff, measure, voice, events });
     }
 
-    fn modify(&mut self, loc: Loc, f: impl FnOnce(&mut Event)) -> bool {
+    pub(crate) fn modify(&mut self, loc: Loc, f: impl FnOnce(&mut Event)) -> bool {
         let mut events = self.score.voice(loc.staff, loc.measure, loc.voice).to_vec();
         let Some(i) = with_onsets(&events).position(|(at, _)| at == loc.at) else { return false };
         f(&mut events[i]);

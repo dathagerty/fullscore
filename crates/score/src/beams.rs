@@ -167,27 +167,35 @@ fn ways(time: TimeSig) -> Vec<TimeSig> {
 
 impl Score {
     /// Which way the stems of a measure of a staff point by the rules, given its beams: whether up
-    /// for each beam, and for each note without one.
-    fn usual_stems(&self, id: StaffId, measure: usize, beams: Vec<Beamed>) -> Vec<(Beamed, bool)> {
+    /// for each beam, and for each note without one. Those of a beam between staves go both ways.
+    fn usual_stems(&self, id: StaffId, measure: usize, beams: Vec<Beamed>) -> Vec<(Beamed, Option<bool>)> {
         let content = self.staff_measure(id, measure);
         let lines = self.parts[id.part].at(measure).lines;
         let onsets: Vec<Vec<Frac>> = content.voices.iter().map(|v| with_onsets(v).map(|(at, _)| at).collect()).collect();
         // How far down each chord reaches.
         let mut reach: HashMap<(usize, usize), (i32, i32)> = HashMap::new();
-        for n in self.read(id, measure, false).into_iter().filter(|n| !matches!(n.side, Side::Grace(_))) {
-            let down = self.clef_on(id, measure, onsets[n.voice][n.event]).top_line() - n.written.diatonic();
-            let r = reach.entry((n.voice, n.event)).or_insert((down, down));
-            *r = (r.0.min(down), r.1.max(down));
+        let mut on: Vec<StaffId> = content.voices.iter().flatten().map(|e| self.written_on(id, e)).collect();
+        on.sort_by_key(|s| s.staff);
+        on.dedup();
+        let sides: HashMap<StaffId, Sides> = on.iter().map(|s| (*s, Sides::new(*s, &self.shown(*s, measure)))).collect();
+        for staff in on {
+            let mine = |n: &ReadNote| n.staff == id && !matches!(n.side, Side::Grace(_));
+            for n in self.read(staff, measure, false).into_iter().filter(mine) {
+                let down = self.clef_on(staff, measure, onsets[n.voice][n.event]).top_line() - n.written.diatonic();
+                let r = reach.entry((n.voice, n.event)).or_insert((down, down));
+                *r = (r.0.min(down), r.1.max(down));
+            }
         }
         let grouped: Vec<(usize, usize)> = beams.iter().flat_map(|g| g.events.clone().map(|i| (g.voice, i))).collect();
         let every = content.voices.iter().enumerate().flat_map(|(v, e)| (0..e.len()).map(move |i| (v, i)));
         let alone = every.filter(|n| !grouped.contains(n)).map(|(v, i)| Beamed { voice: v, events: i..i + 1 });
-        let shared = content.is_shared();
         beams.iter().cloned().chain(alone).filter_map(|g| {
             let reached = g.events.clone().filter_map(|i| reach.get(&(g.voice, i))).copied();
             let (hi, lo) = reached.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
-            let up = if shared { goes_up(g.voice) } else { stem_goes_up(lines, hi, lo) };
-            Some((g, up))
+            let (first, last) = self.written_across(id, &content.voices[g.voice][g.events.clone()]);
+            let settled = sides.get(&first).and_then(|s| s.up(id, g.voice));
+            let up = settled.unwrap_or_else(|| stem_goes_up(lines, hi, lo));
+            Some((g, (first == last).then_some(up)))
         }).collect()
     }
 
@@ -196,9 +204,12 @@ impl Score {
         let content = self.staff_measure(id, measure);
         let beams = content.beams(self.measures[measure].time, self.late(measure), true);
         self.usual_stems(id, measure, beams).into_iter().flat_map(|(g, usual)| {
-            let set = content.voices[g.voice][g.events.clone()].iter().find_map(|e| e.set.stem);
-            let up = set.map_or(usual, |w| w == Way::Up);
-            g.events.map(move |i| ((g.voice, i), up))
+            let events = &content.voices[g.voice][g.events.clone()];
+            let set = events.iter().find_map(|e| e.set.stem).map(|w| w == Way::Up);
+            let highest = self.written_across(id, events).0;
+            // Toward a beam between the staves.
+            let up = |i: usize| set.or(usual).unwrap_or_else(|| self.written_on(id, &content.voices[g.voice][i]) != highest);
+            g.events.clone().map(|i| ((g.voice, i), up(i))).collect::<Vec<_>>()
         }).collect()
     }
 
@@ -324,8 +335,8 @@ impl Score {
             let events = &self.staff_measure(id, measure).voices[g.voice][g.events.clone()];
             let ways: Vec<Way> = events.iter().filter_map(|e| e.set.stem).collect();
             let Some(way) = ways.first() else { continue };
-            // Stems both ways are of a beam between the notes, which isn't drawn.
-            if ways.iter().all(|w| w == way) && Way::of(up) != *way {
+            // Stems both ways are of a beam between the notes, which is drawn only between staves.
+            if ways.iter().all(|w| w == way) && up.map(Way::of) != Some(*way) {
                 stems.extend(g.events.map(|i| ((g.voice, i), *way)));
             }
         }

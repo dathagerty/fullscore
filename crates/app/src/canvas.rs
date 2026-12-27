@@ -892,6 +892,11 @@ fn shortcut(ui: &Ui, ed: &mut Editor, canvas: &mut Canvas) {
         ed.accidental(-1);
     }
     let vertical = |m| i32::from(hit(m, Key::ArrowUp)) - i32::from(hit(m, Key::ArrowDown));
+    // Before the same without Shift, which would take it too.
+    let across = vertical(M::COMMAND | M::SHIFT);
+    if across != 0 {
+        ed.cross(-across as i8);
+    }
     let octaves = vertical(M::COMMAND);
     let staves = vertical(M::ALT);
     let semitones = vertical(M::NONE);

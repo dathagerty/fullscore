@@ -1572,6 +1572,29 @@ impl Editor {
         self.edit(|t| all.iter().for_each(|(l, up)| t.set_stem(*l, (!chosen).then_some(Way::of(!up)))));
     }
 
+    /// Whether the selection is in a part with more than one staff.
+    pub fn can_cross(&self) -> bool {
+        self.events().first().is_some_and(|l| self.score().parts[l.staff.part].staves.len() > 1)
+    }
+
+    /// Writes the selected notes so many staves lower, or higher, in the same voice and under the same
+    /// beams.
+    pub fn cross(&mut self, down: i8) {
+        let s = self.score();
+        let notes = self.events().into_iter().filter_map(|l| Some((l, s.event(l).filter(|e| !e.is_rest())?)));
+        let all: Vec<(Loc, i8)> = notes.map(|(l, e)| (l, s.written_on(l.staff, e).staff as i8 - l.staff.staff as i8 + down)).collect();
+        let several = self.can_cross();
+        let mut moved = false;
+        self.edit(|t| all.iter().for_each(|(l, by)| moved |= t.set_cross(*l, *by)));
+        if !moved {
+            self.notice = Some(match (all.is_empty(), several) {
+                (true, _) => "Select notes first.".into(),
+                (_, false) => "This instrument has only one staff.".into(),
+                _ => format!("There is no staff {} in this part.", if down > 0 { "below" } else { "above" }),
+            });
+        }
+    }
+
     /// Beams each selected note with the one before it or not. Several together begin a new beam.
     pub fn beam(&mut self, how: Beaming) {
         let events: Vec<Loc> = self.events().into_iter().filter(|l| self.score().event(*l).is_some_and(|e| !e.is_rest())).collect();
@@ -2533,6 +2556,31 @@ mod tests {
         assert_eq!(heard(&mut e), None);
         e.octave(1);
         assert!(heard(&mut e).unwrap().1.contains(' '), "the first chord of those moved");
+    }
+
+    #[test]
+    fn notes_go_to_the_other_staff_and_back() {
+        let harp = vec![instrument("harp").unwrap(), instrument("violin").unwrap()];
+        let mut e = Editor::new(Score::new("", harp, 1, TimeSig::new(4, 4), Key::new(0)));
+        let at = |n| Loc { staff: StaffId { part: 0, staff: 1 }, measure: 0, voice: 0, at: Frac::new(n, 8) };
+        for n in 0..4 {
+            e.edit(|t| t.enter(at(n), Dur::new(Base::Eighth), &[Pitch::new(Step::C, 0, 4)]));
+        }
+        e.selection = Selection::Span { from: at(2), to: at(3) };
+        let ways = |e: &Editor| (0..4).map(|n| e.score().event(at(n)).unwrap().set.cross).collect::<Vec<_>>();
+        e.cross(1);
+        assert!(e.notice.take().is_some() && ways(&e) == [0; 4], "there is no staff below");
+        e.cross(-1);
+        assert_eq!((e.notice.take(), ways(&e)), (None, vec![0, 0, -1, -1]));
+        assert_eq!(e.layout(0.0).stem(at(0)).unwrap().1.len(), 4);
+        e.cross(1);
+        assert_eq!(ways(&e), [0; 4]);
+        let violin = Loc { staff: StaffId { part: 1, staff: 0 }, ..at(0) };
+        e.edit(|t| t.enter(violin, Dur::new(Base::Eighth), &[Pitch::new(Step::C, 0, 5)]));
+        e.selection = Selection::Note(Elem::new(violin, None));
+        assert!(!e.can_cross());
+        e.cross(-1);
+        assert!(e.notice.is_some());
     }
 
     #[test]

@@ -1620,3 +1620,55 @@ fn ties_of_two_voices_curve_away_from_each_other() {
     };
     assert!(bend(pitches[0]) < -0.1 && bend(pitches[1]) > 0.1);
 }
+
+#[test]
+fn a_beam_goes_from_staff_to_staff() {
+    let mut doc = Document::new(Score::new("", vec![instrument("harp").unwrap()], 3, TimeSig::new(4, 4), Key::new(0)));
+    let on = |staff, measure, n| Loc { staff: StaffId { part: 0, staff }, measure, voice: 0, at: Frac::new(n, 8) };
+    let mut engraver = Engraver::default();
+    doc.edit(|t| {
+        for measure in 0..3 {
+            for (n, name) in ["C2", "G3", "E4", "C6"].into_iter().enumerate() {
+                t.enter(on(1, measure, n as i64), Dur::new(Base::Eighth), &[name.parse().unwrap()]);
+            }
+        }
+        t.enter(on(0, 0, 0), Dur::new(Base::Half), &["G5".parse().unwrap()]);
+        t.set_dynamic(on(0, 0, 0), Some(Dynamic::F));
+        t.toggle_slur(on(1, 0, 0), on(1, 0, 3));
+    });
+    engraver.layout(&doc, &full(&doc), Flow::Continuous);
+    doc.edit(|t| {
+        for measure in 0..2 {
+            t.set_cross(on(1, measure, 2), -1);
+            t.set_cross(on(1, measure, 3), -1);
+        }
+        // This one keeps all its stems up.
+        (0..4).for_each(|n| t.set_stem(on(1, 1, n), Some(Way::Up)));
+    });
+    let l = engraver.layout(&doc, &full(&doc), Flow::Continuous);
+    let scene = l.draw(doc.score(), Rect::EVERYTHING);
+    // What was kept from before the change is no longer used.
+    let fresh = Engraver::default().layout(&doc, &full(&doc), Flow::Continuous);
+    assert_eq!(scene.items.len(), fresh.draw(doc.score(), Rect::EVERYTHING).items.len());
+    let stem = |measure, n| l.stem(on(1, measure, n)).map(|(up, mates)| (up, mates.len())).unwrap();
+    assert_eq!([0, 1, 2, 3].map(|n| stem(0, n)), [(true, 4), (true, 4), (false, 4), (false, 4)]);
+    assert_eq!([0, 1, 2, 3].map(|n| stem(1, n)), [(true, 4); 4]);
+    // The notes are on their staves, and every stem is long enough to be one.
+    let top = |staff, measure| l.staff_top(StaffId { part: 0, staff }, measure).unwrap();
+    let y = |measure, n| {
+        let loc = on(1, measure, n);
+        l.position(Elem::new(loc, doc.score().event(loc).unwrap().top())).unwrap().y
+    };
+    assert_eq!(y(0, 2) - top(0, 0), 4.0, "E4 on the lowest line of the upper staff");
+    assert_eq!(y(0, 0) - top(1, 0), 6.0, "C2 under the lower one");
+    for measure in 0..2 {
+        for n in 0..4 {
+            let loc = on(1, measure, n);
+            let long = scene.items.iter().find_map(|i| match i.shape {
+                Shape::Quad(q) if i.elem.is_some_and(|e| e.loc == loc) && (q[0].x - q[2].x).abs() < 0.2 => Some((q[0].y - q[2].y).abs()),
+                _ => None,
+            });
+            assert!(long.unwrap() > 2.0, "stem {n} of {measure}: {long:?}");
+        }
+    }
+}

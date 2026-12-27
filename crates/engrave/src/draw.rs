@@ -3,7 +3,7 @@
 use crate::font::{Face, music_bounds, text_width};
 use crate::layout::{Flow, Layout, NAME_SIZE, System, Unit};
 use crate::marks::{DASH, NOTCH, PEDAL, PedalEnd, PedalStart, SPEED, Above, HOOK, Mark, Ornate, Over, SIGN, SMALL_SIGN, Sign, WORDS, number_height, octave_height};
-use crate::measure::{Beam, CHORD, CLEF_CHANGE, Chord, SUNG, Spread, StaffEng, self};
+use crate::measure::{Beam, Knee, CHORD, CLEF_CHANGE, Chord, SUNG, Spread, StaffEng, self};
 use crate::scene::{Elem, Item, MUSIC, Pt, Rect, Scene, Shape, pt};
 use crate::smufl::*;
 use score::*;
@@ -95,6 +95,9 @@ impl Layout {
                         out.items[before..].iter_mut().for_each(|i| i.elem = None);
                     }
                 }
+            }
+            for k in &unit.eng.knees {
+                self.knee(s, u, k, &xs, out);
             }
             let info = &score.measures[unit.measure + unit.eng.span - 1];
             // A repeat that starts at once takes the barline's place.
@@ -393,6 +396,36 @@ impl Layout {
         }
     }
 
+    /// A beam between staves, with the stems that go to it.
+    fn knee(&self, s: &System, u: usize, k: &Knee, xs: &[f32], out: &mut Scene) {
+        let eng = &s.units[u].eng;
+        let x: Vec<f32> = k.all(eng).map(|(_, c)| s.x[u] + xs[c.col] + c.stem.as_ref().map_or(0.0, |s| s.dx)).collect();
+        let (a, z) = (x[0], x[x.len() - 1]);
+        let (y0, y1) = k.ends(eng, &x, |row| s.staff_y[row]);
+        let at = |x: f32| y0 + (y1 - y0) * (x - a) / (z - a).max(0.01);
+        let inward = if k.hangs() { 1.0 } else { -1.0 };
+        runs(&k.runs, |i| x[i], at, inward, 1.0, out);
+        for (i, (row, c)) in k.all(eng).enumerate() {
+            let Some(st) = &c.stem else { continue };
+            // To the farthest of its own beams.
+            let through = (c.dur.base.flags().max(1) - 1) as f32 * BEAM_STEP + BEAM - 0.1;
+            let end = at(x[i]) + if c.up == k.hangs() { 0.1 * inward } else { through * inward };
+            let base = s.staff_y[row] + st.base;
+            let whole = Some(Elem { loc: c.loc(s.units[u].measure), grace: None, pitch: c.heads.first().map(|h| h.pitch) });
+            out.vline(x[i], base.min(end), base.max(end), STEM, whole);
+        }
+        if let Some(n) = k.number {
+            let mid = (a + z) / 2.0;
+            // On the side where there is no stem.
+            let near = k.all(eng).zip(&x).min_by(|p, q| (p.1 - mid).abs().total_cmp(&(q.1 - mid).abs()));
+            let over = near.is_some_and(|((_, c), _)| c.up);
+            let thick = k.thickness();
+            let (top, bottom) = if k.hangs() { (0.0, thick) } else { (-thick, 0.0) };
+            let y = at(mid) + if over { top - 0.35 } else { bottom + 1.65 };
+            number(n, mid, y, out);
+        }
+    }
+
     fn ties(&self, s: &System, u: usize, row: usize, xs: &[f32], out: &mut Scene) {
         let eng = &s.units[u].eng;
         let staff = &eng.staves[row];
@@ -402,17 +435,12 @@ impl Layout {
             let shared = staff.chords.iter().any(|d| d.voice != c.voice);
             for (n, h) in c.heads.iter().enumerate().filter(|(_, h)| h.tie) {
                 // The next event in this voice, here or over the barline.
-                let here = staff.chords.get(i + 1).filter(|d| d.voice == c.voice);
-                let to = match here {
-                    Some(d) => head_at(d, h.pitch).map(|(dx, pos)| (s.x[u] + xs[d.col] + dx, pos)),
-                    None => s.units.get(u + 1).and_then(|next| {
-                        let d = next.eng.staves[row].chords.iter().find(|d| d.voice == c.voice)?;
-                        let (dx, pos) = head_at(d, h.pitch)?;
-                        Some((s.x[u + 1] + next.eng.xs(s.stretch)[d.col] + dx, pos))
-                    }),
-                };
-                // A new clef in between moves the second note.
-                let (to, pos) = to.unwrap_or((s.x[u + 1] - 0.3, h.pos));
+                let to = next_of(s, u, i, c, row).and_then(|(row, d, x)| {
+                    let (dx, pos) = head_at(d, h.pitch)?;
+                    Some((x + dx, s.staff_y[row] + pos as f32 / 2.0))
+                });
+                // A new clef in between moves the second note, as another staff does.
+                let (to, end) = to.unwrap_or((s.x[u + 1] - 0.3, y + h.pos as f32 / 2.0));
                 // Start clear of any dots.
                 let dots = c.dots.iter().map(|d| d.0 + 0.45).fold(0.0, f32::max);
                 let from = s.x[u] + xs[c.col] + (h.dx + music_bounds(h.glyph).max.x).max(dots);
@@ -420,7 +448,7 @@ impl Layout {
                 // share the staff keep to their side of it.
                 let over = if shared { goes_up(c.voice) } else if c.heads.len() > 1 { (n as f32) < middle || (n as f32 == middle && !c.up) } else { !c.up };
                 let elem = Some(Elem::new(c.loc(s.units[u].measure), Some(h.pitch)));
-                arc((from + 0.05, to - 0.05), (y + h.pos as f32 / 2.0, y + pos as f32 / 2.0), over, elem, out);
+                arc((from + 0.05, to - 0.05), (y + h.pos as f32 / 2.0, end), over, elem, out);
             }
         }
         if u == 0 {
@@ -449,15 +477,9 @@ impl Layout {
             pt(s.x[u] + xs[c.col] + (h.dx + music_bounds(h.glyph).max.x).max(dots), height(h))
         };
         for (i, c) in staff.chords.iter().enumerate().filter(|(_, c)| c.gliss) {
-            let here = staff.chords.get(i + 1).filter(|d| d.voice == c.voice).map(|d| (d, s.x[u] + xs[d.col]));
-            let next = here.or_else(|| {
-                let next = s.units.get(u + 1)?;
-                let d = next.eng.staves[row].chords.iter().find(|d| d.voice == c.voice)?;
-                Some((d, s.x[u + 1] + next.eng.xs(s.stretch)[d.col]))
-            });
-            if let Some((d, x)) = next {
+            if let Some((to, d, x)) = next_of(s, u, i, c, row) {
                 for (h, k) in c.heads.iter().zip(&d.heads) {
-                    slide(start(c, h), pt(x - d.left, height(k)));
+                    slide(start(c, h), pt(x - d.left, s.staff_y[to] + k.pos as f32 / 2.0));
                 }
             } else if let Some((_, e)) = score.next_event(c.loc(unit.measure)) {
                 // Over the end of the system: half way there.
@@ -476,6 +498,30 @@ impl Layout {
                 slide(pt(end.x - 1.1, end.y + by.clamp(-1.5, 1.5)), end);
             }
         }
+    }
+}
+
+/// What comes after chord `i` of a row in its own voice, here or over the barline, with its row and
+/// place.
+fn next_of<'a>(s: &'a System, u: usize, i: usize, c: &Chord, row: usize) -> Option<(usize, &'a Chord, f32)> {
+    let eng = &s.units[u].eng;
+    let same = |d: &Chord| (d.staff, d.voice) == (c.staff, c.voice);
+    let near = eng.staves[row].chords.get(i + 1).filter(|d| same(d) && d.index == c.index + 1).map(|d| (row, d));
+    let here = near.or_else(|| eng.find(c.staff, c.voice, |d| d.index == c.index + 1));
+    if let Some((row, d)) = here {
+        return Some((row, d, s.x[u] + eng.xs(s.stretch)[d.col]));
+    }
+    let next = s.units.get(u + 1)?;
+    let (row, d) = next.eng.find(c.staff, c.voice, |d| d.index == 0)?;
+    Some((row, d, s.x[u + 1] + next.eng.xs(s.stretch)[d.col]))
+}
+
+/// The number of a tuplet, by its middle and foot.
+fn number(n: u8, mid: f32, y: f32, out: &mut Scene) {
+    let glyphs: Vec<char> = digits(n.into(), TUPLET_ZERO).collect();
+    let w = glyphs.len() as f32 * 1.1;
+    for (i, g) in glyphs.iter().enumerate() {
+        out.music(*g, mid - w / 2.0 + i as f32 * 1.1, y, 0.9, None);
     }
 }
 
@@ -594,14 +640,10 @@ fn draw_staff(e: &StaffEng, unit: &Unit, (x0, x1): (f32, f32), y: f32, xs: &[f32
     }
 
     for t in &e.tuplets {
-        let (Some(f), Some(l)) = (e.chords.get(t.chords.start), e.chords.get(t.chords.end - 1)) else { continue };
-        let (a, b) = (x0 + xs[f.col], x0 + xs[l.col] + HEAD);
+        let (a, b) = (x0 + xs[t.cols.0], x0 + xs[t.cols.1] + HEAD);
         let (mid, ty) = ((a + b) / 2.0, y + t.y);
-        let glyphs: Vec<char> = digits(t.number.into(), TUPLET_ZERO).collect();
-        let w = glyphs.len() as f32 * 1.1;
-        for (i, g) in glyphs.iter().enumerate() {
-            out.music(*g, mid - w / 2.0 + i as f32 * 1.1, ty + 0.65, 0.9, None);
-        }
+        let w = digits(t.number.into(), TUPLET_ZERO).count() as f32 * 1.1;
+        number(t.number, mid, ty + 0.65, out);
         if t.bracket {
             let hook = if t.above { 0.8 } else { -0.8 };
             out.hline(a, mid - w / 2.0 - 0.4, ty, 0.14, None);
@@ -622,7 +664,12 @@ fn draw_beam(b: &Beam, chords: &[Chord], x: impl Fn(&Chord) -> f32, y: f32, out:
     let (a, z) = (stem_x(0), stem_x(b.chords.len() - 1));
     let inward = if b.up { k } else { -k };
     let at = |x: f32| y + b.y.0 + (b.y.1 - b.y.0) * (x - a) / (z - a).max(0.01);
-    for (level, run, right) in &b.runs {
+    runs(&b.runs, stem_x, at, inward, k, out);
+}
+
+/// All the stretches of a beam, given where its stems are and how high its outer edge is there.
+fn runs(all: &[BeamRun], stem_x: impl Fn(usize) -> f32, at: impl Fn(f32) -> f32, inward: f32, k: f32, out: &mut Scene) {
+    for (level, run, right) in all {
         let (half, stub) = (STEM / 2.0 * k, 1.1 * k);
         let (l, r) = if run.len() > 1 {
             (stem_x(run.start) - half, stem_x(run.end - 1) + half)
@@ -676,7 +723,8 @@ fn draw_chord(c: &Chord, measure: usize, x: f32, y: f32, beamed: bool, out: &mut
     for (dx, dy) in &c.dots {
         out.music(DOT, x + dx, y + dy, k, None);
     }
-    if let Some(st) = &c.stem {
+    // A stem to another staff is drawn with its beam.
+    if let Some(st) = c.stem.as_ref().filter(|_| !c.knee) {
         // Stop beamed stems just inside the beam.
         let inset = if !beamed { 0.0 } else if st.up { 0.1 } else { -0.1 };
         let (a, b) = (st.base.min(st.tip + inset), st.base.max(st.tip + inset));

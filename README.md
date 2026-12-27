@@ -18,6 +18,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Keyboard and on-screen piano entry. Up to four voices per staff, chords, ties, slurs and phrase marks over them, any tuplet, dynamics, articulations.
 - Slurs between the staves of a piano or harp, and between voices.
 - Staves, dynamics, text, tempo and rehearsal marks dragged to where you want them, in the score and in each part apart. Select a measure of a staff to move the staff: on pages that is for one line, and otherwise for all.
+- Lines that go from hand to hand on piano, harp or celesta: any note can be written on the other staff and stay in its voice, with one beam between the staves. They come and go with MusicXML, and come in from MuseScore files.
 - Stems, beams and the sides of slurs set by hand where the usual rules don't suit. Slurs can be pulled into shape by their ends and middle.
 - Octave lines (8va, 8vb, 15ma, 15mb), which move notes on the page and never change how they sound.
 - Dynamics, hairpins, words and other marks find places of their own, clear of the notes and each other. Any of them can be dragged elsewhere,
@@ -151,6 +152,7 @@ starts, and makes the release with them attached.
 | `R` | Write what is selected again, right after it |
 | Alt `0`–`6` | Finger for the selected note, 6 being the thumb of a cellist, and on to the next |
 | `X` | Flip the stems of the selected notes, or put them back |
+| Ctrl/Cmd Shift `↑` `↓` | Write the selected notes on the staff above or below, for a line that goes from hand to hand |
 | Ctrl/Cmd `K` | Type chord symbols from the selected note on; Enter goes to the next |
 | Ctrl/Cmd `L` | Type lyrics from the selected note on. A space or hyphen goes to the next note, `_` holds the word, `~` joins two on one note, `↑` `↓` change verse, Esc ends |
 | `<` `>` | Crescendo, diminuendo; again to remove |

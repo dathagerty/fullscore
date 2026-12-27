@@ -1000,6 +1000,16 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
+                if self.ed.can_cross() {
+                    for (down, name, key) in [(-1, "Write on the staff above", "↑"), (1, "Write on the staff below", "↓")] {
+                        let hint = format!("In the same voice and under the same beam (Ctrl or ⌘, Shift and {key})");
+                        if ui.button(name).on_hover_text(hint).clicked() {
+                            self.ed.cross(down);
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                }
                 for (how, name) in [
                     (Beaming::Together, "Beam together"),
                     (Beaming::Apart, "Not beamed to the note before"),
@@ -1019,7 +1029,7 @@ impl App {
                         ui.close();
                     }
                 }
-            })).response.on_hover_text("Stems, beams and the sides of slurs");
+            })).response.on_hover_text("Stems, beams, notes on the other staff and the sides of slurs");
             for (a, ch, name) in [
                 (Articulation::Staccato, '\u{E4A2}', "Staccato"),
                 (Articulation::Tenuto, '\u{E4A4}', "Tenuto"),
