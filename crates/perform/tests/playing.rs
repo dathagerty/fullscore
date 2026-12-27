@@ -790,3 +790,16 @@ fn a_grace_note_tied_to_its_note_is_heard_once_and_one_with_a_trill_shakes() {
     assert_eq!(shaken.notes.iter().map(|n| n.key).collect::<Vec<_>>(), [72, 74, 76, 74, 76]);
     assert!(shaken.notes[1..4].iter().all(|n| n.start < 2.0));
 }
+
+#[test]
+fn a_note_that_both_halves_of_a_section_play_is_no_louder() {
+    let mut doc = blank(&["violin"], 2);
+    write(&mut doc, 0, &[("C5", "1/1"), ("D5", "1/1")]);
+    let before = Performance::new(doc.score());
+    let second = doc.edit(|t| t.divide(staff(0), 0..2)).unwrap();
+    let sounds = |p: &Performance| p.notes.iter().map(|n| (n.key, n.start, n.end)).collect::<Vec<_>>();
+    assert_eq!(sounds(&Performance::new(doc.score())), sounds(&before));
+    // Two notes, once they differ.
+    doc.edit(|t| t.enter(Loc { staff: second, ..loc(0, 1, Frac::ZERO) }, Dur::new(Base::Half), &["B4".parse().unwrap()]));
+    assert_eq!(Performance::new(doc.score()).notes.iter().map(|n| n.key).collect::<Vec<_>>(), [72, 74, 71]);
+}

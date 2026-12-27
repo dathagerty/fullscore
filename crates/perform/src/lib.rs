@@ -21,6 +21,8 @@ pub use score::{Family, ORCHESTRAL};
 #[derive(Clone, PartialEq, Debug)]
 pub struct Track {
     pub staff: StaffId,
+    /// Whether it is for some of the players of a section that is divided, not for more of them.
+    pub extra: bool,
     /// Catalog id of the instrument, and its General MIDI program. See also [`Track::sound`].
     pub instrument: String,
     pub program: u8,
@@ -36,7 +38,7 @@ pub struct Track {
 impl Track {
     fn new(score: &Score, staff: StaffId, i: &Instrument, level: Curve) -> Track {
         let desk = score.parts[..staff.part].iter().filter(|p| p.instrument.id == i.id).count();
-        Track { staff, instrument: i.id.clone(), program: i.program, kit: i.is_kit(), family: i.family, desk, level }
+        Track { staff, extra: score.is_extra(staff), instrument: i.id.clone(), program: i.program, kit: i.is_kit(), family: i.family, desk, level }
     }
 
     /// General MIDI program, zero-based, for a way of playing.
@@ -159,7 +161,9 @@ struct Placed<'a> {
 
 impl Performance {
     pub fn new(score: &Score) -> Performance {
-        Performance::of(&Unfolded::new(score))
+        let mut what = Performance::of(&Unfolded::new(score));
+        what.join_unisons();
+        what
     }
 
     pub fn of(unfolded: &Unfolded) -> Performance {
@@ -206,6 +210,30 @@ impl Performance {
         notes.sort_by(|a, b| a.start.total_cmp(&b.start));
         let meters = beats::meters(score);
         Performance { tracks, notes, order: unfolded.order.clone(), beats: beats::beats(score, &clock, &meters), meters, clock }
+    }
+
+    /// The same note for two voices or staves of one part is played by the players it has, not by twice
+    /// as many: it sounds once, as loud as the louder and as long as the longer.
+    fn join_unisons(&mut self) {
+        const TOGETHER: f64 = 0.002;
+        let loud = |n: &Note| self.tracks[n.track].level.at(n.start) + n.accent;
+        let mut out: Vec<Note> = Vec::with_capacity(self.notes.len());
+        for n in &self.notes {
+            let recent = out.iter_mut().rev().take_while(|o| o.start > n.start - TOGETHER);
+            let same = |o: &&mut Note| {
+                let part = |n: &Note| self.tracks[n.track].staff.part;
+                (o.key, o.manner, o.colour, part(o)) == (n.key, n.manner, n.colour, part(n)) && self.tracks[o.track].instrument == self.tracks[n.track].instrument
+            };
+            match { recent }.find(same) {
+                Some(o) => {
+                    let end = o.end.max(n.end);
+                    let louder = if loud(n) > loud(o) { n } else { &*o };
+                    *o = Note { start: o.start, end, ..louder.clone() };
+                }
+                None => out.push(n.clone()),
+            }
+        }
+        self.notes = out;
     }
 
     /// Some notes by themselves for a moment, as whoever plays that staff would there, though

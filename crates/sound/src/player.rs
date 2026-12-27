@@ -423,7 +423,7 @@ fn shapes(what: &Performance, colours: impl Iterator<Item = (usize, Colour)>, ra
 
 /// Fewer players are turned up, though not so far as to sound like an orchestra.
 fn master(what: &Performance, heard: impl Fn(usize) -> bool) -> f32 {
-    let staves: HashSet<_> = what.tracks.iter().enumerate().filter(|t| heard(t.0)).map(|t| t.1.staff).collect();
+    let staves: HashSet<_> = what.tracks.iter().enumerate().filter(|t| heard(t.0) && !t.1.extra).map(|t| t.1.staff).collect();
     MASTER * (20.0 / staves.len().max(1) as f32).sqrt().clamp(1.0, 3.0)
 }
 
