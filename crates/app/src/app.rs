@@ -1580,6 +1580,14 @@ impl App {
                     ui.close();
                 }
             }
+            ui.separator();
+            let now = self.ed.score().measures[last].fermata;
+            for (a, name) in [(Articulation::ShortFermata, "Short fermata over it"), (Articulation::Fermata, "Fermata over it"), (Articulation::LongFermata, "Long fermata over it")] {
+                if ui.selectable_label(now == Some(a), name).clicked() {
+                    self.ed.edit(|x| x.set_info(last, |i| i.fermata = Some(a).filter(|a| now != Some(*a))));
+                    ui.close();
+                }
+            }
         });
         if ui.button("Length of this measure…").on_hover_text("For a pickup, or one divided by a repeat").clicked() {
             let unit = i64::from(info.time.unit).max(info.len().den());

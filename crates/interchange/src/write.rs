@@ -463,7 +463,7 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
         jumps(info, x);
     }
     let ends = !info.ending.is_empty() && bracket.end == m + 1;
-    if info.barline != Barline::Single || info.repeat_end.is_some() || ends {
+    if info.barline != Barline::Single || info.repeat_end.is_some() || info.fermata.is_some() || ends {
         x.open("barline location=\"right\"");
         match info.barline {
             Barline::Final => x.text("bar-style", "light-heavy"),
@@ -471,6 +471,7 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
             Barline::Double => x.text("bar-style", "light-light"),
             Barline::Single => {}
         }
+        fermatas(info.fermata.as_slice(), x);
         if ends {
             let kind = if s.ending_closes(m) { "stop" } else { "discontinue" };
             x.line(&format!("<ending number=\"{ending}\" type=\"{kind}\"/>"));
@@ -1065,6 +1066,10 @@ fn articulations(artics: &[Articulation], x: &mut Xml) {
     if !playing.is_empty() {
         x.line(&format!("<technical>{playing}</technical>"));
     }
+    fermatas(artics, x);
+}
+
+fn fermatas(artics: &[Articulation], x: &mut Xml) {
     for (a, shape) in [(Articulation::Fermata, "normal"), (Articulation::ShortFermata, "angled"), (Articulation::LongFermata, "square")] {
         if artics.contains(&a) {
             x.line(&format!("<fermata type=\"upright\">{shape}</fermata>"));

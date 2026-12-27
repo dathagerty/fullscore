@@ -617,6 +617,19 @@ fn everybody_stops_at_a_caesura() {
 }
 
 #[test]
+fn a_fermata_over_a_barline_is_a_silence() {
+    let mut doc = blank(&["flute", "oboe"], 3);
+    write(&mut doc, 0, &[("C5", "1/1"), ("D5", "1/1"), ("E5", "1/1")]);
+    doc.edit(|t| {
+        t.set_info(0, |i| i.fermata = Some(Articulation::Fermata));
+        t.set_info(1, |i| i.fermata = Some(Articulation::ShortFermata));
+    });
+    let p = Performance::new(doc.score());
+    assert!(starts(&p).iter().zip([0.0, 6.0, 11.2]).all(|(a, b)| close(*a, b)), "{:?}", starts(&p));
+    assert!(p.notes[0].end < 4.0);
+}
+
+#[test]
 fn a_short_fermata_is_held_for_less_and_a_long_one_for_more() {
     let second = |a: Articulation| {
         let mut doc = blank(&["flute"], 1);

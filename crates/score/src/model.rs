@@ -79,6 +79,9 @@ pub struct MeasureInfo {
     /// The right-hand barline, unless a repeat ends there.
     #[serde(default, skip_serializing_if = "is_default")]
     pub barline: Barline,
+    /// Over that barline, for a silence before what follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fermata: Option<Articulation>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub repeat_start: bool,
     /// A repeat ends after this measure, having been played this many times in all.
@@ -167,6 +170,7 @@ impl MeasureInfo {
             tempos: Vec::new(),
             rehearsal: None,
             barline: Barline::Single,
+            fermata: None,
             repeat_start: false,
             repeat_end: None,
             ending: Vec::new(),
@@ -187,6 +191,7 @@ impl MeasureInfo {
             rehearsal: self.rehearsal.clone(),
             actual: self.actual,
             barline: self.barline,
+            fermata: self.fermata,
             moved: self.moved.clone(),
             ..MeasureInfo::new(self.time, self.key)
         };

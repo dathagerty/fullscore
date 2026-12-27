@@ -1672,3 +1672,20 @@ fn a_beam_goes_from_staff_to_staff() {
         }
     }
 }
+
+#[test]
+fn a_fermata_over_a_barline_is_over_every_staff_and_ends_a_long_rest() {
+    let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap(), instrument("piano").unwrap()], 6, TimeSig::new(4, 4), Key::new(0)));
+    doc.edit(|t| t.set_info(2, |i| i.fermata = Some(Articulation::Fermata)));
+    let s = doc.score();
+    let signs = |view: &View| {
+        let layout = Engraver::default().layout(&doc, view, Flow::Continuous);
+        let items = layout.draw(s, Rect::EVERYTHING).items;
+        items.iter().filter(|i| matches!(i.shape, Shape::Glyph { ch: '\u{E4C0}', .. })).map(bounds).collect::<Vec<_>>()
+    };
+    let all = signs(&View::full(s, false));
+    assert_eq!(all.len(), 3);
+    assert!(all.windows(2).all(|w| w[0].min.x == w[1].min.x && w[0].max.y < w[1].min.y), "{all:?}");
+    // It isn't lost inside the long rest that a part has here.
+    assert_eq!(signs(&View { parts: vec![0], concert: false }).len(), 1);
+}

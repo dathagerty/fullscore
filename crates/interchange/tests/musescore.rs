@@ -189,3 +189,11 @@ fn notes_moved_to_the_other_staff_stay_in_their_voice() {
     assert_eq!(voice(&s, 1, 0).iter().map(|e| e.set.cross).collect::<Vec<_>>(), [0, -1, 0, 0]);
     assert!(s.parts[0].staves[0].measures[0].is_silent());
 }
+
+#[test]
+fn a_fermata_after_the_last_note_is_over_the_barline() {
+    let one = |after: &str| format!("<Measure><voice>{}{after}</voice></Measure>", note("whole", 62, 16, "", ""));
+    let s = violin(&(one("<Fermata><subtype>fermataLongAbove</subtype></Fermata>") + &one("")));
+    assert_eq!(s.measures.iter().map(|m| m.fermata).collect::<Vec<_>>(), [Some(Articulation::LongFermata), None]);
+    assert!(voice(&s, 0, 0)[0].artics.is_empty());
+}

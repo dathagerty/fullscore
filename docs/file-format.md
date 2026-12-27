@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 21,
+  "version": 22,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -49,8 +49,8 @@ to `directions`, and `pages`. Version 14 added `pedal` to `directions`, and
 notes, `leaps` to events, the last seven `artics`, and `remind` to `style`.
 Version 18 added `set` to events and `way` to `leaps`. Version 19 added `slur_bend` and `phrase_bend` to `set`, `bend` to `leaps`, `moved` to `measures`,
 and `room` to staves and their measures. Version 20 added `finger` and `string` to notes. Version 21 added `cross` to `set`, and
-`artics` and whole notes to grace notes.
-Older files are valid version 21 files.
+`artics` and whole notes to grace notes. Version 22 added `fermata` to measures.
+Older files are valid version 22 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -108,6 +108,7 @@ own player rests. Both count from 0. It is always another part. Cues are not sho
 | `tempos` | What else is said about the speed, in order of `at`, the time since the start of the measure. Each has one of: `mark`, a new tempo later in the measure, with the same fields as `tempo`; `back`, words such as `"a tempo"` that bring back the last tempo marked; or `gradual`. |
 | `rehearsal` | Rehearsal mark text. |
 | `barline` | Right-hand barline: `single` (default), `double` or `final`. A repeat sign takes its place. |
+| `fermata` | A `fermata`, `short-fermata` or `long-fermata` over that barline: everybody waits before going on. |
 | `repeat_start` | A repeat goes back to the start of this measure. |
 | `repeat_end` | A repeat ends with this measure. The value is how many times the music is played in all, from 2 to 32. |
 | `ending` | The times through a repeat that this measure is played, such as `[1]` or `[1, 2]`, in order. Set on every measure under the bracket; neighbours with the same list share one. |

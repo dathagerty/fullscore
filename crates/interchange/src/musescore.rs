@@ -218,6 +218,8 @@ struct Bar {
     /// By staff and voice.
     voices: BTreeMap<(usize, usize), Vec<Sung>>,
     asides: Vec<Aside>,
+    /// The shape of a fermata over the barline after it.
+    fermata: Option<&'static str>,
 }
 
 struct Reader<'a> {
@@ -450,7 +452,11 @@ impl<'a> Reader<'a> {
             if p == 0 {
                 self.barlines(player, m, true, &endings, out);
             }
+            let fermata = bar.fermata;
             self.bar(bar, m, player, out);
+            if let Some(shape) = fermata {
+                let _ = writeln!(out, "<barline location=\"right\"><fermata>{shape}</fermata></barline>");
+            }
             if p == 0 {
                 self.barlines(player, m, false, &endings, out);
             }
@@ -590,9 +596,7 @@ impl<'a> Reader<'a> {
             let near = sung.iter().map(|n| n.at).find(|t| (*t - a.0).to_f64().abs() < 1.0 / 64.0);
             a.0 = near.unwrap_or(a.0);
         }
-        if hand.fermata.is_some() {
-            self.lose("fermatas over barlines");
-        }
+        bars[m].fermata = bars[m].fermata.or(hand.fermata);
         hand.graces.iter().for_each(|_| self.lose("grace notes without a note"));
         if sung.iter().any(|n| !n.notes.is_empty()) || v == 0 {
             bars[m].voices.insert((s, v), sung);

@@ -341,6 +341,7 @@ fn repeats_endings_and_jumps_survive_the_trip() {
     (m[2].ending, m[3].ending, m[3].repeat_end) = (vec![1, 2], vec![1, 2], Some(3));
     (m[4].ending, m[4].to_coda, m[4].barline) = (vec![3], true, Barline::Double);
     m[5].jump = Some(Jump { to: Target::Segno, until: Until::Coda });
+    (m[0].fermata, m[3].fermata) = (Some(Articulation::Fermata), Some(Articulation::LongFermata));
     (m[6].coda, m[6].repeat_start) = (true, true);
     m[7].fine = true;
     m[8].repeat_end = Some(2);

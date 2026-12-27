@@ -30,7 +30,7 @@ pub enum Sign {
     /// How a stretch of pedal starts and ends.
     Pedal(PedalStart, PedalEnd),
     Ornament(Ornate),
-    /// A breath or a caesura.
+    /// A breath or a caesura, or a fermata over a barline.
     Stop(Articulation),
     /// Words sung to the note at a place, in a verse.
     Syllable(String, Loc, u8),
@@ -110,7 +110,7 @@ impl Mark {
             Sign::Pedal(PedalStart::Sign, _) => self.y + music_bounds(PED).min.y * PEDAL,
             Sign::Pedal(..) => self.y - 1.0,
             Sign::Ornament(o) => self.y - o.reach().0,
-            Sign::Stop(_) => self.y - 1.0,
+            Sign::Stop(a) => self.y + music_bounds(smufl::articulation(a, true)).min.y,
             Sign::Rule => self.y,
             Sign::Chord(_) => self.y - 2.2,
             _ => self.y - 1.7,
@@ -504,6 +504,7 @@ impl Line<'_> {
                 self.ornaments(row, (staff, voice), &xs, slurs, &mut ornaments);
             }
             self.octave_lines(row, &xs, &spans.shifts, slurs, &mut ornaments);
+            self.pauses(row, &xs, slurs, &mut ornaments);
             let around = Around { slurs, ornaments: &ornaments };
             let sung = spans.sung.contains(&self.staves[row]);
             for over in [true, false] {
@@ -814,6 +815,24 @@ impl Line<'_> {
         }
         m.y = if under { floor + gap + (m.y - m.top()) } else { roof - gap - m.bottom() };
         m
+    }
+
+    /// Fermatas over barlines.
+    fn pauses(&self, row: usize, xs: &[Vec<f32>], slurs: &[Slur], out: &mut Vec<Mark>) {
+        for (u, unit) in self.units.iter().enumerate() {
+            let info = &self.score.measures[unit.measure + unit.eng.span - 1];
+            let Some(a) = info.fermata else { continue };
+            let width = music_bounds(smufl::articulation(a, true)).max.x;
+            // In the middle of a thick one.
+            let thick = info.barline == Barline::Final || info.repeat_end.is_some();
+            let x0 = self.x[u + 1] - if thick { 0.5 } else { 0.0 } - width / 2.0;
+            let across = (x0, x0 + width);
+            let mut y = self.reach(row, across, xs, Around { slurs, ornaments: out }).0;
+            if row == 0 && self.numbered {
+                y = y.min(self.over_numbers((u, (u + 1).min(self.units.len() - 1)), across));
+            }
+            out.push(Mark { row, x0, x1: across.1, y: y - 0.7, sign: Sign::Stop(a), id: None });
+        }
     }
 
     /// Octave lines, over the staff or, for lower octaves, under it.

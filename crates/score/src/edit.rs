@@ -1409,6 +1409,7 @@ impl Tx<'_> {
             i.fine |= old.fine;
             i.jump = i.jump.or(old.jump);
             i.turn = i.turn.or(old.turn);
+            i.fermata = i.fermata.or(old.fermata);
             for i in &mut infos[first.min(count - 1)..=last.min(count - 1)] {
                 i.key = old.key;
                 if i.ending.is_empty() {

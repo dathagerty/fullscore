@@ -1,4 +1,5 @@
 use score::*;
+use std::collections::BTreeMap;
 
 /// Speed where the score gives none, in quarter notes per minute.
 pub const USUAL: f32 = 120.0;
@@ -14,6 +15,10 @@ const LONG_FERMATA: f64 = 3.0;
 /// How long everybody stops at a caesura, in seconds. It is taken from the very end of what comes
 /// before, one part of a whole note in this many, where the notes have already ended.
 const CAESURA: f64 = 0.7;
+/// The same at a barline with a fermata over it.
+const PAUSE: f64 = 2.0;
+const SHORT_PAUSE: f64 = 1.2;
+const LONG_PAUSE: f64 = 3.5;
 const CUT: i64 = 32;
 
 /// Converts between places in the score and seconds.
@@ -48,7 +53,7 @@ impl Clock {
         for p in places {
             let pace = marks[marks.partition_point(|m| m.0 <= p) - 1].1;
             let held = holds.iter().find(|h| h.0 <= p && p < h.1).map_or(1.0, |h| h.2);
-            let stop = cuts.iter().find(|c| c.0 <= p && p < c.1).map_or(0.0, |c| CAESURA / (c.1 - c.0).to_f64());
+            let stop = cuts.iter().find(|c| c.0 <= p && p < c.1).map_or(0.0, |c| c.2 / (c.1 - c.0).to_f64());
             let at = p.to_f64();
             let secs = turns.last().map_or(0.0, |t| t.1 + (at - t.0) * t.2);
             turns.push((at, secs, pace * held + stop));
@@ -191,18 +196,26 @@ fn holds(score: &Score, starts: &[Frac]) -> Vec<(Frac, Frac, f64)> {
     kept
 }
 
-/// The last moment before each caesura, in any part.
-fn cuts(score: &Score, starts: &[Frac]) -> Vec<(Frac, Frac)> {
-    let mut ends: Vec<Frac> = Vec::new();
+/// The last moment before each caesura, in any part, or pause at a barline, and its seconds.
+fn cuts(score: &Score, starts: &[Frac]) -> Vec<(Frac, Frac, f64)> {
+    let mut ends: BTreeMap<Frac, f64> = BTreeMap::new();
+    for (info, end) in score.measures.iter().zip(&starts[1..]) {
+        let secs = info.fermata.map(|f| match f {
+            Articulation::ShortFermata => SHORT_PAUSE,
+            Articulation::LongFermata => LONG_PAUSE,
+            _ => PAUSE,
+        });
+        ends.extend(secs.map(|s| (*end, s)));
+    }
     for staff in score.staff_ids() {
         for (m, start) in starts[..score.measures.len()].iter().enumerate() {
             for voice in 0..VOICES {
                 let events = with_onsets(score.voice(staff, m, voice)).filter(|(_, e)| e.artics.contains(&Articulation::Caesura));
-                ends.extend(events.map(|(at, e)| *start + at + e.dur.len()));
+                for (at, e) in events {
+                    ends.entry(*start + at + e.dur.len()).or_insert(CAESURA);
+                }
             }
         }
     }
-    ends.sort();
-    ends.dedup();
-    ends.into_iter().map(|end| ((end - Frac::new(1, CUT)).max(Frac::ZERO), end)).collect()
+    ends.into_iter().map(|(end, secs)| ((end - Frac::new(1, CUT)).max(Frac::ZERO), end, secs)).collect()
 }

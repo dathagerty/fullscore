@@ -838,12 +838,7 @@ impl<'a> Reader<'a> {
             match notation.tag_name().name() {
                 "slur" => self.slur(notation, End { spot: spot.clone(), grace: None, way: way(notation) }, slurs),
                 "fermata" => {
-                    let kind = match notation.text().map(str::trim) {
-                        Some("angled" | "double-angled") => Articulation::ShortFermata,
-                        Some("square" | "double-square") => Articulation::LongFermata,
-                        _ => Articulation::Fermata,
-                    };
-                    add_mark(&mut list[i].event.artics, kind);
+                    add_mark(&mut list[i].event.artics, fermata(notation));
                 }
                 "articulations" | "technical" => {
                     let e = &mut list[i].event;
@@ -1612,6 +1607,9 @@ impl<'a> Reader<'a> {
                 if child(n, "repeat").is_some() || child(n, "ending").is_some() {
                     self.lose("repeat signs inside a measure");
                 }
+                if child(n, "fermata").is_some() {
+                    self.lose("fermatas over barlines inside a measure");
+                }
                 return;
             }
             _ => false,
@@ -1620,6 +1618,12 @@ impl<'a> Reader<'a> {
             self.lose("where some endings begin, or their numbers");
         }
         let before = if left { m.checked_sub(1) } else { Some(m) };
+        if let Some(f) = child(n, "fermata") {
+            match before.and_then(|b| score.measures.get_mut(b)) {
+                Some(info) => info.fermata = Some(fermata(f)),
+                None => self.lose("fermatas over the first barline"),
+            }
+        }
         if let Some(r) = child(n, "repeat") {
             if r.attribute("direction") == Some("forward") {
                 if let Some(info) = score.measures.get_mut(m + usize::from(!left)) {
@@ -1873,6 +1877,14 @@ fn moment(n: Node, at: Frac, st: &PartState, len: Frac) -> Frac {
 /// Which of its part's sounds the first note of a measure is for.
 fn first_sound<'a>(m: &Node<'a, 'a>) -> Option<&'a str> {
     all(*m, "note").find_map(|n| child(n, "instrument")?.attribute("id"))
+}
+
+fn fermata(n: Node) -> Articulation {
+    match n.text().map(str::trim) {
+        Some("angled" | "double-angled") => Articulation::ShortFermata,
+        Some("square" | "double-square") => Articulation::LongFermata,
+        _ => Articulation::Fermata,
+    }
 }
 
 fn add_mark(artics: &mut Vec<Articulation>, a: Articulation) {

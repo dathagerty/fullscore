@@ -160,6 +160,7 @@ fn condense(score: &Score, staves: &[StaffId], condense: bool) -> Vec<Range<usiz
                 && b.tempos.is_empty()
                 && b.rehearsal.is_none()
                 && a.barline == Barline::Single
+                && a.fermata.is_none()
                 && !(a.repeat_end.is_some() || a.to_coda || a.fine || a.jump.is_some())
                 && !(b.repeat_start || b.segno || b.coda)
                 && a.ending == b.ending
