@@ -146,7 +146,7 @@ impl Pass<'_> {
 fn condense(score: &Score, staves: &[StaffId], condense: bool) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();
     let silent = |m: usize| {
-        staves.iter().map(|s| score.staff_measure(*s, m)).all(|m| m.is_silent() && m.directions.is_empty()) && staves.iter().all(|s| score.cue_in(*s, m).is_none())
+        staves.iter().map(|s| score.staff_measure(*s, m)).all(|m| m.is_silent() && m.directions.is_empty() && m.fermata.is_none()) && staves.iter().all(|s| score.cue_in(*s, m).is_none())
     };
     for m in 0..score.measures.len() {
         let joins = condense && m > 0 && silent(m) && silent(m - 1) && {

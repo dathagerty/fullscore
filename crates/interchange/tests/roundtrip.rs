@@ -1355,3 +1355,19 @@ fn marks_on_grace_notes_are_kept() {
     assert_eq!(import.lost, Vec::<String>::new());
     assert_eq!(import.score.voice(at.staff, 0, 0), doc.score().voice(at.staff, 0, 0));
 }
+
+#[test]
+fn fermatas_over_rests_survive() {
+    let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap(), instrument("piano").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let at = |n: i64| Loc { staff: StaffId { part: 0, staff: 0 }, measure: 0, voice: 0, at: Frac::new(n, 4) };
+    doc.edit(|t| {
+        t.enter(at(0), Dur::new(Base::Half), &["C5".parse().unwrap()]);
+        t.toggle_articulation(at(2), Articulation::ShortFermata);
+        t.set_fermata(at(0).staff, 1, Some(Articulation::Fermata));
+        t.set_fermata(StaffId { part: 1, staff: 1 }, 0, Some(Articulation::LongFermata));
+    });
+    let i = from_musicxml(to_musicxml(doc.score()).as_bytes()).unwrap();
+    assert_eq!(i.lost, Vec::<String>::new());
+    assert!(i.score == *doc.score());
+    assert!(score::from_json(&score::to_json(doc.score())).unwrap() == *doc.score());
+}

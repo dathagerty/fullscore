@@ -170,16 +170,19 @@ impl Speeds {
 /// Stretches held by a fermata in any part. Where several start together, the shortest is held.
 fn holds(score: &Score, starts: &[Frac]) -> Vec<(Frac, Frac, f64)> {
     let mut out: Vec<(Frac, Frac, f64)> = Vec::new();
+    let held = |a: &Articulation| match a {
+        Articulation::Fermata => Some(FERMATA),
+        Articulation::ShortFermata => Some(SHORT_FERMATA),
+        Articulation::LongFermata => Some(LONG_FERMATA),
+        _ => None,
+    };
     for staff in score.staff_ids() {
         for (m, start) in starts[..score.measures.len()].iter().enumerate() {
+            let silent = score.staff_measure(staff, m).pause().as_ref().and_then(held);
+            out.extend(silent.map(|t| (*start, *start + score.measures[m].len(), t)));
             for voice in 0..VOICES {
                 for (at, e) in with_onsets(score.voice(staff, m, voice)) {
-                    let times = e.artics.iter().find_map(|a| match a {
-                        Articulation::Fermata => Some(FERMATA),
-                        Articulation::ShortFermata => Some(SHORT_FERMATA),
-                        Articulation::LongFermata => Some(LONG_FERMATA),
-                        _ => None,
-                    });
+                    let times = e.artics.iter().find_map(held);
                     out.extend(times.map(|t| (*start + at, *start + at + e.dur.len(), t)));
                 }
             }

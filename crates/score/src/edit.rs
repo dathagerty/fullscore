@@ -586,6 +586,15 @@ impl Tx<'_> {
         })
     }
 
+    /// Puts a fermata over the rest of a silent measure, or takes it away. Refuses if it isn't silent.
+    pub fn set_fermata(&mut self, staff: StaffId, measure: usize, fermata: Option<Articulation>) -> bool {
+        let fits = self.score.staff_measure(staff, measure).is_silent() && fermata.is_none_or(Articulation::is_fermata);
+        if fits {
+            self.apply(Op::Fermata { staff, measure, fermata });
+        }
+        fits
+    }
+
     /// Puts words to a note in one verse, or takes them away. Refuses for rests.
     pub fn set_syllable(&mut self, loc: Loc, verse: u8, words: Option<(&str, Follow)>) -> bool {
         let words = words.map(|(t, f)| (t.trim(), f)).filter(|(t, _)| !t.is_empty());
@@ -883,6 +892,7 @@ impl Tx<'_> {
                 }
                 self.set_directions(s, m, vec![]);
                 self.apply(Op::Cue { staff: s, measure: m, cue: None });
+                self.apply(Op::Fermata { staff: s, measure: m, fermata: None });
                 let here = self.score.staff_measure(s, m);
                 if let Some(last) = here.clefs.last().map(|c| c.clef) {
                     self.apply(Op::Clefs { staff: s, measure: m, clef: here.clef, clefs: vec![] });
@@ -911,6 +921,7 @@ impl Tx<'_> {
                         self.apply(Op::Voice { staff: id, measure: at, voice, events: events.clone() });
                     }
                     self.set_directions(id, at, m.directions.clone());
+                    self.apply(Op::Fermata { staff: id, measure: at, fermata: m.fermata });
                     written += 1;
                 }
             }
@@ -1451,6 +1462,9 @@ impl Tx<'_> {
                     for column in &mut columns[place(Frac::ZERO).0..=last] {
                         column.staves[id.part][id.staff].cue = old.cue;
                     }
+                }
+                if let Some(f) = old.pause() {
+                    columns[place(Frac::ZERO).0].staves[id.part][id.staff].fermata = Some(f);
                 }
                 for d in &old.directions {
                     let (i, at) = place(d.at);

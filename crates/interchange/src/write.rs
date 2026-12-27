@@ -417,6 +417,11 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
                 x.text("duration", units(info.len()));
                 x.text("voice", voice);
                 staff.iter().for_each(|n| x.text("staff", n));
+                if let Some(f) = s.staff_measure(*id, m).pause() {
+                    x.open("notations");
+                    fermatas(&[f], x);
+                    x.close("notations");
+                }
                 x.close("note");
             }
             let groups = tuplet_groups(events);

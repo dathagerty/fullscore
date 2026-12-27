@@ -337,6 +337,9 @@ pub struct StaffMeasure {
     /// The staff to show in the part while this one rests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cue: Option<StaffId>,
+    /// A fermata over the rest, while the staff is silent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fermata: Option<Articulation>,
     /// More room above the staff on the line of the page that this measure is on.
     #[serde(default, skip_serializing_if = "is_default")]
     pub room: Room,
@@ -527,6 +530,10 @@ impl StaffMeasure {
     }
     pub fn is_silent(&self) -> bool {
         voices_empty(&self.voices)
+    }
+    /// The fermata over the rest of a silent measure.
+    pub fn pause(&self) -> Option<Articulation> {
+        self.fermata.filter(|_| self.is_silent())
     }
 }
 

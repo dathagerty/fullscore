@@ -1689,3 +1689,48 @@ fn a_fermata_over_a_barline_is_over_every_staff_and_ends_a_long_rest() {
     // It isn't lost inside the long rest that a part has here.
     assert_eq!(signs(&View { parts: vec![0], concert: false }).len(), 1);
 }
+
+#[test]
+fn one_rest_stands_for_every_voice_that_rests_alike() {
+    let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+    let at = |measure, voice, n: i64| Loc { staff: StaffId { part: 0, staff: 0 }, measure, voice, at: Frac::new(n, 4) };
+    let quarter = Dur::new(Base::Quarter);
+    doc.edit(|t| {
+        t.enter(at(0, 0, 0), quarter, &["G5".parse().unwrap()]);
+        t.enter(at(0, 2, 0), quarter, &["E4".parse().unwrap()]);
+        t.enter(at(1, 0, 0), quarter, &["G5".parse().unwrap()]);
+        t.enter(at(1, 2, 3), quarter, &["E4".parse().unwrap()]);
+        // Whoever has it, it is over the one there is.
+        t.toggle_articulation(at(0, 2, 1), Articulation::Fermata);
+    });
+    let s = doc.score();
+    let items = Engraver::default().layout(&doc, &View::full(s, false), Flow::Continuous).draw(s, Rect::EVERYTHING).items;
+    let rests = |m: usize| -> Vec<Rect> {
+        let is = |i: &&Item| matches!(i.shape, Shape::Glyph { ch: '\u{E4E3}'..='\u{E4E6}', .. }) && i.elem.is_some_and(|e| e.loc.measure == m);
+        items.iter().filter(is).map(bounds).collect()
+    };
+    let count = |v| s.voice(StaffId { part: 0, staff: 0 }, 0, v).iter().filter(|e| e.is_rest()).count();
+    assert_eq!((count(0), count(2)), (2, 2));
+    assert_eq!(rests(0).len(), 2);
+    // Both voices rest in the next measure too, but not for the same time.
+    assert_eq!(rests(1).len(), 4);
+    let signs = items.iter().filter(|i| matches!(i.shape, Shape::Glyph { ch: '\u{E4C0}' | '\u{E4C1}', .. })).map(bounds).collect::<Vec<_>>();
+    assert_eq!(signs.len(), 1);
+    assert!(signs[0].max.y < rests(0)[0].min.y && signs[0].min.x < rests(0)[0].max.x && signs[0].max.x > rests(0)[0].min.x);
+}
+
+#[test]
+fn a_silent_measure_can_have_a_fermata_and_is_not_lost_in_a_long_rest() {
+    let mut doc = Document::new(Score::new("", vec![instrument("flute").unwrap(), instrument("oboe").unwrap()], 5, TimeSig::new(4, 4), Key::new(0)));
+    let staff = |part| StaffId { part, staff: 0 };
+    let sign = |doc: &Document, parts: Vec<usize>| {
+        let layout = Engraver::default().layout(doc, &View { parts, concert: false }, Flow::Pages { width: 200.0, height: 200.0, margin: 10.0 });
+        layout.draw(doc.score(), Rect::EVERYTHING).items.iter().filter(|i| matches!(i.shape, Shape::Glyph { ch: '\u{E4C6}', .. })).count()
+    };
+    doc.edit(|t| { t.set_fermata(staff(0), 2, Some(Articulation::LongFermata)); });
+    assert_eq!((sign(&doc, vec![0, 1]), sign(&doc, vec![0]), sign(&doc, vec![1])), (1, 1, 0));
+    // It is about the rest, so not there while something is played.
+    doc.edit(|t| { t.enter(Loc { staff: staff(0), measure: 2, voice: 0, at: Frac::ZERO }, Dur::new(Base::Whole), &["G5".parse().unwrap()]); });
+    assert_eq!(sign(&doc, vec![0]), 0);
+    assert!(!{ let mut fits = true; doc.edit(|t| fits = t.set_fermata(staff(0), 2, None)); fits });
+}

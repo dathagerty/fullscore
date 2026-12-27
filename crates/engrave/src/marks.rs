@@ -817,21 +817,27 @@ impl Line<'_> {
         m
     }
 
-    /// Fermatas over barlines.
+    /// Fermatas over barlines and over the rests of silent measures.
     fn pauses(&self, row: usize, xs: &[Vec<f32>], slurs: &[Slur], out: &mut Vec<Mark>) {
-        for (u, unit) in self.units.iter().enumerate() {
-            let info = &self.score.measures[unit.measure + unit.eng.span - 1];
-            let Some(a) = info.fermata else { continue };
+        let mut put = |a: Articulation, middle: f32, units: (usize, usize)| {
             let width = music_bounds(smufl::articulation(a, true)).max.x;
-            // In the middle of a thick one.
-            let thick = info.barline == Barline::Final || info.repeat_end.is_some();
-            let x0 = self.x[u + 1] - if thick { 0.5 } else { 0.0 } - width / 2.0;
-            let across = (x0, x0 + width);
+            let across = (middle - width / 2.0, middle + width / 2.0);
             let mut y = self.reach(row, across, xs, Around { slurs, ornaments: out }).0;
             if row == 0 && self.numbered {
-                y = y.min(self.over_numbers((u, (u + 1).min(self.units.len() - 1)), across));
+                y = y.min(self.over_numbers(units, across));
             }
-            out.push(Mark { row, x0, x1: across.1, y: y - 0.7, sign: Sign::Stop(a), id: None });
+            out.push(Mark { row, x0: across.0, x1: across.1, y: y - 0.7, sign: Sign::Stop(a), id: None });
+        };
+        for (u, unit) in self.units.iter().enumerate() {
+            let silent = self.score.staff_measure(self.staves[row], unit.measure).pause();
+            if let Some(a) = silent.filter(|_| unit.eng.staves[row].full_rest) {
+                put(a, (self.x[u] + unit.eng.lead - 1.0 + self.x[u + 1]) / 2.0, (u, u));
+            }
+            let info = &self.score.measures[unit.measure + unit.eng.span - 1];
+            let Some(a) = info.fermata else { continue };
+            // In the middle of a thick one.
+            let thick = info.barline == Barline::Final || info.repeat_end.is_some();
+            put(a, self.x[u + 1] - if thick { 0.5 } else { 0.0 }, (u, (u + 1).min(self.units.len() - 1)));
         }
     }
 

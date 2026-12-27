@@ -995,6 +995,13 @@ impl Editor {
         }
     }
 
+    /// The selected measures of each staff in which it does nothing.
+    fn silent_measures(&self) -> Vec<(StaffId, usize)> {
+        let Some((staves, measures)) = self.block().filter(|_| matches!(self.selection, Selection::Measures { .. })) else { return vec![] };
+        let all = staves.into_iter().flat_map(|s| measures.clone().map(move |m| (s, m)));
+        all.filter(|(s, m)| self.score().staff_measure(*s, *m).is_silent()).collect()
+    }
+
     /// Selected notes: one of a chord, or every note of every event, graces included.
     fn notes(&self) -> Vec<(Loc, Option<GraceId>, Pitch)> {
         if let Selection::Note(e) = self.selection {
@@ -1367,11 +1374,20 @@ impl Editor {
         }
         let locs = self.events();
         // One press gives a mixed selection the mark everywhere; the next takes it off.
-        let has = |s: &Score, l: Loc| s.event(l).is_none_or(|e| e.is_rest() || e.artics.contains(&a));
-        let on = !locs.iter().all(|l| has(self.score(), *l));
+        // Rests can only wait, and are only meant where no notes are.
+        let rests = a.is_fermata() && self.sounding().is_empty();
+        let has = |s: &Score, l: Loc| s.event(l).is_none_or(|e| e.is_rest() && !rests || e.artics.contains(&a));
+        let silent = if a.is_fermata() { self.silent_measures() } else { vec![] };
+        let over = |s: &Score, (staff, m): (StaffId, usize)| s.staff_measure(staff, m).pause() == Some(a);
+        let on = !locs.iter().all(|l| has(self.score(), *l)) || !silent.iter().all(|p| over(self.score(), *p));
         self.edit(|t| {
+            for (staff, m) in silent {
+                t.set_fermata(staff, m, on.then_some(a));
+            }
             for l in locs {
-                if !on || !has(t.score(), l) {
+                let now = t.score().event(l).is_some_and(|e| e.artics.contains(&a));
+                let changes = if on { !has(t.score(), l) } else { now };
+                if changes {
                     t.toggle_articulation(l, a);
                 }
             }
@@ -2575,6 +2591,31 @@ mod tests {
         assert_eq!(heard(&mut e), None);
         e.octave(1);
         assert!(heard(&mut e).unwrap().1.contains(' '), "the first chord of those moved");
+    }
+
+    #[test]
+    fn a_fermata_goes_over_rests_that_are_chosen_themselves() {
+        let mut e = Editor::new(Score::new("", vec![instrument("violin").unwrap(), instrument("viola").unwrap()], 2, TimeSig::new(4, 4), Key::new(0)));
+        let staff = |part| StaffId { part, staff: 0 };
+        let at = |n: i64| Loc { staff: staff(0), measure: 0, voice: 0, at: Frac::new(n, 4) };
+        e.edit(|t| t.enter(at(0), Dur::new(Base::Half), &[Pitch::new(Step::A, 0, 4)]));
+        let signs = |e: &Editor| {
+            let s = e.score();
+            let over = |l| s.event(l).unwrap().artics.len();
+            ([over(at(0)), over(at(2))], [(0, 1), (1, 0), (1, 1)].map(|(p, m)| s.staff_measure(staff(p), m).fermata.is_some()))
+        };
+        e.selection = Selection::Note(Elem::new(at(2), None));
+        e.articulation(Articulation::Accent);
+        assert_eq!(signs(&e), ([0, 0], [false; 3]));
+        e.articulation(Articulation::Fermata);
+        assert_eq!(signs(&e), ([0, 1], [false; 3]));
+        e.articulation(Articulation::Fermata);
+        // Everybody waits: on the note, or on the silence.
+        e.selection = Selection::Measures { from: (staff(0), 0), to: (staff(1), 0) };
+        e.articulation(Articulation::Fermata);
+        assert_eq!(signs(&e), ([1, 0], [false, true, false]));
+        e.articulation(Articulation::Fermata);
+        assert_eq!(signs(&e), ([0, 0], [false; 3]));
     }
 
     #[test]

@@ -814,6 +814,11 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cu
         }
     }
 
+    let shared = shared_rests(&shown);
+    let first_voice = shown.first().map(|s| s.voice);
+    // A fermata of any of them goes over it.
+    let held = |e: &Event| e.artics.iter().any(|a| a.is_fermata());
+    let waits: Vec<(Frac, Articulation)> = shown.iter().filter(|s| shared.contains(&s.at)).filter_map(|s| Some((s.at, *s.event.artics.iter().find(|a| a.is_fermata())?))).collect();
     for Shown { staff, voice: v, index, at, event: e } in shown {
         let mut show = |side| signs.remove(&(staff, v, index, side)).unwrap_or_default();
         let (first, other) = (show(Side::First), show(Side::Second));
@@ -821,9 +826,12 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cu
         // Only what is written here with others makes room for them.
         let among = if staff == id { sides.among } else { [false; VOICES] };
         let settled = sides.up(staff, v);
-        let among = (among, both);
+        // One rest in the usual place says it for every voice, and only what else is at the others is shown.
+        let one = shared.contains(&at);
+        let among = (among, both && !(one && Some(v) == first_voice));
         let r = Reading { clef: if cue.is_some() { r.clef } else { s.clef_on(id, m, at) }, octaves: in_octaves(&lines, at), ..r };
-        let mut c = chord(e, place, &r, among, settled, &first);
+        let wait = waits.iter().find(|w| w.0 == at && !held(e)).map(|w| Event { artics: vec![w.1], ..e.clone() });
+        let mut c = chord(wait.as_ref().unwrap_or(e), place, &r, among, settled, &first);
         if !e.alternate.is_empty() {
             // Both stems point one way, chosen for all the notes together.
             let all = Event { notes: e.all_notes().copied().collect(), ..e.clone() };
@@ -848,6 +856,12 @@ fn engrave_staff(s: &Score, id: StaffId, concert: bool, m: usize, cue: Option<Cu
                 small.left = small.left.max(0.7 - small.stem.as_ref().map_or(0.0, |s| s.dx));
             }
             c.graces.push(small);
+        }
+        if one && Some(v) != first_voice {
+            c.rest = None;
+            c.dots.clear();
+            c.ledgers.clear();
+            c.marks.clear();
         }
         c.slashed = [e.before.slash, e.after.slash];
         c.grace_slurs = [e.before.slur, e.after.slur];
@@ -1009,6 +1023,14 @@ fn chord(
             c.dots.push((c.right + 0.3 + i as f32 * 0.6, 1.5 + shift));
         }
         c.right += e.dur.dots as f32 * 0.7;
+        // A fermata may stand over it, or under that of a lower voice.
+        if let Some(a) = e.artics.iter().find(|a| a.is_fermata()) {
+            let above = !both || c.up;
+            let (sign, rest) = (smufl::articulation(*a, above), music_bounds(glyph));
+            let b = music_bounds(sign);
+            let edge = if above { (y + shift + rest.min.y).min(first) - 0.6 - b.max.y } else { (y + shift + rest.max.y).max(last) + 0.6 - b.min.y };
+            c.marks.push((sign, (rest.max.x + rest.min.x - b.max.x - b.min.x) / 2.0, edge));
+        }
         return c;
     }
 

@@ -205,7 +205,7 @@ impl Canvas {
             let (selected, ranges) = (ed.selection, self.ranges);
             let (layout, score) = ed.laid_out(width);
             let scene = layout.draw(score, cam.view(rect));
-            self.painter.scene(&scene, cam, pixel, &mut mesh, |i| ink(i, selected, ranges.then_some(score)));
+            self.painter.scene(&scene, cam, pixel, &mut mesh, |i| ink(i, selected, score, ranges));
             self.mesh = Some((key, Arc::new(mesh)));
         }
         if let Some((_, mesh)) = &self.mesh {
@@ -729,8 +729,8 @@ fn shown_at(ed: &Editor, loc: Loc, pos: i32, step: i32, written: Pitch) -> i32 {
     if ed.instrument(loc).is_kit() { pos + step - written.diatonic() } else { pos }
 }
 
-/// The colour of something in the score. With a score, that says which notes are out of range.
-fn ink(item: &engrave::Item, selected: Selection, ranges: Option<&Score>) -> Color32 {
+/// The colour of something in the score, which can say which notes are out of range.
+fn ink(item: &engrave::Item, selected: Selection, score: &Score, ranges: bool) -> Color32 {
     if let Some(m) = item.mark {
         let on = match selected {
             Selection::Direction(id) => m == id.into(),
@@ -742,20 +742,25 @@ fn ink(item: &engrave::Item, selected: Selection, ranges: Option<&Score>) -> Col
         return if on { theme::ACCENT } else { theme::INK };
     }
     let Some(e) = item.elem else { return theme::INK };
+    // One rest may stand for those of every voice.
+    let of = |voice: usize| {
+        let shared = || score.event(e.loc).is_some_and(score::Event::is_rest) && score::shared_rests(&score.shown(e.loc.staff, e.loc.measure)).contains(&e.loc.at);
+        e.loc.voice == voice || e.pitch.is_none() && shared()
+    };
     let on = match selected {
-        Selection::Note(s) => s == e,
+        Selection::Note(s) => (s == e || s == engrave::Elem { loc: Loc { voice: s.loc.voice, ..e.loc }, ..e } && of(s.loc.voice)).then_some(s.loc.voice),
         Selection::Span { from, to } => {
             let key = |l: Loc| (l.measure, l.at);
-            e.loc.staff == from.staff && e.loc.voice == from.voice && (key(from)..=key(to)).contains(&key(e.loc))
+            (e.loc.staff == from.staff && (key(from)..=key(to)).contains(&key(e.loc)) && of(from.voice)).then_some(from.voice)
         }
-        _ => false,
+        _ => None,
     };
-    if on {
-        return theme::voice(e.loc.voice);
+    if let Some(voice) = on {
+        return theme::voice(voice);
     }
     let reach = || {
-        let (s, p) = (ranges?, e.pitch?);
-        Some(s.parts.get(e.loc.staff.part)?.at(e.loc.measure).reaches(s.event(e.loc)?, p))
+        let p = e.pitch.filter(|_| ranges)?;
+        Some(score.parts.get(e.loc.staff.part)?.at(e.loc.measure).reaches(score.event(e.loc)?, p))
     };
     match reach() {
         Some(Playable::Beyond) => theme::BEYOND,

@@ -692,3 +692,12 @@ fn a_passage_takes_in_the_repeats_within_it() {
     assert_eq!(measures(3, 3), Some((20.0, 24.0)));
     assert_eq!(p.passage((1, f(1, 2)), (1, f(1, 2))), None);
 }
+
+#[test]
+fn a_silent_measure_is_held_as_a_whole() {
+    let mut doc = blank(&["flute", "oboe"], 3);
+    write(&mut doc, 0, &[("C5", "1/1"), ("D5", "1/1"), ("E5", "1/1")]);
+    doc.edit(|t| { t.set_fermata(staff(1), 1, Some(Articulation::Fermata)); });
+    let p = Performance::new(doc.score());
+    assert!(starts(&p).iter().zip([0.0, 4.0, 12.0]).all(|(a, b)| close(*a, b)), "{:?}", starts(&p));
+}

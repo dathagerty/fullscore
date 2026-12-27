@@ -5,7 +5,7 @@ A score is one UTF-8 JSON object. Anyone may read or write it; nothing in it is 
 ```json
 {
   "format": "fullscore",
-  "version": 22,
+  "version": 23,
   "header": { "title": "Overture", "subtitle": "", "composer": "" },
   "measures": [
     { "time": { "beats": 4, "unit": 4 }, "key": 2, "tempo": { "text": "Maestoso", "quarters": 92 } }
@@ -50,7 +50,7 @@ notes, `leaps` to events, the last seven `artics`, and `remind` to `style`.
 Version 18 added `set` to events and `way` to `leaps`. Version 19 added `slur_bend` and `phrase_bend` to `set`, `bend` to `leaps`, `moved` to `measures`,
 and `room` to staves and their measures. Version 20 added `finger` and `string` to notes. Version 21 added `cross` to `set`, and
 `artics` and whole notes to grace notes. Version 22 added `fermata` to measures.
-Older files are valid version 22 files.
+Version 23 added `fermata` to a staff's measures. Older files are valid version 23 files.
 
 `style`, beside `header`, says how the score looks. When `hide_empty` is true, printed pages leave out instruments that rest for a
 whole system, but for the first system. `pages` is the paper for the full score, and each part can have `pages` of its own, with
@@ -85,6 +85,8 @@ A measure in `measures` can have `moved`, a list of what stands above its staves
 A staff can have `room`: how much more space there is above it than it needs, in the full `score` and in the `part` by itself, in tenths
 of a staff space from -500 to 500. A measure of a staff can have `room` too, for the line of the printed page which it is on; the first
 in a line that has some counts, on top of the staff's own.
+
+A silent measure of a staff can have a `fermata` over its rest, of the same kinds as over a barline. If the staff has notes there it means nothing.
 
 A measure of a staff can have a `cue`, such as `{"part": 1, "staff": 0}`: the staff whose notes the part shows, small, while its
 own player rests. Both count from 0. It is always another part. Cues are not shown in the full score and are never played.

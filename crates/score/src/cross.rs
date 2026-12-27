@@ -53,6 +53,19 @@ impl Score {
     }
 }
 
+/// Where every voice of a staff begins the same rest, so that one can stand for all, in time order.
+/// Notes from other staves need them out of the way.
+pub fn shared_rests(shown: &[Shown]) -> Vec<Frac> {
+    let voices = |all: &[Shown]| all.iter().fold([false; VOICES], |mut v, s| { v[s.voice] = true; v });
+    let count = voices(shown).iter().filter(|v| **v).count();
+    if count < 2 || shown.iter().any(|s| s.staff != shown[0].staff) {
+        return vec![];
+    }
+    let own = shown.iter().filter(|s| s.voice == shown[0].voice && s.event.is_rest() && s.event.dur.tuplet.is_none());
+    let alike = |s: &&Shown| shown.iter().filter(|o| o.at == s.at && o.event.is_rest() && o.event.dur == s.event.dur).count() == count;
+    own.filter(alike).map(|s| s.at).collect()
+}
+
 /// How the stems on a staff go that aren't free to follow the notes.
 #[derive(Clone, Copy, Debug)]
 pub struct Sides {

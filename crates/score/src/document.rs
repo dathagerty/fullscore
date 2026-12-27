@@ -1,4 +1,4 @@
-use crate::{Room, DirectionKind, Pages, Turn, 
+use crate::{Articulation, Room, DirectionKind, Pages, Turn, 
     Clef, ClefChange, Direction, Event, Header, Instrument, InstrumentChange, MeasureInfo, Mix, Part, Score, StaffId,
     StaffMeasure, Style,
 };
@@ -18,6 +18,7 @@ pub enum Op {
     Pages { part: usize, pages: Pages },
     /// Which staff is shown as a cue.
     Cue { staff: StaffId, measure: usize, cue: Option<StaffId> },
+    Fermata { staff: StaffId, measure: usize, fermata: Option<Articulation> },
     /// The room above a staff everywhere, or on the line of a measure.
     Room { staff: StaffId, measure: Option<usize>, room: Room },
     InsertMeasures { at: usize, columns: Vec<Column> },
@@ -256,6 +257,15 @@ impl Tx<'_> {
                 let cue = std::mem::replace(slot, cue);
                 self.touch(measure..measure + 1);
                 Op::Cue { staff, measure, cue }
+            }
+            Op::Fermata { staff, measure, fermata } => {
+                let slot = &mut self.staff_measure(staff, measure).fermata;
+                if *slot == fermata {
+                    return;
+                }
+                let fermata = std::mem::replace(slot, fermata);
+                self.touch(measure..measure + 1);
+                Op::Fermata { staff, measure, fermata }
             }
             Op::Pages { part, pages } => {
                 let slot = &mut self.score.parts[part].pages;

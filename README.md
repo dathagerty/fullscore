@@ -15,7 +15,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Transposing instruments, stored at sounding pitch and shown as each player reads them, or all at concert pitch.
 - Touch entry: press the staff, slide to the pitch under a magnifier, lift to write. A second finger cancels and pans or
   pinches instead.
-- Keyboard and on-screen piano entry. Up to four voices per staff, chords, ties, slurs and phrase marks over them, any tuplet, dynamics, articulations.
+- Keyboard and on-screen piano entry. Up to four voices per staff, with one rest where all of them rest alike, chords, ties, slurs and phrase marks over them, any tuplet, dynamics, articulations.
 - Slurs between the staves of a piano or harp, and between voices.
 - Staves, dynamics, text, tempo and rehearsal marks dragged to where you want them, in the score and in each part apart. Select a measure of a staff to move the staff: on pages that is for one line, and otherwise for all.
 - Lines that go from hand to hand on piano, harp or celesta: any note can be written on the other staff and stay in its voice, with one beam between the staves. They come and go with MusicXML, and come in from MuseScore files.
@@ -33,7 +33,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Tempo marks at any note, and *rit.*, *accel.* and the like over any stretch, which playback follows. *A tempo* brings the speed back.
 - Chord symbols, transposed for each player like the notes.
 - Trills, with a line that follows the note through ties and over systems, short trills, mordents and turns, with
-  accidentals for the notes they use. Spread chords, glissandos, bowings, fingerings, string numbers, harmonics, breaths, caesuras, short and long fermatas (over notes or barlines),
+  accidentals for the notes they use. Spread chords, glissandos, bowings, fingerings, string numbers, harmonics, breaths, caesuras, short and long fermatas (over notes, rests, silent measures or barlines),
   stopped and open horn, and snap and left-hand pizzicato.
 - Lyrics in up to twelve verses, with hyphens and lines that follow the notes. Type them straight through, or paste a whole
   verse. Dynamics move above a staff that is sung.

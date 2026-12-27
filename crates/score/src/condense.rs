@@ -246,7 +246,8 @@ impl Pair<'_> {
             let (a, b) = (self.of(0, m), self.of(1, m));
             let copy = |s: &StaffMeasure| StaffMeasure { voices: s.voices.clone(), directions: s.directions.clone(), ..StaffMeasure::default() };
             let mut out = match way {
-                Way::Rest | Way::Apart => StaffMeasure::default(),
+                Way::Rest => StaffMeasure { fermata: a.fermata.or(b.fermata), ..StaffMeasure::default() },
+                Way::Apart => StaffMeasure::default(),
                 Way::First | Way::Unison => copy(a),
                 Way::Second => copy(b),
                 Way::Chords => {

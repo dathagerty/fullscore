@@ -1753,6 +1753,9 @@ impl<'a> Reader<'a> {
                         raw.iter_mut().for_each(|r| r.sign_ornament(to_written));
                     }
                     if raw.iter().all(|r| r.event.is_rest()) {
+                        let mut marks = raw.iter().flat_map(|r| &r.event.artics).filter(|a| a.is_fermata());
+                        let over = &mut score.parts[part].staves[staff].measures[m].fermata;
+                        *over = over.or(marks.next().copied());
                         continue;
                     }
                     let want = if lone { 0 } else { places[&(staff, name.clone())] };
