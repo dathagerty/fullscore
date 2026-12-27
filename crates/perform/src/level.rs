@@ -101,7 +101,7 @@ impl Marks {
         let mut words: Vec<(f64, bool)> = Vec::new();
         let mut start = Frac::ZERO;
         for (m, info) in score.measures.iter().enumerate() {
-            let here = score.staff_measure(staff, m);
+            let here = score.staff_measure(score.read_by(staff, m), m);
             for (v, voice) in here.voices.iter().enumerate() {
                 let side = if is_upper(v) == upper { &mut yours } else { &mut theirs };
                 side.extend(with_onsets(voice).filter_map(|(at, e)| Some(((start + at).to_f64(), e.dynamic?))));

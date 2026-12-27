@@ -185,7 +185,7 @@ impl Takes {
         });
         field(ui, "Search", &mut self.wanted);
         let height = ui.ctx().content_rect().height() * 0.4;
-        let fits = |i: &Instrument| i.clefs.len() == part.staves.len();
+        let fits = |i: &Instrument| i.clefs.len() == part.own_staves() && !(i.is_kit() && part.staves.len() > 1);
         if let Some(i) = choose(ui, height, &self.wanted, fits, |_| 0) {
             // The same one with its own name and number, if the player has it.
             let own = part.instruments().into_iter().find(|o| o.id == i.id).cloned();

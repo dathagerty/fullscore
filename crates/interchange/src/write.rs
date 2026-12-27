@@ -319,7 +319,10 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
     let new_lines = before.map_or(5, |b| b.lines) != ins.lines;
     let new_transposition = before.map_or(Interval::UNISON, |b| b.transposition) != ins.transposition;
     let (new_lines, new_transposition) = if m == 0 || change.is_some() { (new_lines, new_transposition) } else { (false, false) };
-    if new_key || new_time || new_lines || new_transposition || !clefs.is_empty() {
+    // Staves for when the part is divided come and go.
+    let turned = |id: &&StaffId| s.is_extra(**id) && if m == 0 { !s.is_there(**id, 0) } else { s.is_there(**id, m) != s.is_there(**id, m - 1) };
+    let turned: Vec<StaffId> = ids.iter().filter(turned).copied().collect();
+    if new_key || new_time || new_lines || new_transposition || !clefs.is_empty() || !turned.is_empty() {
         x.open("attributes");
         if m == 0 {
             x.text("divisions", whole / 4);
@@ -345,12 +348,15 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
         for (i, c) in clefs {
             clef(c, several.then_some(i), x);
         }
-        if new_lines {
-            for id in &ids {
-                let number = if several { format!(" number=\"{}\"", id.staff + 1) } else { String::new() };
-                x.open(&format!("staff-details{number}"));
+        for id in ids.iter().filter(|id| new_lines || turned.contains(id)) {
+            let number = if several { format!(" number=\"{}\"", id.staff + 1) } else { String::new() };
+            let shown = if turned.contains(id) { format!(" print-object=\"{}\"", if s.is_there(*id, m) { "yes" } else { "no" }) } else { String::new() };
+            if new_lines {
+                x.open(&format!("staff-details{number}{shown}"));
                 x.text("staff-lines", ins.lines);
                 x.close("staff-details");
+            } else {
+                x.line(&format!("<staff-details{number}{shown}/>"));
             }
         }
         let t = ins.transposition;
@@ -381,7 +387,7 @@ fn measure(s: &Score, part: usize, p: &Part, m: usize, whole: i64, lines: &[Hair
     }
 
     let mut first = true;
-    for id in &ids {
+    for id in ids.iter().filter(|id| s.is_there(**id, m)) {
         let beams = beams(s, *id, m);
         for v in 0..VOICES {
             let events = s.voice(*id, m, v);

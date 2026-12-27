@@ -9,8 +9,9 @@ const FORMAT: &str = "fullscore";
 /// notes; 5 added unpitched percussion; 6 added ornaments, arpeggios, glissandos and bowing;
 /// 7 added clef changes inside a measure; 8 added lyrics, and notes
 /// shorter than a 64th; 9 added changes of instrument; 10 added dynamics away from notes, more of them, how loud each part is heard, and phrase marks; 11 added third and fourth voices; 12 added chord symbols; 13 added `tempos`, `pages`, `turn` and octave lines; 14 added pedals and cues; 15 added marks for the upper voices alone; 16 added marks moved by hand, and how times are written and divided; 17 added reminder accidentals and slurs between voices; 18 added stems, beams and slurs set by hand; 19 added slurs pulled into shape, marks above the staves moved by hand, and room between staves; 20 added fingerings and strings; 21 added notes written on another staff, and marks on grace notes; 22 added fermatas over barlines; 23 added fermatas over the rests of silent measures; 24 added whom parts share a staff with; 25 added
-/// heads to notes; 26 added words to hairpins.
-const VERSION: u32 = 26;
+/// heads to notes; 26 added words to hairpins; 27 added
+/// staves for divided parts.
+const VERSION: u32 = 27;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -156,7 +157,7 @@ impl Score {
                 return Err(format!("{name} has no staves"));
             }
             for i in std::iter::once(&p.instrument).chain(p.changes.iter().map(|c| &c.instrument)) {
-                i.check(p.staves.len())?;
+                i.check(if p.divides() && p.staves.len() <= MOST_STAVES { 1 } else { p.staves.len() })?;
             }
             if !p.changes.is_sorted_by(|a, b| a.measure < b.measure) || p.changes.iter().any(|c| c.measure == 0 || c.measure >= n) {
                 return Err(format!("{name} changes instrument at an impossible place"));

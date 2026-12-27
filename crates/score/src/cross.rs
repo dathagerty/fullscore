@@ -22,14 +22,14 @@ impl Score {
     /// The staff an event of another is written on, which is usually its own.
     pub fn written_on(&self, own: StaffId, e: &Event) -> StaffId {
         let to = own.staff as i64 + i64::from(e.set.cross);
-        let there = !e.is_rest() && to >= 0 && (to as usize) < self.parts[own.part].staves.len();
+        let there = !e.is_rest() && to >= 0 && (to as usize) < self.parts[own.part].own_staves();
         if there { StaffId { staff: to as usize, ..own } } else { own }
     }
 
     /// Everything a staff shows in a measure: first what is its own, voice after voice, and then
     /// what is written there from other staves.
     pub fn shown(&self, staff: StaffId, measure: usize) -> Vec<Shown<'_>> {
-        let all = 0..self.parts[staff.part].staves.len();
+        let all = 0..self.parts[staff.part].own_staves();
         let others = all.filter(|s| *s != staff.staff).map(|s| StaffId { staff: s, ..staff });
         let of = |own: StaffId| {
             let voices = self.staff_measure(own, measure).voices.iter().enumerate();
@@ -49,7 +49,7 @@ impl Score {
 
     /// Whether notes of other staves are written on a staff.
     pub fn has_guests(&self, staff: StaffId, measure: usize) -> bool {
-        self.parts[staff.part].staves.len() > 1 && self.shown(staff, measure).iter().any(|s| s.staff != staff)
+        self.parts[staff.part].own_staves() > 1 && self.shown(staff, measure).iter().any(|s| s.staff != staff)
     }
 }
 
@@ -107,7 +107,7 @@ impl Tx<'_> {
     /// there is such a staff.
     pub fn set_cross(&mut self, loc: Loc, by: i8) -> bool {
         let to = loc.staff.staff as i64 + i64::from(by);
-        let staves = self.score().parts[loc.staff.part].staves.len() as i64;
+        let staves = self.score().parts[loc.staff.part].own_staves() as i64;
         if by.abs() > FARTHEST || !(0..staves).contains(&to) || self.score().event(loc).is_none_or(Event::is_rest) {
             return false;
         }

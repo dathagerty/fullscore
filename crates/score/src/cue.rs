@@ -36,7 +36,7 @@ impl Score {
         if !as_played {
             // Bring what is in the middle of one's staff near the middle of the other's.
             let sounding = |clef, part| middle(clef) - i32::from(self.written_key(part, measure, false).1.diatonic);
-            let steps = sounding(player.clefs[from.staff], from.part) - sounding(self.clef_at(staff, measure), staff.part);
+            let steps = sounding(player.clef(from.staff), from.part) - sounding(self.clef_at(staff, measure), staff.part);
             octaves = (steps as f32 / 7.0).round().clamp(-3.0, 3.0) as i8;
         }
         Some(Cue { from, voice, octaves, as_played })

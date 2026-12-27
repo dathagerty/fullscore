@@ -1664,6 +1664,14 @@ impl App {
                 }
             }
         }));
+        if !self.ed.can_divide().is_empty() && ui.button("Divide onto another staff").on_hover_text("Divisi: some of the players get a staff of their own for the selected measures").clicked() {
+            self.ed.divide();
+            ui.close();
+        }
+        if !self.ed.can_unite().is_empty() && ui.button("Back onto one staff").on_hover_text("Unison again, or in chords or voices").clicked() {
+            self.ed.unite();
+            ui.close();
+        }
         if ui.button("Change instrument…").on_hover_text("As when a flute player takes up the piccolo").clicked() {
             self.dialog = Dialog::Takes(Takes::new(staff.part, from));
         }

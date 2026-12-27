@@ -1806,3 +1806,53 @@ fn the_ends_of_a_line_are_where_it_is_drawn() {
     let x = layout.x_of(21, Frac::new(3, 4)).unwrap();
     assert_eq!(layout.moment_near(doc.score(), id, pt(x, b.y)), Some((21, Frac::new(3, 4))));
 }
+
+#[test]
+fn a_divided_section_has_its_second_staff_only_where_it_divides() {
+    let strings = ["violin", "viola"].map(|id| instrument(id).unwrap()).to_vec();
+    let mut doc = Document::new(Score::new("Divisi", strings, 40, TimeSig::new(4, 4), Key::new(2)));
+    let first = StaffId { part: 0, staff: 0 };
+    let c: Vec<Pitch> = vec!["C5".parse().unwrap()];
+    doc.edit(|t| (0..40).for_each(|measure| { t.enter(Loc { staff: first, measure, voice: 0, at: Frac::ZERO }, Dur::new(Base::Quarter), &c); }));
+    let mut e = Engraver::default();
+    let view = full(&doc);
+    let plain = e.layout(&doc, &view, PAPER);
+    let second = doc.edit(|t| t.divide(first, 1..3)).unwrap();
+    let layout = e.layout(&doc, &view, PAPER);
+
+    // Only the line in which it divides has the staff, and that only for those measures.
+    let lines = shown(&layout, 40);
+    assert!(lines.len() > 1 && lines.len() >= shown(&plain, 40).len());
+    let there: Vec<usize> = (0..40).filter(|m| layout.shows(second, *m)).collect();
+    assert_eq!(there, [1, 2]);
+    assert!(layout.measure_rect(second, 0).is_none() && layout.measure_rect(second, 2).is_some());
+    // Its lines go no farther, and it starts with a clef and key of its own.
+    let (r, end) = (layout.measure_rect(second, 1).unwrap(), layout.measure_rect(second, 2).unwrap());
+    let scene = layout.draw(doc.score(), Rect::new(0.0, 0.0, layout.size().x, layout.size().y));
+    let across: Vec<Rect> = scene.items.iter().map(bounds).filter(|b| (b.min.y - r.min.y).abs() < 0.2 && b.max.y - b.min.y < 0.3 && b.max.x - b.min.x > 5.0).collect();
+    assert!(!across.is_empty() && across.iter().all(|b| b.min.x > r.min.x - 0.2 && b.max.x < end.max.x + 0.2), "{across:?}");
+    let signs = |id| { let r = layout.measure_rect(id, 1).unwrap(); scene.items.iter().filter(|i| i.elem.is_none() && matches!(i.shape, Shape::Glyph { .. })).map(bounds).filter(|b| b.min.x > r.min.x && b.max.x < r.min.x + 7.0 && b.max.y > r.min.y && b.min.y < r.max.y).count() };
+    assert_eq!((signs(first), signs(second)), (0, 3));
+    // Touching where it isn't finds the staff above or below.
+    let below = pt(layout.measure_rect(first, 0).unwrap().min.x + 8.0, r.min.y + 1.0);
+    assert_ne!(layout.locate(below).unwrap().staff, second);
+
+    // It looks the same laid out afresh, and as before once they play together again.
+    let same = |a: &Layout, b: &Layout, s: &Score| {
+        let all = |l: &Layout| format!("{:?}", l.draw(s, Rect::new(0.0, 0.0, l.size().x, l.size().y)).items);
+        all(a) == all(b)
+    };
+    assert!(same(&layout, &Engraver::default().layout(&doc, &view, PAPER), doc.score()));
+    doc.edit(|t| t.unite(0, 1..3));
+    assert!(same(&plain, &e.layout(&doc, &view, PAPER), doc.score()));
+}
+
+#[test]
+fn a_part_shows_where_it_divides_although_nobody_plays() {
+    let mut doc = Document::new(Score::new("", vec![instrument("violin").unwrap()], 20, TimeSig::new(4, 4), Key::new(0)));
+    let second = doc.edit(|t| t.divide(StaffId { part: 0, staff: 0 }, 8..10)).unwrap();
+    let layout = Engraver::default().layout(&doc, &View { parts: vec![0], concert: false }, PAPER);
+    assert!(layout.shows(second, 8) && !layout.shows(second, 7) && !layout.shows(second, 10));
+    let (a, b) = (layout.measure_rect(second, 8).unwrap(), layout.measure_rect(StaffId { staff: 0, ..second }, 7).unwrap());
+    assert!(a.min.x >= b.max.x - 0.1, "not part of the rest before it");
+}

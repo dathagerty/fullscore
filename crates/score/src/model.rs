@@ -341,6 +341,9 @@ pub struct StaffMeasure {
     /// The staff to show in the part while this one rests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cue: Option<StaffId>,
+    /// On a staff for when the part is divided: that it is, whether or not there is anything to play.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub divided: bool,
     /// A fermata over the rest, while the staff is silent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fermata: Option<Articulation>,
@@ -1503,7 +1506,7 @@ impl Score {
         measures[measure]
             .clef
             .or_else(before)
-            .unwrap_or(instrument.clefs[staff.staff])
+            .unwrap_or(instrument.clef(staff.staff))
     }
     /// The key a player reads, and the interval from sounding to written pitch.
     pub fn written_key(&self, part: usize, measure: usize, concert: bool) -> (Key, Interval) {

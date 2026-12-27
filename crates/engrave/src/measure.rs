@@ -342,6 +342,8 @@ pub struct StaffEng {
     pub clefs: Vec<SmallClef>,
     /// Lines the staff has.
     pub lines: u8,
+    /// The part isn't divided here, so that this staff of it isn't there.
+    pub absent: bool,
     /// Silent: centre a whole rest.
     pub full_rest: bool,
     /// The rests to centre instead in a measure that is short, such as a pickup.
@@ -361,6 +363,9 @@ impl StaffEng {
     fn new(lines: u8) -> StaffEng {
         let (top, bottom) = smufl::barline(lines);
         StaffEng { lines, top, bottom, ..Default::default() }
+    }
+    fn absent(lines: u8) -> StaffEng {
+        StaffEng { absent: true, ..StaffEng::new(lines) }
     }
 }
 
@@ -455,6 +460,10 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
     let info = &s.measures[m];
     let mut out: Vec<StaffEng> = Vec::with_capacity(staves.len());
     for &id in staves {
+        if !s.is_there(id, m) {
+            out.push(StaffEng::absent(s.parts[id.part].at(m).lines));
+            continue;
+        }
         // Cues are for a part by itself.
         let cue = s.cue_in(id, m).filter(|_| staves.iter().all(|s| s.part == id.part) && !s.has_guests(id, m));
         out.push(engrave_staff(s, id, concert, m, cue));
@@ -571,7 +580,7 @@ pub fn engrave(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: b
 /// A rest standing for several silent measures.
 pub fn engrave_rests(s: &Score, staves: &[StaffId], concert: bool, ms: Range<usize>, header: bool) -> MeasureEng {
     let mut out: Vec<StaffEng> =
-        staves.iter().map(|id| StaffEng { top: -2.6, ..StaffEng::new(s.parts[id.part].at(ms.start).lines) }).collect();
+        staves.iter().map(|id| StaffEng { top: -2.6, absent: !s.is_there(*id, ms.start), ..StaffEng::new(s.parts[id.part].at(ms.start).lines) }).collect();
     let (lead, repeat) = lead_in(s, staves, concert, ms.start, header, &mut out);
     let tail = tail(s, staves, ms.end - 1, &mut out);
     let cols = vec![Column { at: Frac::ZERO, rod: 8.0, ideal: 11.0 }];
@@ -596,11 +605,15 @@ fn glyphs(line: &[char], x: f32, width: f32, y: f32) -> (Vec<Fixed>, f32) {
 fn lead_in(s: &Score, staves: &[StaffId], concert: bool, m: usize, header: bool, out: &mut [StaffEng]) -> (f32, Option<f32>) {
     let info = &s.measures[m];
     let prev = m.checked_sub(1).map(|p| &s.measures[p]);
-    let show_key = header || staves.iter().any(|id| new_key(s, *id, m, concert));
+    let opens = |id: &StaffId| !header && s.opens(*id, m);
+    let show_key = header || staves.iter().any(|id| new_key(s, *id, m, concert) || opens(id));
     let show_time = prev.is_none_or(|p| !p.time.looks_like(info.time));
     let mut x = if header { 0.7 } else { 0.0 };
-    if header {
-        for (id, e) in staves.iter().zip(&mut *out) {
+    if header || staves.iter().any(opens) {
+        if !header {
+            x += 0.6;
+        }
+        for (id, e) in staves.iter().zip(&mut *out).filter(|(id, _)| header && s.is_there(**id, m) || opens(id)) {
             let (glyph, y) = smufl::clef(s.clef_at(*id, m));
             e.lead.push(Fixed { glyph, x, y, scale: 1.0 });
             e.top = e.top.min(y + music_bounds(glyph).min.y);
@@ -632,12 +645,13 @@ fn signatures(
     let info = &s.measures[m];
     if show_key {
         let mut widest: f32 = 0.0;
-        for (row, id) in staves.iter().enumerate().filter(|(_, id)| header || new_key(s, **id, m, concert)) {
+        let whole = |id: StaffId| header || s.opens(id, m);
+        for (row, id) in staves.iter().enumerate().filter(|(_, id)| s.is_there(**id, m) && (whole(**id) || new_key(s, **id, m, concert))) {
             let r = reading(s, *id, m, concert);
             let mut fifths = r.key.fifths;
             let mut glyph = smufl::accidental(fifths.signum());
             // Going to C major, the old signature is cancelled with naturals.
-            if fifths == 0 && !header && m > 0 {
+            if fifths == 0 && !whole(*id) && m > 0 {
                 fifths = s.written_key(id.part, m - 1, concert).0.fifths;
                 glyph = smufl::accidental(0);
             }
@@ -667,7 +681,7 @@ fn signatures(
         let symbol = (time.look == TimeLook::Symbol).then_some(if time.unit == 2 { smufl::CUT_TIME } else { smufl::COMMON_TIME });
         let wide = |line: &[char]| glyphs(line, 0.0, 0.0, 0.0).1;
         let width = symbol.map_or(wide(&above).max(wide(&below)), |c| music_bounds(c).max.x);
-        for row in 0..staves.len() {
+        for row in (0..staves.len()).filter(|r| s.is_there(staves[*r], m)) {
             if let Some(glyph) = symbol {
                 push(row, Fixed { glyph, x, y: 2.0, scale: 1.0 });
                 continue;
@@ -690,7 +704,7 @@ pub fn warning(s: &Score, staves: &[StaffId], concert: bool, m: usize) -> Option
         return None;
     }
     let mut out: Vec<Vec<Fixed>> = staves.iter().map(|_| vec![]).collect();
-    let width = signatures(s, staves, concert, m, false, new, 0.8, |row, f| out[row].push(f));
+    let width = signatures(s, staves, concert, m, false, new, 0.8, |row, f| if s.is_there(staves[row], m - 1) { out[row].push(f) });
     Some((out, width))
 }
 
@@ -699,7 +713,7 @@ fn tail(s: &Score, staves: &[StaffId], m: usize, out: &mut [StaffEng]) -> f32 {
     let sign = if s.measures[m].repeat_end.is_some() { smufl::REPEAT } else { 0.0 };
     let mut width = sign;
     if m + 1 < s.measures.len() {
-        for (id, e) in staves.iter().zip(out) {
+        for (id, e) in staves.iter().zip(out).filter(|(id, _)| s.is_there(**id, m) && s.is_there(**id, m + 1)) {
             // Nothing in a silent measure shows where its clef changes, so that waits until the end.
             let silent = s.staff_measure(*id, m).is_silent() && !s.has_guests(*id, m);
             let now = if silent { s.clef_at(*id, m) } else { s.clef_on(*id, m, s.measures[m].len()) };

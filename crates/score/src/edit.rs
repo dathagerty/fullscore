@@ -947,7 +947,9 @@ impl Tx<'_> {
     /// Pastes measures with their top-left at the given staff. Measures whose length differs from
     /// the source are skipped, and measures added at the end if needed. Returns how many were written.
     pub fn paste(&mut self, clip: &Clip, staff: StaffId, measure: usize) -> usize {
-        let ids: Vec<StaffId> = self.score.staff_ids().skip_while(|s| *s != staff).collect();
+        let ids = self.score.staff_ids().skip_while(|s| *s != staff);
+        // Staves that aren't there are passed over.
+        let ids: Vec<StaffId> = ids.filter(|s| *s == staff || self.score.is_there(*s, measure.min(self.score.measures.len() - 1))).collect();
         let over = (measure + clip.measures()).saturating_sub(self.score.measures.len());
         if over > 0 {
             self.append_measures(over);
@@ -1153,7 +1155,10 @@ impl Tx<'_> {
         if at > 0 && self.score.measures[at - 1].ending == here.ending {
             info.ending = here.ending.clone();
         }
-        let col = self.silent_column(info);
+        let mut col = self.silent_column(info);
+        for id in self.score.staff_ids().filter(|id| self.score.is_extra(*id)) {
+            col.staves[id.part][id.staff].divided = self.score.is_there(id, at) && !self.score.opens(id, at);
+        }
         let more = col.info.len() * Frac::new(count as i64, 1);
         self.resize_lines_across(at, |_| more);
         self.apply(Op::InsertMeasures { at, columns: vec![col; count] });
@@ -1277,7 +1282,7 @@ impl Tx<'_> {
     /// sound of a kit.
     pub fn set_instrument(&mut self, at: usize, measure: usize, instrument: Instrument) {
         let mut part = self.score.parts[at].clone();
-        if instrument.clefs.len() != part.staves.len() {
+        if instrument.clefs.len() != part.own_staves() || instrument.is_kit() && part.staves.len() > 1 {
             return;
         }
         let end = part.changes.iter().map(|c| c.measure).find(|m| *m > measure).unwrap_or(self.score.measures.len());
@@ -1338,7 +1343,7 @@ impl Tx<'_> {
         }
     }
 
-    fn replace_part(&mut self, at: usize, part: Part) {
+    pub(crate) fn replace_part(&mut self, at: usize, part: Part) {
         let cues = self.lift_cues(at);
         self.apply(Op::RemovePart { at });
         self.apply(Op::InsertPart { at, part: Box::new(part) });
@@ -1492,6 +1497,11 @@ impl Tx<'_> {
                     let bars = (before + self.score.measures[m].len()) / time.len();
                     let last = ((bars.num() - 1) / bars.den()) as usize;
                     columns[last].staves[id.part][id.staff].turn = old.turn;
+                }
+                if self.score.is_extra(id) && self.score.is_there(id, m) {
+                    let bars = (before + self.score.measures[m].len()) / time.len();
+                    let last = ((bars.num() - 1) / bars.den()) as usize;
+                    columns[place(Frac::ZERO).0..=last].iter_mut().for_each(|c| c.staves[id.part][id.staff].divided = true);
                 }
                 if old.room != Room::default() {
                     columns[place(Frac::ZERO).0].staves[id.part][id.staff].room = old.room;

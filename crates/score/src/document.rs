@@ -185,6 +185,14 @@ impl Tx<'_> {
         self.touch(from..to.unwrap_or(self.score.measures.len()));
     }
 
+    /// Whether a staff for a divided part is there may depend on what is in it, and that shows in the
+    /// measures around.
+    fn touch_around(&mut self, id: StaffId, measure: usize) {
+        if self.score.is_extra(id) {
+            self.touch(measure.saturating_sub(1)..measure + 2);
+        }
+    }
+
     pub fn apply(&mut self, op: Op) {
         let n = self.score.measures.len();
         let inverse = match op {
@@ -203,6 +211,7 @@ impl Tx<'_> {
                 }
                 let events = std::mem::replace(slot, events);
                 self.touch(measure..measure + 1);
+                self.touch_around(staff, measure);
                 Op::Voice { staff, measure, voice, events }
             }
             Op::Clefs { staff, measure, clef, clefs } => {
@@ -224,6 +233,7 @@ impl Tx<'_> {
                 let now = self.score.staff_measure(staff, measure).octave_lines();
                 let same = now.eq(directions.iter().filter(|d| matches!(d.kind, DirectionKind::Octave { .. })));
                 self.touch(measure..if same { measure + 1 } else { n });
+                self.touch_around(staff, measure);
                 Op::Directions { staff, measure, directions }
             }
             Op::Info { measure, info } => {

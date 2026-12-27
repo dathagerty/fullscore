@@ -258,9 +258,16 @@ impl Editor {
         if self.cursor.measure > last {
             self.cursor = Loc { measure: last, at: Frac::ZERO, ..self.cursor };
         }
+        self.stay_on_staff();
+        let s = self.doc.score();
         if self.cursor.at > s.measures[self.cursor.measure].len() {
             self.cursor.at = Frac::ZERO;
         }
+    }
+
+    /// Past the end of a divided passage, or before it, everybody reads from the first staff.
+    fn stay_on_staff(&mut self) {
+        self.cursor.staff = self.score().read_by(self.cursor.staff, self.cursor.measure);
     }
 
     pub fn undo(&mut self) {
@@ -338,10 +345,14 @@ impl Editor {
             let len = e.dur.len();
             self.edit(|t| t.toggle_pitch(loc, pitch));
             self.cursor = self.after(loc, len);
+            self.stay_on_staff();
         } else {
             let (dur, pitches) = (self.dur, if self.rest { vec![] } else { vec![pitch] });
             match self.edit(|t| t.enter(loc, dur, &pitches)) {
-                Some(next) => self.cursor = next,
+                Some(next) => {
+                    self.cursor = next;
+                    self.stay_on_staff();
+                }
                 None => {
                     self.notice = Some("That length doesn't fit there.".into());
                     return;
@@ -679,6 +690,7 @@ impl Editor {
         match self.edit(|t| t.enter(loc, dur, &[])) {
             Some(next) => {
                 self.cursor = next;
+                self.stay_on_staff();
                 self.selection = Selection::None;
             }
             None => self.notice = Some("That length doesn't fit there.".into()),
@@ -744,6 +756,7 @@ impl Editor {
                 None => {}
             }
         }
+        self.stay_on_staff();
     }
 
     pub fn move_staff(&mut self, by: i32) {
@@ -937,8 +950,10 @@ impl Editor {
             Selection::Slur(id) => self.score().slur_ends(id).map(|(a, b)| ((a.staff, a.measure), (b.staff, b.measure)))?,
         };
         let (a, b) = (from.0.min(to.0), from.0.max(to.0));
-        let staves = self.view.staves(self.score()).into_iter().filter(|s| (a..=b).contains(s)).collect();
-        Some((staves, from.1.min(to.1)..from.1.max(to.1) + 1))
+        let measures = from.1.min(to.1)..from.1.max(to.1) + 1;
+        let there = |s: &StaffId| measures.clone().any(|m| self.score().is_there(*s, m));
+        let staves = self.view.staves(self.score()).into_iter().filter(|s| (a..=b).contains(s) && there(s)).collect();
+        Some((staves, measures))
     }
 
     /// The staff and measures a cue would be for.
@@ -1673,7 +1688,7 @@ impl Editor {
 
     /// Whether the selection is in a part with more than one staff.
     pub fn can_cross(&self) -> bool {
-        self.events().first().is_some_and(|l| self.score().parts[l.staff.part].staves.len() > 1)
+        self.events().first().is_some_and(|l| self.score().parts[l.staff.part].own_staves() > 1)
     }
 
     /// Writes the selected notes so many staves lower, or higher, in the same voice and under the same
@@ -2137,6 +2152,52 @@ impl Editor {
         }
     }
 
+    /// The parts with measures selected that can be divided there, each with the first staff selected.
+    pub fn can_divide(&self) -> Vec<StaffId> {
+        let Some((staves, measures)) = self.block().filter(|_| !self.is_condensed()) else { return vec![] };
+        let s = self.score();
+        let mut out: Vec<StaffId> = staves.into_iter().filter(|id| s.parts[id.part].divides() && measures.clone().all(|m| s.is_there(*id, m))).collect();
+        out.dedup_by_key(|id| id.part);
+        out
+    }
+
+    /// Gives half of the players a staff of their own for the selected measures.
+    pub fn divide(&mut self) {
+        let Some((_, measures)) = self.block() else { return };
+        let ids = self.can_divide();
+        let new: Vec<StaffId> = self.edit(|t| ids.iter().filter_map(|id| t.divide(*id, measures.clone())).collect());
+        match (ids.first(), new.last()) {
+            (Some(first), Some(last)) => self.selection = Selection::Measures { from: (*first, measures.start), to: (*last, measures.end - 1) },
+            _ => self.notice = Some(format!("A part can have up to {} staves.", score::MOST_STAVES)),
+        }
+        self.repair();
+    }
+
+    /// The parts that are divided in the selected measures.
+    pub fn can_unite(&self) -> Vec<usize> {
+        let Some((staves, measures)) = self.block().filter(|_| !self.is_condensed()) else { return vec![] };
+        let s = self.score();
+        let mut parts: Vec<usize> = staves.iter().map(|id| id.part).collect();
+        parts.dedup();
+        let divided = |part: usize| (1..s.parts[part].staves.len()).any(|staff| measures.clone().any(|m| s.is_there(StaffId { part, staff }, m)));
+        parts.retain(|p| s.parts[*p].divides() && divided(*p));
+        parts
+    }
+
+    /// Puts them back on one staff there, in chords or voices.
+    pub fn unite(&mut self) {
+        let Some((_, measures)) = self.block() else { return };
+        let parts = self.can_unite();
+        let (Some(first), Some(last)) = (parts.first().copied(), parts.last().copied()) else { return };
+        let lost: usize = self.edit(|t| parts.iter().filter_map(|p| t.unite(*p, measures.clone())).sum());
+        if lost > 0 {
+            self.notice = Some("Some lines were left out, as a staff has no more than four voices.".into());
+        }
+        let at = |part, m| (StaffId { part, staff: 0 }, m);
+        self.selection = Selection::Measures { from: at(first, measures.start), to: at(last, measures.end - 1) };
+        self.repair();
+    }
+
     /// Whether whole measures were copied, and there are staves selected to share them out among.
     pub fn can_share_out(&self) -> bool {
         matches!((&self.clip, &self.selection), (Some(Copied::Measures(_)), Selection::Measures { .. }))
@@ -2193,6 +2254,7 @@ impl Editor {
                 if let Some((_, last)) = done.first().filter(|_| self.writing) {
                     let len = self.score().event(*last).map_or(Frac::ZERO, |e| e.dur.len());
                     self.cursor = self.after(*last, len);
+                    self.stay_on_staff();
                 }
                 self.selection = match done[..] {
                     [(from, to)] if x.count() > 1 => Selection::Span { from, to },
@@ -3168,6 +3230,40 @@ mod tests {
         assert_eq!(pitches(&e, 1, 0), ["C4+E4+G4"]);
         e.doc.undo();
         assert_ne!(pitches(&e, 1, 0), ["C4+E4+G4"]);
+    }
+
+    #[test]
+    fn a_section_is_divided_written_in_and_put_together_again() {
+        let mut e = editor();
+        e.set_base(Base::Whole);
+        enter(&mut e, 0, &[Step::C, Step::D]);
+        let before = e.score().parts[0].staves[0].clone();
+        // Not the harp, which has two staves already.
+        select_measures(&mut e, (2, 0), (2, 0));
+        assert!(e.can_divide().is_empty() && e.can_unite().is_empty());
+        select_measures(&mut e, (0, 0), (0, 0));
+        assert_eq!((e.can_divide(), e.can_unite()), (vec![staff(0)], vec![]));
+        e.divide();
+        let second = StaffId { part: 0, staff: 1 };
+        assert_eq!(e.selection, Selection::Measures { from: (staff(0), 0), to: (second, 0) });
+
+        // Writing past where it ends goes on for everyone.
+        e.selection = Selection::Measures { from: (second, 0), to: (second, 0) };
+        e.start_writing();
+        e.type_step(Step::A);
+        assert_eq!((e.cursor.staff, e.cursor.measure), (staff(0), 1));
+        e.stop_writing();
+        assert_eq!(e.score().voice(second, 0, 0)[0].notes[0].pitch.step, Step::A);
+        select_measures(&mut e, (0, 1), (0, 1));
+        assert!(e.can_unite().is_empty());
+
+        select_measures(&mut e, (0, 0), (0, 1));
+        assert_eq!(e.can_unite(), [0]);
+        e.unite();
+        assert_eq!(e.score().parts[0].staves.len(), 1);
+        assert_eq!(e.score().voice(staff(0), 0, 0)[0].notes.len(), 2, "a chord of what each had");
+        (0..3).for_each(|_| e.undo());
+        assert_eq!(e.score().parts[0].staves, [before]);
     }
 
     #[test]

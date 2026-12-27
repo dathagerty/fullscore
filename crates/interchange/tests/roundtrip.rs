@@ -1432,3 +1432,31 @@ fn dashes_find_the_words_they_belong_to() {
     let i = from_musicxml(doc(&format!("<measure number=\"1\">{START}{}{whole}{}</measure>", dashes("start"), dashes("stop"))).as_bytes()).unwrap();
     assert_eq!(i.lost.len(), 1, "{:?}", i.lost);
 }
+
+#[test]
+fn a_divided_section_survives_and_a_piano_that_hides_a_hand_stays_a_piano() {
+    let strings = ["violin", "cello", "piano"].map(|id| instrument(id).unwrap()).to_vec();
+    let mut doc = Document::new(Score::new("Divisi", strings, 8, TimeSig::new(4, 4), Key::new(2)));
+    doc.edit(|t| {
+        for measure in 0..8 {
+            for (part, notes) in [(0, "A4 C#5"), (1, "D3 F#3")] {
+                let pitches: Vec<Pitch> = notes.split(' ').map(|p| p.parse().unwrap()).collect();
+                t.enter(Loc { staff: StaffId { part, staff: 0 }, measure, voice: 0, at: Frac::ZERO }, Dur::new(Base::Whole), &pitches);
+            }
+        }
+        t.divide(StaffId { part: 0, staff: 0 }, 2..5);
+        t.divide(StaffId { part: 1, staff: 0 }, 0..1);
+        // Again, and once more with nothing for the third to play.
+        t.divide(StaffId { part: 1, staff: 0 }, 6..8);
+        let third = t.divide(StaffId { part: 1, staff: 0 }, 6..8).unwrap();
+        t.delete(Loc { staff: third, measure: 7, voice: 0, at: Frac::ZERO });
+    });
+    let got = back(doc.score());
+    assert_eq!(got.lost, Vec::<String>::new());
+    assert_eq!(got.score.parts[0], doc.score().parts[0]);
+    assert_eq!(got.score.parts[1], doc.score().parts[1]);
+
+    let hidden = to_musicxml(doc.score()).replacen("<staves>2</staves>", "<staves>2</staves><staff-details number=\"2\" print-object=\"no\"/>", 5);
+    let piano = &from_musicxml(hidden.as_bytes()).unwrap().score.parts[2];
+    assert_eq!((piano.instrument.clefs.len(), piano.staves.len()), (2, 2));
+}

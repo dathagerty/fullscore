@@ -8,8 +8,8 @@ use crate::scene::{Elem, Item, MUSIC, Pt, Rect, Scene, Shape, pt};
 use crate::smufl::*;
 use score::*;
 
-/// A system, and a measure beside which something stands.
-type Beside<'a> = (&'a Score, &'a System, usize);
+/// A system, and the units on the left and right of something that stands there.
+type Beside<'a> = (&'a Score, &'a System, [usize; 2]);
 
 impl Layout {
     /// Draws everything that may touch `clip`.
@@ -54,11 +54,11 @@ impl Layout {
 
     fn system(&self, score: &Score, index: usize, s: &System, clip: Rect, out: &mut Scene) {
         let (x0, x1) = (s.left.max(clip.min.x), s.right.min(clip.max.x));
-        for (&y, id) in s.staff_y.iter().zip(&s.staves) {
+        for (row, (&y, id)) in s.staff_y.iter().zip(&s.staves).enumerate() {
             if y + 4.0 >= clip.min.y && y <= clip.max.y {
                 // As far as the next instrument with other lines.
                 let part = &score.parts[id.part];
-                let count = |u: usize| part.at(s.units[u].measure).lines;
+                let count = |u: usize| if s.units[u].eng.staves[row].absent { 0 } else { part.at(s.units[u].measure).lines };
                 let mut from = 0;
                 for u in 1..=s.units.len() {
                     if u < s.units.len() && count(u) == count(from) {
@@ -67,7 +67,7 @@ impl Layout {
                     let a = if from == 0 { x0 } else { s.x[from].max(x0) };
                     let b = if u == s.units.len() { x1 } else { s.x[u].min(x1) };
                     let (first, last) = lines(count(from));
-                    for i in first as i32..=last as i32 {
+                    for i in (first as i32..=last as i32).filter(|_| count(from) > 0) {
                         out.hline(a, b.max(a), y + i as f32, STAFF_LINE, None);
                     }
                     from = u;
@@ -102,14 +102,16 @@ impl Layout {
             let info = &score.measures[unit.measure + unit.eng.span - 1];
             // A repeat that starts at once takes the barline's place.
             let taken = s.units.get(u + 1).is_some_and(|n| n.eng.repeat == Some(0.0));
+            let end = (score, s, [u, (u + 1).min(s.units.len() - 1)]);
             if info.repeat_end.is_some() {
-                self.repeat((score, s, unit.measure), s.x[u + 1], -1.0, true, out);
+                self.repeat(end, s.x[u + 1], -1.0, true, out);
             } else if !taken || info.barline == Barline::Final {
-                self.barline((score, s, unit.measure), s.x[u + 1], info.barline, out);
+                self.barline(end, s.x[u + 1], info.barline, out);
             }
             if let Some(dx) = unit.eng.repeat {
                 let shared = dx == 0.0 && u > 0 && score.measures[unit.measure - 1].repeat_end.is_some();
-                self.repeat((score, s, unit.measure), s.x[u] + dx, 1.0, !shared, out);
+                let start = (score, s, [if dx == 0.0 { u.saturating_sub(1) } else { u }, u]);
+                self.repeat(start, s.x[u] + dx, 1.0, !shared, out);
             }
         }
         for (signs, y) in s.warning.iter().zip(&s.staff_y).filter(|_| s.right >= clip.min.x) {
@@ -240,22 +242,30 @@ impl Layout {
         out.into_iter().map(|(r, n, _)| (r, n)).collect()
     }
 
-    /// The top and bottom of a barline over some rows, beside a measure.
-    fn across((score, s, m): Beside, rows: std::ops::Range<usize>) -> (f32, f32) {
-        let ends = |row: usize| barline(score.parts[s.staves[row].part].at(m).lines);
-        (s.staff_y[rows.start] + ends(rows.start).0, s.staff_y[rows.end - 1] + ends(rows.end - 1).1)
+    /// The top and bottom of a barline over some rows: those that are there on either side of it, if
+    /// any are.
+    fn across((score, s, sides): Beside, mut rows: std::ops::Range<usize>) -> Option<(f32, f32)> {
+        let there = |row: usize| sides.iter().any(|u| !s.units[*u].eng.staves[row].absent);
+        while !rows.is_empty() && !there(rows.end - 1) {
+            rows.end -= 1;
+        }
+        while !rows.is_empty() && !there(rows.start) {
+            rows.start += 1;
+        }
+        let ends = |row: usize| barline(score.parts[s.staves[row].part].at(s.units[sides[0]].measure).lines);
+        (!rows.is_empty()).then(|| (s.staff_y[rows.start] + ends(rows.start).0, s.staff_y[rows.end - 1] + ends(rows.end - 1).1))
     }
 
     fn left_edge(&self, score: &Score, index: usize, s: &System, out: &mut Scene) {
         let start = s.units[0].measure;
-        let beside = (score, s, start);
-        let (first, last) = Self::across(beside, 0..s.staff_y.len());
+        let beside = (score, s, [0, 0]);
+        let Some((first, last)) = Self::across(beside, 0..s.staff_y.len()) else { return };
         if s.staves.len() > 1 {
             out.vline(s.left, first, last, THIN_BAR, None);
         }
         for (rows, parts) in Self::families(score, &s.staves) {
             if parts > 1 {
-                let (a, b) = Self::across(beside, rows);
+                let Some((a, b)) = Self::across(beside, rows) else { continue };
                 let (a, b) = (a - 0.3, b + 0.3);
                 let x = s.left - 1.1;
                 out.rect(x, a, x + THICK_BAR, b, None);
@@ -265,10 +275,17 @@ impl Layout {
         }
         for &p in &self.view.parts {
             let rows: Vec<f32> =
-                s.staves.iter().zip(&s.staff_y).filter(|(id, _)| id.part == p).map(|(_, y)| *y).collect();
+                s.staves.iter().zip(&s.staff_y).filter(|(id, _)| id.part == p && score.is_there(**id, start)).map(|(_, y)| *y).collect();
             let (Some(a), Some(b)) = (rows.first(), rows.last()) else { continue };
-            let b = b + 4.0;
-            if rows.len() > 1 {
+            let (a, b) = (*a, b + 4.0);
+            if rows.len() > 1 && score.parts[p].divides() {
+                // One section, divided: outside the bracket of its family.
+                let x = s.left - 1.75;
+                out.vline(x, a, b, THIN_BAR, None);
+                for y in [a + THIN_BAR / 2.0, b - THIN_BAR / 2.0] {
+                    out.hline(x - THIN_BAR / 2.0, s.left - 1.1, y, THIN_BAR, None);
+                }
+            } else if rows.len() > 1 {
                 let k = (b - a) / 3.99;
                 let size = MUSIC * k.min(3.0);
                 let shape = Shape::Glyph {
@@ -283,7 +300,8 @@ impl Layout {
             if self.view.parts.len() > 1 {
                 let p = &score.parts[p];
                 let name = if index == 0 { &p.instrument.name } else { &p.at(start).short };
-                out.text(Face::Roman, name, s.left - 2.2, (a + b) / 2.0 + 0.7, NAME_SIZE, 1.0);
+                let off = if rows.len() > 1 && p.divides() { 2.5 } else { 2.2 };
+                out.text(Face::Roman, name, s.left - off, (a + b) / 2.0 + 0.7, NAME_SIZE, 1.0);
             }
         }
     }
@@ -296,9 +314,9 @@ impl Layout {
             // Voices keep their own barlines, so that words are not struck through.
             let family = score.parts[s.staves[rows.start].part].instrument.family;
             if family == Family::Voice {
-                out.extend(rows.map(|r| Self::across(beside, r..r + 1)));
+                out.extend(rows.filter_map(|r| Self::across(beside, r..r + 1)));
             } else {
-                out.push(Self::across(beside, rows));
+                out.extend(Self::across(beside, rows));
             }
         }
         out
@@ -334,7 +352,9 @@ impl Layout {
         let dot = music_bounds(DOT);
         let lines = if thick { REPEAT_LINES } else { REPEAT_LINES - THICK_BAR };
         let centre = x + (lines + 0.55) * facing - (dot.min.x + dot.max.x) / 2.0;
-        for y in &beside.1.staff_y {
+        let (_, s, sides) = beside;
+        let within = &s.units[sides[usize::from(facing > 0.0)]].eng;
+        for (y, _) in s.staff_y.iter().zip(&within.staves).filter(|(_, e)| !e.absent) {
             for space in [1.5, 2.5] {
                 out.music(DOT, centre, y + space, 1.0, None);
             }
@@ -578,6 +598,9 @@ fn arc((x0, x1): (f32, f32), (y0, y1): (f32, f32), over: bool, elem: Option<Elem
 }
 
 fn draw_staff(e: &StaffEng, unit: &Unit, (x0, x1): (f32, f32), y: f32, xs: &[f32], out: &mut Scene) {
+    if e.absent {
+        return;
+    }
     let eng = &unit.eng;
     for f in &e.lead {
         out.music(f.glyph, x0 + f.x, y + f.y, f.scale, None);

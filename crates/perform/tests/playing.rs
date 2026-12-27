@@ -754,3 +754,19 @@ fn a_cresc_with_dashes_lasts_as_long_as_they_do() {
     assert_eq!(line, pin);
     assert!(line[0] < line[1]);
 }
+
+#[test]
+fn both_halves_of_a_divided_section_play_as_they_were_told_before() {
+    let mut doc = blank(&["violin"], 4);
+    write(&mut doc, 0, &[("C5 E5", "1/1"), ("C5 E5", "1/1"), ("C5 E5", "1/1"), ("C5 E5", "1/1")]);
+    mark(&mut doc, 0, 0, Frac::ZERO, words("pizz."));
+    mark(&mut doc, 0, 0, Frac::ZERO, DirectionKind::Dynamic(Dynamic::Pp));
+    let keys = |p: &Performance| { let mut k: Vec<(i64, u8)> = p.notes.iter().map(|n| (n.start.round() as i64, n.key)).collect(); k.sort(); k };
+    let before = keys(&Performance::new(doc.score()));
+    doc.edit(|t| t.divide(staff(0), 1..3));
+    let p = Performance::new(doc.score());
+    assert_eq!(keys(&p), before);
+    assert!(p.notes.iter().all(|n| n.manner == Manner::Pizzicato));
+    let soft = p.tracks[p.notes[0].track].level.at(0.0);
+    assert!(p.notes.iter().all(|n| p.tracks[n.track].level.at(n.start) == soft));
+}

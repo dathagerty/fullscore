@@ -353,7 +353,7 @@ fn malformed_files_are_rejected_not_trusted() {
         (r#""beats":4"#, r#""beats":0"#),
         (r#""unit":4"#, r#""unit":3"#),
         (r#""key":0"#, r#""key":99"#),
-        (r#""version":26"#, r#""version":27"#),
+        (r#""version":27"#, r#""version":28"#),
         (r#""format":"fullscore""#, r#""format":"other""#),
         (r#""key":0"#, r#""key":0,"fermata":"staccato""#),
         (r#""measures":[{},{}]"#, r#""measures":[{}]"#),
@@ -495,7 +495,7 @@ fn files_from_before_marks_still_open() {
     let plain = doc(3, (4, 4));
     let new = to_json(plain.score());
     for version in [r#""version":1"#, r#""version":2"#, r#""version":3"#, r#""version":4"#, r#""version":5"#, r#""version":6"#, r#""version":7"#, r#""version":8"#, r#""version":9"#] {
-        let old = new.replacen(r#""version":26"#, version, 1);
+        let old = new.replacen(r#""version":27"#, version, 1);
         assert_ne!(old, new);
         assert_eq!(from_json(&old).unwrap(), *plain.score());
     }
@@ -739,7 +739,7 @@ fn files_from_when_there_were_two_voices_open() {
     assert_eq!(text.matches(one).count(), 1);
     // They always held both.
     let end = text.find("]]").expect("the end of the voices");
-    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":26"#, r#""version":9"#);
+    let old = format!("{},[]{}", &text[..=end], &text[end + 1..]).replace(r#""version":27"#, r#""version":9"#);
     assert_eq!(from_json(&old).unwrap(), *doc.score());
 }
 
@@ -1772,4 +1772,79 @@ fn grace_notes_have_marks_of_their_own() {
     assert!(from_json(&text.replacen(r#""artics":["staccato"]"#, r#""artics":["fermata"]"#, 1)).is_err());
     doc.edit(|t| t.toggle_grace_articulation(at(0, 0, 1), first, Articulation::Staccato));
     assert!(doc.score().event(at(0, 0, 1)).unwrap().before.notes[0].artics.is_empty());
+}
+
+/// Strings with a line in the violins and chords in the violas, four measures long.
+fn strings() -> Document {
+    let find = |id: &str| catalog().find(|i| i.id == id).unwrap();
+    let mut doc = Document::new(Score::new("Strings", vec![find("violin"), find("viola")], 6, TimeSig::new(4, 4), Key::default()));
+    doc.edit(|t| {
+        for m in 0..6 {
+            let at = |part| Loc { staff: StaffId { part, staff: 0 }, measure: m, voice: 0, at: Frac::ZERO };
+            t.enter(at(0), Dur::new(Base::Whole), &["A4".parse().unwrap()]);
+            t.enter(at(1), Dur::new(Base::Whole), &["C4".parse().unwrap(), "E4".parse().unwrap()]);
+        }
+    });
+    doc
+}
+
+#[test]
+fn a_section_divides_for_some_measures_and_comes_together_again() {
+    let mut doc = strings();
+    let before = doc.score().clone();
+    let (violin, viola) = (StaffId { part: 0, staff: 0 }, StaffId { part: 1, staff: 0 });
+    let pitches = |s: &Score, id, m| s.voice(id, m, 0).iter().flat_map(|e| &e.notes).map(|n| n.pitch.to_string()).collect::<Vec<_>>();
+
+    // One line goes to both, and a chord is shared out.
+    let second = doc.edit(|t| t.divide(violin, 2..4)).unwrap();
+    let low = doc.edit(|t| t.divide(viola, 2..4)).unwrap();
+    let s = doc.score();
+    assert_eq!((pitches(s, violin, 2), pitches(s, second, 2)), (vec!["A4".into()], vec!["A4".into()]));
+    assert_eq!((pitches(s, viola, 3), pitches(s, low, 3)), (vec!["E4".into()], vec!["C4".into()]));
+    assert_eq!(s.clef_at(low, 2), Clef::Alto);
+    let there: Vec<bool> = (0..6).map(|m| s.is_there(second, m)).collect();
+    assert_eq!(there, [false, false, true, true, false, false]);
+    let words = |s: &Score, m| s.staff_measure(violin, m).directions.iter().map(|d| format!("{:?}", d.kind)).collect::<String>();
+    assert!(words(s, 2).contains("div.") && words(s, 4).contains("unis."));
+    assert_eq!(from_json(&to_json(s)).unwrap(), *s);
+
+    // More measures inside belong to it, and more after it don't.
+    doc.edit(|t| t.insert_measures(3, 1));
+    doc.edit(|t| t.insert_measures(5, 1));
+    let there: Vec<bool> = (0..8).map(|m| doc.score().is_there(second, m)).collect();
+    assert_eq!(there, [false, false, true, true, true, false, false, false]);
+    doc.undo();
+    doc.undo();
+
+    // The words stay at its ends when it gets shorter or longer.
+    let said = |s: &Score| (0..6).map(|m| match words(s, m) { w if w.contains("div.") => 'd', w if w.contains("unis.") => 'u', _ => '-' }).collect::<String>();
+    assert_eq!(said(doc.score()), "--d-u-");
+    doc.edit(|t| t.divide(violin, 4..5));
+    assert_eq!(said(doc.score()), "--d--u");
+    doc.edit(|t| t.unite(0, 3..4));
+    assert_eq!(said(doc.score()), "--dudu");
+    doc.undo();
+    doc.undo();
+
+    // Together again, everything is as it was.
+    assert_eq!(doc.edit(|t| t.unite(1, 2..4)), Some(0));
+    assert_eq!(doc.edit(|t| t.unite(1, 2..4)), None);
+    assert_eq!(doc.score().parts[1].staves, before.parts[1].staves);
+    assert_eq!(doc.edit(|t| t.unite(0, 2..4)), Some(0));
+    assert_eq!(doc.score().parts[0].staves, before.parts[0].staves);
+    while doc.undo() {}
+    assert_eq!(doc.score().parts[0].staves.len(), 1);
+}
+
+#[test]
+fn a_part_has_no_more_than_four_staves_and_a_piano_none_but_its_own() {
+    let mut doc = strings();
+    let violin = StaffId { part: 0, staff: 0 };
+    let all: Vec<_> = (0..4).map(|_| doc.edit(|t| t.divide(violin, 0..2)).map(|s| s.staff)).collect();
+    assert_eq!(all, [Some(1), Some(2), Some(3), None]);
+    // A staff free elsewhere is used again.
+    assert_eq!(doc.edit(|t| t.divide(violin, 3..5)).map(|s| s.staff), Some(1));
+    let piano = catalog().find(|i| i.id == "piano").unwrap();
+    let mut doc = Document::new(Score::new("", vec![piano], 2, TimeSig::new(4, 4), Key::default()));
+    assert_eq!(doc.edit(|t| t.divide(violin, 0..1)), None);
 }

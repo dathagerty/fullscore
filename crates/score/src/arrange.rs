@@ -284,6 +284,11 @@ fn tidy(measures: &mut [StaffMeasure]) {
 }
 
 impl Clip {
+    /// Whether nobody could tell two players apart in it: one voice without chords.
+    pub(crate) fn is_one_line(&self) -> bool {
+        self.lines().iter().all(|l| l.bars.iter().flatten().all(|e| e.notes.iter().filter(|n| n.head != Head::Diamond).count() < 2)) && self.lines().len() < 2
+    }
+
     /// The lines there are, from the top staff down and in each from the highest.
     fn lines(&self) -> Vec<Line> {
         let mut out = Vec::new();

@@ -68,7 +68,7 @@ impl Manners {
                 states.push((start, state));
             }
             entering.push(state);
-            for d in &score.staff_measure(staff, m).directions {
+            for d in &score.staff_measure(score.read_by(staff, m), m).directions {
                 if let DirectionKind::Technique(text) = &d.kind {
                     state.hear(text);
                     states.push((start + d.at, state));

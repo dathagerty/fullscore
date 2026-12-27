@@ -349,8 +349,15 @@ impl<'a> Reader<'a> {
         let mut score = Score { header: self.header(), style: Style::default(), measures: self.measures(count), parts: Vec::new() };
         for i in 0..self.parts.len() {
             let (ins, changes) = self.players(i, count);
-            let p = Part::empty(ins, count);
-            score.parts.push(Part { changes, ..p });
+            let mut p = Part { changes, ..Part::empty(ins, count) };
+            if let Some(seen) = self.divisi(i, &p) {
+                p.instrument.clefs.truncate(1);
+                p.changes.iter_mut().for_each(|c| c.instrument.clefs.truncate(1));
+                for (staff, seen) in p.staves.iter_mut().skip(1).zip(seen) {
+                    staff.measures.iter_mut().zip(seen).for_each(|(m, seen)| m.divided = seen);
+                }
+            }
+            score.parts.push(p);
         }
         for i in 0..self.parts.len() {
             self.part(i, &mut score)?;
@@ -538,6 +545,28 @@ impl<'a> Reader<'a> {
         (first, out)
     }
 
+    /// If a part's staves after the first come and go, as when a section is divided: where each of them
+    /// is seen. A piano may hide one too, but always has it.
+    fn divisi(&self, part: usize, p: &Part) -> Option<Vec<Vec<bool>>> {
+        let two_handed = matches!(p.instrument.family, Family::Keyboard | Family::Percussion) || catalog().any(|i| i.id == p.instrument.id && i.clefs.len() > 1);
+        if p.staves.len() < 2 || two_handed || self.kits[part].iter().any(Option::is_some) {
+            return None;
+        }
+        let mut seen = vec![vec![]; p.staves.len()];
+        let mut now = vec![true; p.staves.len()];
+        for m in 0..p.staves[0].measures.len() {
+            for d in self.parts[part].get(m).into_iter().flat_map(|n| all(*n, "attributes")).flat_map(|a| all(a, "staff-details")) {
+                let staff = d.attribute("number").and_then(|n| n.parse::<usize>().ok()).unwrap_or(1);
+                if let (Some(now), Some(shown)) = (staff.checked_sub(1).and_then(|s| now.get_mut(s)), d.attribute("print-object")) {
+                    *now = shown != "no";
+                }
+            }
+            seen.iter_mut().zip(&now).for_each(|(s, n)| s.push(*n));
+        }
+        let first = seen.remove(0);
+        (!first.contains(&false) && seen.iter().all(|s| s.contains(&false))).then_some(seen)
+    }
+
     /// The first instrument with pitch in a part. One taken up later may have been given a name.
     fn tuned(&self, entry: Option<Node>, (name, short): (&str, Option<String>), given: Option<Option<String>>, nodes: &[Node], from: usize, staves: usize) -> Instrument {
         let sound = |tag| {
@@ -657,7 +686,7 @@ impl<'a> Reader<'a> {
         let mut marks = Marks::default();
         let mut slurs = Slurs::default();
         // The clef in force on each staff, and what the end of one measure says of the next.
-        let mut clefs = score.parts[part].instrument.clefs.clone();
+        let mut clefs: Vec<Clef> = (0..staves).map(|s| score.parts[part].instrument.clef(s)).collect();
         let mut ahead: BTreeMap<(usize, Frac), Clef> = BTreeMap::new();
         let has_kit = self.kits[part].iter().any(Option::is_some);
 

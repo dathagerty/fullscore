@@ -33,7 +33,9 @@ impl View {
     }
     pub fn staves(&self, score: &Score) -> Vec<StaffId> {
         let staves = |part: usize| (0..score.parts[part].staves.len()).map(move |staff| StaffId { part, staff });
-        self.parts.iter().copied().filter(|p| *p < score.parts.len()).flat_map(staves).collect()
+        // Those for when a part is divided are left out if it never is.
+        let used = |id: &StaffId| !score.is_extra(*id) || (0..score.measures.len()).any(|m| score.is_there(*id, m));
+        self.parts.iter().copied().filter(|p| *p < score.parts.len()).flat_map(staves).filter(used).collect()
     }
 }
 
@@ -149,7 +151,8 @@ fn condense(score: &Score, staves: &[StaffId], condense: bool) -> Vec<Range<usiz
         staves.iter().map(|s| score.staff_measure(*s, m)).all(|m| m.is_silent() && m.directions.is_empty() && m.fermata.is_none()) && staves.iter().all(|s| score.cue_in(*s, m).is_none())
     };
     for m in 0..score.measures.len() {
-        let joins = condense && m > 0 && silent(m) && silent(m - 1) && {
+        let alike = |m: usize| staves.iter().all(|s| score.is_there(*s, m) == score.is_there(*s, m - 1));
+        let joins = condense && m > 0 && silent(m) && silent(m - 1) && alike(m) && {
             let (a, b) = (&score.measures[m - 1], &score.measures[m]);
             a.time == b.time
                 && a.key == b.key
@@ -282,7 +285,7 @@ impl Layout {
     }
     /// Whether a staff is there to see in a measure, and not left out for being empty.
     pub fn shows(&self, staff: StaffId, measure: usize) -> bool {
-        self.find(measure).is_some_and(|(s, _)| s.staves.contains(&staff))
+        self.find(measure).is_some_and(|(s, u)| s.staves.iter().zip(&s.units[u].eng.staves).any(|(id, e)| *id == staff && !e.absent))
     }
     pub fn systems(&self) -> usize {
         self.systems.len()
@@ -444,9 +447,9 @@ impl Layout {
             units.iter().for_each(|u| x.push(x[x.len() - 1] + u.eng.width(stretch)));
             let mut staves = self.staves.clone();
             let hides = hides && !self.systems.is_empty();
-            if hides || !self.shared.is_empty() {
+            if hides || !self.shared.is_empty() || staves.iter().any(|s| pass.score.is_extra(*s)) {
                 let ms = units[0].measure..units.last().map_or(0, |u| u.measure + u.eng.span);
-                let mut rows: Vec<usize> = (0..staves.len()).filter(|r| self.has_staff(staves[*r].part, &ms)).collect();
+                let mut rows: Vec<usize> = (0..staves.len()).filter(|r| self.has_staff(staves[*r].part, &ms) && ms.clone().any(|m| pass.score.is_there(staves[*r], m))).collect();
                 if hides {
                     let busy = busy(pass.score, &staves, &ms, &spans.pins);
                     // Where nobody plays, everybody rests.
@@ -537,11 +540,11 @@ impl Layout {
         let si = (0..self.systems.len())
             .min_by(|a, b| distance(&self.systems[*a]).total_cmp(&distance(&self.systems[*b])))?;
         let sys = &self.systems[si];
-        let row = (0..sys.staff_y.len()).min_by(|a, b| {
+        let u = sys.unit_at(p.x);
+        let row = (0..sys.staff_y.len()).filter(|r| !sys.units[u].eng.staves[*r].absent).min_by(|a, b| {
             let d = |i: &usize| (sys.staff_y[*i] + 2.0 - p.y).abs();
             d(a).total_cmp(&d(b))
         })?;
-        let u = sys.unit_at(p.x);
         Some(Place {
             system: si,
             row,
@@ -628,7 +631,8 @@ impl Layout {
     /// The box of one staff in one measure, from top line to bottom line, if it is shown there.
     pub fn measure_rect(&self, staff: StaffId, measure: usize) -> Option<Rect> {
         let (s, u) = self.find(measure)?;
-        let y = s.staff_y[s.staves.iter().position(|x| *x == staff)?];
+        let row = s.staves.iter().position(|x| *x == staff).filter(|r| !s.units[u].eng.staves[*r].absent)?;
+        let y = s.staff_y[row];
         Some(Rect::new(s.x[u], y, s.x[u + 1], y + 4.0))
     }
 
