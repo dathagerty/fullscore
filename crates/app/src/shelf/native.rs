@@ -1,7 +1,7 @@
 //! Scores as files in a folder of the app's own, or on iOS in the one that the Files app shows.
 //! They are named after their titles, and others may add to them or take them away.
 
-use super::{Entry, Event, entry, sorted};
+use super::{Entry, Event, entry, sorted, versions};
 use crate::files::{EXTENSION, file_name};
 use eframe::egui::Context;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,8 @@ use std::time::UNIX_EPOCH;
 
 pub struct Shelf {
     folder: Option<PathBuf>,
+    /// Where earlier versions are, in a folder for each score.
+    old: Option<PathBuf>,
     ctx: Context,
     tx: Sender<Event>,
     rx: Receiver<Event>,
@@ -20,6 +22,14 @@ fn folder() -> Option<PathBuf> {
         return std::env::home_dir().map(|h| h.join("Documents"));
     }
     eframe::storage_dir("fullscore").map(|d| d.join("scores"))
+}
+
+/// Out of sight, as the scores themselves are for the user to see.
+fn old() -> Option<PathBuf> {
+    if cfg!(target_os = "ios") {
+        return std::env::home_dir().map(|h| h.join("Library/Application Support/Fullscore/versions"));
+    }
+    eframe::storage_dir("fullscore").map(|d| d.join("versions"))
 }
 
 /// The id of the score that a file holds, if it is one of ours: other apps show the folder too.
@@ -36,12 +46,12 @@ fn id_in(folder: &Path, path: &Path) -> Option<String> {
 
 impl Shelf {
     pub fn new(ctx: Context) -> Shelf {
-        Shelf::at(folder().filter(|d| std::fs::create_dir_all(d).is_ok()), ctx)
+        Shelf::at(folder().filter(|d| std::fs::create_dir_all(d).is_ok()), old(), ctx)
     }
 
-    fn at(folder: Option<PathBuf>, ctx: Context) -> Shelf {
+    fn at(folder: Option<PathBuf>, old: Option<PathBuf>, ctx: Context) -> Shelf {
         let (tx, rx) = channel();
-        Shelf { folder, ctx, tx, rx }
+        Shelf { folder, old, ctx, tx, rx }
     }
 
     pub fn works(&self) -> bool {
@@ -73,11 +83,20 @@ impl Shelf {
             (_, name) => free(folder, name.unwrap_or_default(), id),
         };
         let path = self.path(&new)?;
+        match id {
+            Some(id) => self.remember(id),
+            // Of another by this name, that has gone in some other way.
+            None => self.forget(&new),
+        }
         // Written beside and then swapped, so that stopping halfway leaves the last whole one.
         let part = folder.join(format!(".{new}.part"));
         match write(&part, &text).and_then(|()| std::fs::rename(&part, &path)) {
             Ok(()) => {
                 if let Some(old) = id.filter(|i| *i != new) {
+                    if let (Some(from), Some(to)) = (self.old(old), self.old(&new)) {
+                        self.forget(&new);
+                        let _ = std::fs::rename(from, to);
+                    }
                     self.remove(old);
                 }
                 let _ = self.tx.send(Event::Kept);
@@ -97,6 +116,58 @@ impl Shelf {
         {
             let _ = self.tx.send(Event::Trouble(format!("Couldn't delete {id}: {e}.")));
         }
+        self.forget(id);
+    }
+
+    fn old(&self, id: &str) -> Option<PathBuf> {
+        Some(self.old.as_ref()?.join(id))
+    }
+
+    fn forget(&self, id: &str) {
+        self.old(id).map(std::fs::remove_dir_all);
+    }
+
+    fn times(&self, id: &str) -> Vec<u64> {
+        let files = self.old(id).and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
+        let mut all: Vec<u64> = files.filter_map(|f| f.file_name().to_str()?.parse().ok()).collect();
+        all.sort_unstable_by(|a, b| b.cmp(a));
+        all
+    }
+
+    /// Keeps the file as it is as an earlier version, if it is time for one. Without room for that,
+    /// the score itself is still to be saved, so nothing is said.
+    fn remember(&self, id: &str) {
+        let Some(was) = self.path(id).and_then(|p| changed(&p)) else { return };
+        if versions::is_due(self.times(id).first().copied(), was, Shelf::now())
+            && let Some(text) = self.read(id)
+        {
+            self.keep_version(id, was, &text);
+        }
+    }
+
+    /// Adds an earlier version, and removes those that are no longer needed.
+    pub fn keep_version(&self, id: &str, at: u64, text: &str) {
+        let Some(folder) = self.old(id) else { return };
+        let _ = std::fs::create_dir_all(&folder);
+        // Not a number until it is whole.
+        let part = folder.join("part");
+        let _ = std::fs::write(&part, versions::pack(text)).and_then(|()| std::fs::rename(&part, folder.join(at.to_string())));
+        for t in versions::spare(&self.times(id), Shelf::now()) {
+            let _ = std::fs::remove_file(folder.join(t.to_string()));
+        }
+    }
+
+    /// Asks when there are earlier versions from.
+    pub fn list_versions(&self, id: &str) {
+        let _ = self.tx.send(Event::Versions(self.times(id)));
+    }
+
+    pub fn get_version(&self, id: &str, at: u64, copy: bool) {
+        let text = self.old(id).and_then(|d| versions::unpack(&std::fs::read(d.join(at.to_string())).ok()?));
+        let _ = self.tx.send(match text {
+            Some(text) => Event::Version { at, text, copy },
+            None => Event::Trouble("Couldn't open that version. Its file has gone or can't be read.".into()),
+        });
     }
 
     /// Asks for everything there is. Reading much takes a while, so the answer comes later.
@@ -124,6 +195,10 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
     f.sync_all()
 }
 
+fn changed(path: &Path) -> Option<u64> {
+    Some(path.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs())
+}
+
 /// A name that no other score has, with a number if need be.
 fn free(folder: &Path, title: &str, own: Option<&str>) -> String {
     let mut name = file_name(title, "");
@@ -146,8 +221,7 @@ fn all(folder: &Path) -> Vec<Entry> {
         if path.extension()? != EXTENSION || id.starts_with('.') {
             return None;
         }
-        let changed = f.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
-        entry(id, &std::fs::read_to_string(&path).ok()?, changed)
+        entry(id, &std::fs::read_to_string(&path).ok()?, changed(&path)?)
     };
     sorted(files.filter_map(one).collect())
 }
@@ -166,7 +240,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fullscore-shelf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let s = Shelf::at(Some(dir.clone()), Context::default());
+        let s = Shelf::at(Some(dir.clone()), None, Context::default());
         let files = || {
             let mut f: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
             f.sort();
@@ -203,5 +277,40 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(s.put(Some(&a), None, text("Overture")), Some(a), "what can't be saved keeps its place");
         assert!(matches!(s.events()[..], [Event::NotKept(_)]));
+    }
+
+    #[test]
+    fn earlier_versions_are_kept_and_go_with_their_score() {
+        let dir = std::env::temp_dir().join(format!("fullscore-versions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("scores")).unwrap();
+        let s = Shelf::at(Some(dir.join("scores")), Some(dir.join("versions")), Context::default());
+        let put = |id: &str, name: Option<&str>, t: &str| s.put(Some(id), name, text(t)).unwrap();
+        let written = |id: &str, ago: u64| {
+            let f = std::fs::File::options().append(true).open(dir.join(format!("scores/{id}.fullscore"))).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(ago)).unwrap();
+        };
+        let a = s.put(None, Some("Nocturne"), text("as it was yesterday")).unwrap();
+        written(&a, 86400);
+        put(&a, None, "today");
+        put(&a, None, "a moment later");
+        put(&a, None, "and another");
+        let times = s.times(&a);
+        assert_eq!(times.len(), 2, "not each time it is saved");
+        s.get_version(&a, times[1], true);
+        let found = s.events().into_iter().find_map(|e| if let Event::Version { at, text, copy: true } = e { Some((at, text)) } else { None });
+        assert_eq!(found, Some((times[1], text("as it was yesterday"))));
+        // They go along with a new title, and aren't left for another score of the old one.
+        let b = put(&a, Some("Berceuse"), "a new title");
+        assert_eq!((s.times(&a), s.times(&b)), (vec![], times.clone()));
+        s.keep_version(&b, Shelf::now() - 60, &text("before going back"));
+        assert_eq!(s.times(&b).len(), 3);
+        std::fs::remove_file(dir.join("scores/Berceuse.fullscore")).unwrap();
+        assert_eq!(s.put(None, Some("Berceuse"), text("another")).unwrap(), b);
+        assert!(s.times(&b).is_empty());
+        s.keep_version(&b, 5, &text("old"));
+        s.remove(&b);
+        assert!(s.times(&b).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

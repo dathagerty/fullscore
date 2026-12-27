@@ -69,6 +69,7 @@ Your music stays yours: no account, no server, an [open file format](docs/file-f
 - Copying of notes from any beat to any other, of single marks, and of whole measures. A line can be pasted onto several staves at once.
 - *Share out* for orchestrating: chords copied from a sketch go to several players, a note each, and copied lines go onto fewer staves, as chords where they move together and as two voices where they don't.
 - Undo for everything. Scores are saved by themselves and stay in the app, under *My scores*.
+- Earlier versions of each score, to go back to or open as a copy: every ten minutes of the last hour's work, then fewer the older they are. They are deleted with the score.
 
 ## What doesn't, yet
 

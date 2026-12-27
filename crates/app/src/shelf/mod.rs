@@ -7,6 +7,8 @@ mod platform;
 #[path = "native.rs"]
 mod platform;
 
+mod versions;
+
 pub use platform::Shelf;
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform::id_of;
@@ -33,6 +35,10 @@ pub enum Event {
     /// Every score, the last changed first.
     Listed(Vec<Entry>),
     Opened { id: String, text: String },
+    /// When there are earlier versions of a score from, the newest first.
+    Versions(Vec<u64>),
+    /// One of those, to go on with or to have beside the score.
+    Version { at: u64, text: String, copy: bool },
     /// A score has been stored for good.
     Kept,
     /// One couldn't be, and why.

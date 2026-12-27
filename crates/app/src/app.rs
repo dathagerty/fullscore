@@ -89,6 +89,8 @@ enum Dialog {
     Instruments(Players),
     /// Who shares a staff in the condensed score.
     Sharing,
+    /// When there are earlier versions of the open score from, once that is known.
+    Versions(Option<Vec<u64>>),
     /// What a player takes up in the middle of the score.
     Takes(Takes),
     /// What the percussionist of a part has to play.
@@ -293,6 +295,15 @@ impl App {
                     }
                     Err(e) => self.ed.notice = Some(format!("Couldn't open the score. {e}")),
                 },
+                shelf::Event::Versions(l) => {
+                    if let Dialog::Versions(all) = &mut self.dialog {
+                        *all = Some(l);
+                    }
+                }
+                shelf::Event::Version { at, text, copy } => match from_json(&text) {
+                    Ok(s) => self.go_back(s, at, copy),
+                    Err(e) => self.ed.notice = Some(format!("Couldn't open that version. {e}")),
+                },
                 shelf::Event::Kept => {
                     self.trouble = None;
                     self.moving = false;
@@ -308,6 +319,57 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Goes on with an earlier version of the open score, or opens it as a score of its own.
+    fn go_back(&mut self, mut score: Score, at: u64, copy: bool) {
+        let now = Shelf::now();
+        let when = shelf::ago(at, now);
+        let place = self.place.clone().filter(|_| !copy);
+        if let Some((id, _)) = &place {
+            self.shelf.keep_version(id, now, &to_json(self.ed.score()));
+        } else {
+            score.header.title = format!("{} copy", shelf::title(&score));
+        }
+        self.load(score);
+        self.place = place;
+        self.ed.notice = Some(if copy {
+            format!("This is a copy from {when}. The other is in My scores.")
+        } else {
+            format!("The score is as it was {when}. What you had is the newest of the earlier versions.")
+        });
+    }
+
+    /// Returns whether the list is to stay open.
+    fn versions(&mut self, ui: &mut Ui, all: Option<&[u64]>) -> bool {
+        let mut open = true;
+        match all {
+            None => drop(ui.label("Looking…")),
+            Some([]) => drop(ui.label("There are none yet. They are kept while you change the score, every ten minutes at most, and rarer the older they are.")),
+            Some(all) => {
+                ui.label(RichText::new("What you have now is kept too if you go back.").color(theme::FAINT));
+                let height = ui.ctx().content_rect().height() * 0.5;
+                ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+                    for at in all {
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                // Clear of the scroll bar.
+                                ui.add_space(6.0);
+                                let copy = ui.button("Open a copy").clicked();
+                                let when = Button::new(shelf::ago(*at, Shelf::now())).right_text("").min_size(vec2(ui.available_width(), 0.0));
+                                let back = ui.add(when).on_hover_text("Go back to this one").clicked();
+                                if let Some((id, _)) = self.place.as_ref().filter(|_| copy || back) {
+                                    self.shelf.get_version(id, *at, copy);
+                                    open = false;
+                                }
+                            });
+                        });
+                    }
+                });
+            }
+        }
+        ui.add_space(8.0);
+        open && !ui.button("Close").clicked()
     }
 
     /// Leaves the open score for another without keeping it.
@@ -692,6 +754,13 @@ impl App {
             copy.header.title = format!("{} copy", shelf::title(&copy));
             self.load(copy);
             self.ed.notice = Some("This is the copy now. The other is in My scores.".into());
+        }
+        let tip = "How it was before, today and on other days";
+        if let Some((id, _)) = self.place.as_ref().filter(|_| self.shelf.works())
+            && ui.button("Earlier versions…").on_hover_text(tip).clicked()
+        {
+            self.shelf.list_versions(id);
+            self.dialog = Dialog::Versions(None);
         }
         ui.separator();
         if ui.button("Open a file…").clicked() {
@@ -1808,6 +1877,7 @@ impl App {
             Dialog::New(_) => "New score",
             Dialog::Shelf { .. } => "My scores",
             Dialog::Takes(_) => "Change instrument",
+            Dialog::Versions(_) => "Earlier versions",
             Dialog::Sharing => "Staves in the condensed score",
             Dialog::Sounds { kit, .. } => kit.title(),
             Dialog::Mixer => "Mixer",
@@ -1878,6 +1948,7 @@ impl App {
                     None => {}
                 },
                 Dialog::Shelf { all, deleting } => open = self.my_scores(ui, all.as_mut(), deleting),
+                Dialog::Versions(all) => open = self.versions(ui, all.as_deref()),
                 Dialog::Takes(t) => {
                     if let Some(chosen) = t.show(ui, self.ed.score()) {
                         open = false;
