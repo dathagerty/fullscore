@@ -1,0 +1,3 @@
+# Brings the changelog up to date. Here, so that it is done once and not for every crate.
+# A dry run must leave nothing changed, or the real one would refuse to go on.
+pre-release-hook = ["sh", "-c", '[ "$DRY_RUN" = true ] || exec git-cliff --workdir ../.. --output ../../CHANGELOG.md --tag "v{{version}}"']

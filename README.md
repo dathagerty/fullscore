@@ -132,12 +132,16 @@ still there. To work on it in Xcode, open `ios/Fullscore.xcodeproj`.
 
 ## Releasing
 
-    cargo install cargo-release
+    cargo install cargo-release git-cliff
     cargo release minor --execute
 
-That raises the version, commits, tags and pushes; without `--execute` it only says what it would do. `patch`, `major` or a
+That raises the version, brings `CHANGELOG.md` up to date, commits, tags and pushes; without `--execute` it only says what it would do. `patch`, `major` or a
 number such as `0.3.0` work too. GitHub then tests the tag, builds it on all three systems, checks that each build installs and
 starts, and makes the release with them attached.
+
+[git-cliff](https://git-cliff.org) writes the changelog, and what is new in each release, from the first lines of the commits.
+A commit counts as something new unless a line at its end says `Changelog: changed`, `Changelog: fixed`, or `Changelog: none` for
+what nobody who uses the app would notice. `git cliff --unreleased` shows what the next release would say.
 
 `tools/package.sh` makes the installer for the system it runs on, with `cargo install cargo-packager --version 0.11.8`.
 

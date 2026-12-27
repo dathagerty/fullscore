@@ -1,0 +1,74 @@
+# Commits from before the first release that nobody reading the changelog needs: work on testing and
+# packaging, and mending what had never been released. Later ones say "Changelog: none" instead.
+# Initial commit
+d0f1519100e02ec45852fcf2aa5b207aa10b5e1c
+# Add the score model: notation types, undoable edits, native file format
+6f7c97ee0706531990c9f87e461b5e6eabbbe75c
+# License under MIT
+344d362ff15a27eb39a86eda7ee5412ebd665b82
+# Say which mutes playback follows
+4eee42b429c2d5972048a7a1acaf2ec1a7ca843e
+# Read tuplets whose lengths the file had to round
+e5594b3470370e99a786471124fc55398e5ba687
+# Check every push, and build and release the desktop app
+cf7fd71c08bc8411d5eb1cd3b3c2416b62cca231
+# Remove a stray screenshot
+e94309175c069953a5d5fa3b5e26cb9bb13177ef
+# Make the icon small enough for an AppImage
+40692cc4ec382832c4853e2626bd4f0d774b5e1f
+# Check that the app is on the screen, not just running
+02ab5a3d175e6a626477ea3183e36043046f1f4e
+# Let everyone run the AppImage, not only its owner
+ba09b8daa3e3927844d3924dd25c92e46b3516fc
+# Attach the builds to a release that is already there, too
+97f2c4f849eb0dd66e299ac5ba9250dc613870ed
+# Find cargo wherever it is
+9772a0c5bba6ebfe01f80685db024f7e7bb3bcd4
+# Look at the simulated screen before judging it, and find crash reports
+ba143cd8bd5a92c2a486a9610d9af2fb8edc5732
+# Ask no more of the graphics chip than it has on iOS, and say why a start fails
+a5b8e7ba9e895c8e5fca6e7260a7815b400db204
+# Try writing, playing, turning, saving and opening on simulated devices
+4c720948972e227b70c890eb1f0597961e1828e8
+# Put time limits on touching the simulated devices, and say how to install on an iPad
+c4b08c00fe86267c4766e4c0552e8c9d0eb3772a
+# Keep clear of the screen's edges after turning, and name buttons that show only a sign
+40810b650b0e7bc1346bff96bc465d6483893570
+# Go on drawing while the screen turns, so that its edges are kept clear
+9056604e4bca9a7ee13ccd6a2bdbfe4702924ea5
+# Note down what iOS says while being tested, to find out why a turned phone keeps its margins
+46f18ab1efa0ade4c387b7cd8e77bff38a05c913
+# Let VoiceOver on iOS into open menus
+5e61d116af84d37f651d0b2d3d22af90cae5b07a
+# While being tested, find out what makes iOS tell a turned phone's margins
+49fce968349081c4f264c277a646fd84d81b9a12
+# Keep clear of the camera when a phone turns
+d0d63bd122f391e9e4455e7c2a657bf8d4bc9d94
+# Satisfy the linter
+ba19ee98649c5fdbc7b6d79a102f4abcb74350f0
+# Give a saved copy its own name on iPad and iPhone
+c91a7512347cb57066c93621e04a5b331ed8ff56
+# Show messages for as long as they take to read
+4bf6c2a17bfa972c06572f8eed5b7ab606ecb622
+# Number the file format 15
+a00de82c09c2acfd05778e64f76ea582d8e2955c
+# Look for the saved copy itself when testing on simulators
+f9f300e2b35158485526bd9237fb464fab6cd5fb
+# Give a saved copy time to arrive when testing on simulators
+62616c3ccee5d5db3a8c9457bcf5b2beb81a2aa0
+# Start on iPads and iPhones when there is no file to open
+facf9f31a48d7be737d00b3ec15fbf3e79023886
+# Open folders by their icons when testing on simulators
+85fb6025c754adafceb657e30b718ff4160796b4
+# Touch again when the Files app misses it in simulator tests
+ab3e854479f357e132dbddbd51f28d7b6ce215ab
+# Try other ways into our folder in the Files app when testing
+7dfc97c6d4795aa4b4271fdf4e104740740c4ccd
+# A minuet is played again after its trio
+e18642e9309d424f290d44a1303adb8967aa3536
+# Ask to open a score directly when testing on simulators
+c3b16c0cb2d4b1ee953fcf9cc95f372e79b15bca
+# Save the last change also when nothing is touched after it
+2f3765706a9c30edfa9830ab545116285716e6c9
+# Play a note that two staves of a section share once, not twice as loud
+245c73d374e29647b7d32ded8b865025ebeb5ff3

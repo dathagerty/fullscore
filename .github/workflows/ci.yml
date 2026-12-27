@@ -126,9 +126,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      # With every commit and tag, for the changelog.
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Say what is new
+        run: |
+          {
+            cat .github/release-notes.md
+            echo
+            npx --yes git-cliff@2.14.2 --current --strip header
+          } > notes.md
+          cat notes.md
       - uses: actions/download-artifact@v7
         with:
           pattern: desktop-*
@@ -137,11 +147,11 @@ jobs:
       # It is there already if the tag was made by drafting a release on the website, or on a re-run.
       - run: |
           if notes=$(gh release view "$GITHUB_REF_NAME" --json body --jq .body); then
-            [ -n "$notes" ] || gh release edit "$GITHUB_REF_NAME" --notes-file .github/release-notes.md
+            [ -n "$notes" ] || gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
             gh release upload "$GITHUB_REF_NAME" files/* --clobber
           else
             gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "Fullscore ${GITHUB_REF_NAME#v}" \
-              --notes-file .github/release-notes.md --generate-notes
+              --notes-file notes.md
           fi
         env:
           GH_TOKEN: ${{ github.token }}
